@@ -38,3 +38,11 @@ def test_text_of_closes_the_gap_a_citation_leaves_and_keeps_chemistry():
     p = ET.fromstring("<p>(-)-Menthol and H<sub>2</sub>O (<xref ref-type='bibr'>1</xref>"
                       "–<xref ref-type='bibr'>3</xref>) remain.</p>")
     assert text_of(p) == "(-)-Menthol and H2O remain."
+
+
+def test_a_scanned_article_is_read_from_pmc_ocr_text():
+    xml = (b"<article><body><preformat preformat-type='pmc-ocr-text'>Tubercle bacilli were cul-\r\n"
+           b"tured for six weeks.\r\nGrowth was slow.</preformat>"
+           b"<sec><title>Code</title><preformat>x = 1</preformat></sec></body></article>")
+    assert parse_jats(xml) == [
+        Block("para", (), "Tubercle bacilli were cultured for six weeks. Growth was slow.")]

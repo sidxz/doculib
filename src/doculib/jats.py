@@ -39,6 +39,14 @@ def text_of(el) -> str:
     return re.sub(r"\s+([.,;:])", r"\1", t).strip()
 
 
+_SCANNED = {"pmc-ocr-text", "pmc-pdf-text"}  # PMC's own text of a scanned or PDF-only article
+
+
+def _scanned_text(el) -> str:
+    """Whole-article text with hard line breaks: undo line-end hyphenation, collapse whitespace."""
+    return " ".join(re.sub(r"(\w)-[ \t]*\r?\n\s*(?=[a-z])", r"\1", "".join(el.itertext())).split())
+
+
 def _title(el) -> str:
     t = el.find("title")
     return text_of(t) if t is not None else ""
@@ -98,7 +106,13 @@ def parse_jats(xml: bytes) -> list[Block]:
             elif c.tag in ("boxed-text", "disp-quote"):
                 walk(c, path)
             else:
-                if c.tag in ("p", "list") and (text := text_of(c)):
+                if c.tag in ("p", "list"):
+                    text = text_of(c)
+                elif c.tag == "preformat" and c.get("preformat-type") in _SCANNED:
+                    text = _scanned_text(c)
+                else:
+                    text = ""
+                if text:
                     out.append(Block("para", path, text))
                 for f in c.iter():  # each fig and table-wrap is reached exactly once
                     if f.tag in ("fig", "table-wrap"):
