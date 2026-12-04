@@ -1,0 +1,38 @@
+[project]
+name = "doculib"
+version = "0.1.0"
+description = "Passages in the tuberculosis literature that support or refute a claim"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.1",
+    "fastembed>=0.9.1",
+    "httpx>=0.29.0",
+    "qdrant-client>=1.20.0",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.14.1",
+    "uvicorn>=0.55.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

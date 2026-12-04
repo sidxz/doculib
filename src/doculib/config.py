@@ -1,0 +1,33 @@
+"""Paths, constants and the editions rule."""
+
+import os
+from pathlib import Path
+
+ROOT = Path(os.environ.get("DOCULIB_DATA", "data"))
+RAW, PAPERS, DB = ROOT / "raw", ROOT / "papers", ROOT / "corpus.sqlite"
+TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
+PMC_FILTER = "pubmed pmc[sb]"                       # has full text in PMC
+OA_FILTER = "pubmed pmc open access[filter]"        # PMC open-access subset
+EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com"
+ESEARCH_MAX = 9_999
+EFETCH_BATCH = 200
+S3_WORKERS = 16
+MIN_WORDS, MAX_WORDS = 150, 350
+EMBED_MODEL, EMBED_DIM = "ibm-granite/granite-embedding-english-r2", 768
+SPARSE_MODEL = "Qdrant/bm25"
+QDRANT_URL = os.environ.get("DOCULIB_QDRANT_URL", "http://localhost:6343")
+COLLECTION = "passages"
+DENSE_DATATYPE = os.environ.get("DOCULIB_DENSE_DATATYPE", "float32")   # or "float16"
+DISK_BUDGET_GB = 100
+PUBLIC_LICENSES = {"CC0", "CC BY", "CC BY-SA", "CC BY-ND"}
+
+
+def editions_for(license_code: str | None, source: str, is_manuscript: bool) -> list[str]:
+    """Every paper is personal; public needs PMC full text, no manuscript and an open licence."""
+    public = (
+        source == "pmc"
+        and not is_manuscript
+        and (license_code or "").strip().upper() in PUBLIC_LICENSES
+    )
+    return ["personal", "public"] if public else ["personal"]
