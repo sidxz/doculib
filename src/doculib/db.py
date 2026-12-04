@@ -1,0 +1,60 @@
+"""SQLite documents and passages, rebuilt from the paper folders."""
+
+import json
+import sqlite3
+from pathlib import Path
+
+from doculib.config import DB, PAPERS
+from doculib.folders import read_blocks, read_lines, read_meta
+from doculib.passages import make_passages
+
+_SCHEMA = [
+    "DROP TABLE IF EXISTS passages",
+    "DROP TABLE IF EXISTS documents",
+    """CREATE TABLE documents (
+  id TEXT PRIMARY KEY, pmid INTEGER, pmcid TEXT, doi TEXT, title TEXT, journal TEXT,
+  year INTEGER, date TEXT, source TEXT, has_fulltext INTEGER, license_code TEXT,
+  is_manuscript INTEGER, is_retracted INTEGER, pub_types TEXT, editions TEXT, n_lines INTEGER)""",
+    """CREATE TABLE passages (
+  id TEXT PRIMARY KEY, paper_id TEXT NOT NULL, first_line INTEGER, last_line INTEGER,
+  section TEXT, kind TEXT, n_words INTEGER, sha TEXT)""",
+    "CREATE INDEX passages_paper ON passages(paper_id)",
+]
+_DOC = ("id", "pmid", "pmcid", "doi", "title", "journal", "year", "date", "source",
+        "has_fulltext", "license_code", "is_manuscript", "is_retracted")
+
+
+def connect(db_path: Path = DB) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return sqlite3.connect(db_path)
+
+
+def rebuild(db_path: Path = DB, root: Path = PAPERS) -> tuple[int, int]:
+    """Drop and refill documents and passages in one transaction. No other table is touched."""
+    con = connect(db_path)
+    con.isolation_level = None  # explicit BEGIN, so the DDL is inside the transaction too
+    n_docs = n_passages = 0
+    try:
+        con.execute("BEGIN")
+        for stmt in _SCHEMA:
+            con.execute(stmt)
+        for d in sorted(root.iterdir()) if root.exists() else []:
+            if not (d / "meta.json").exists():
+                continue  # incomplete folder
+            m = read_meta(d.name, root)
+            con.execute(
+                f"INSERT INTO documents VALUES ({','.join('?' * 16)})",
+                [m[k] for k in _DOC]
+                + [json.dumps(m["pub_types"]), json.dumps(m["editions"]), m["n_lines"]])
+            ps = make_passages(d.name, read_blocks(d.name, root), read_lines(d.name, 1, m["n_lines"], root))
+            con.executemany(
+                "INSERT INTO passages VALUES (?,?,?,?,?,?,?,?)",
+                [(p.id, p.paper_id, p.first, p.last, p.section, p.kind, p.n_words, p.sha) for p in ps])
+            n_docs, n_passages = n_docs + 1, n_passages + len(ps)
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    finally:
+        con.close()
+    return n_docs, n_passages
