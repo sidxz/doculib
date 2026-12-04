@@ -37,7 +37,7 @@ def retrying_get(client: httpx.Client, tries: int = 3) -> Callable[..., httpx.Re
     return get
 
 
-def _write(path: Path, data: bytes) -> None:
+def write_gz(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(gzip.compress(data))
     tmp.replace(path)  # a crash never leaves a half-written file under the real name
@@ -70,8 +70,8 @@ def fetch_article(get: Callable[[str], httpx.Response], pmcid: str, raw_dir: Pat
     x.raise_for_status()
 
     raw_dir.mkdir(parents=True, exist_ok=True)
-    _write(raw_dir / f"{pmcid}.xml.gz", x.content)
-    _write(js, r.content)  # last: its presence means both files are complete
+    write_gz(raw_dir / f"{pmcid}.xml.gz", x.content)
+    write_gz(js, r.content)  # last: its presence means both files are complete
     return json.loads(r.content)
 
 
