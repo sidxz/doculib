@@ -97,7 +97,13 @@ def _alloc(p: Path) -> int:
         return 0
     if p.is_file():
         return p.stat().st_blocks * 512
-    return sum(f.lstat().st_blocks * 512 for f in [p, *p.rglob("*")])
+    def alloc(f: Path) -> int:
+        try:
+            return f.stat().st_blocks * 512  # follows links: the HF cache links into a shared store
+        except OSError:  # a broken link
+            return 0
+
+    return sum(map(alloc, [p, *p.rglob("*")]))
 
 
 def harvest(client: httpx.Client, raw: Path = RAW, n_oa: int = 1400, n_pmc: int = 200,

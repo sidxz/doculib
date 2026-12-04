@@ -81,3 +81,14 @@ def test_paper_dir_refuses_anything_but_a_paper_id(tmp_path):
     for bad in ("../etc", "PMC1/../../x", "PMID", ""):
         with pytest.raises(ValueError):
             paper_dir(bad, tmp_path)
+
+
+def test_a_bracketed_abbreviation_does_not_end_a_sentence():
+    assert split_sentences("It binds DnaN (Fig. 2). Growth stops (see Figs. 3 and 4).") == [
+        "It binds DnaN (Fig. 2).", "Growth stops (see Figs. 3 and 4)."]
+
+
+def test_a_caption_label_stays_on_the_caption_first_line(tmp_path):
+    pid = build_paper(REC, PMC, BLOCKS, tmp_path)
+    fig = next(b for b in read_blocks(pid, tmp_path) if b["label"] == "Figure 1")
+    assert read_lines(pid, fig["first"], fig["last"], tmp_path) == ["Figure 1. Kill curve.", "CFU over time."]

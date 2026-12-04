@@ -22,7 +22,7 @@ def split_sentences(text: str) -> list[str]:
     text = " ".join(text.split())
     out, start = [], 0
     for m in _BREAK.finditer(text):
-        tok = text[start:m.end(1)].split()[-1].rstrip("\"')].?!")
+        tok = text[start:m.end(1)].split()[-1].rstrip("\"')].?!").lstrip("\"'([")  # "(Fig."
         if m.group(1)[0] == "." and (
             tok.lower() in _ABBR or (len(tok) == 1 and tok.isalpha()) or _INITIALS.fullmatch(tok)
         ):
@@ -46,7 +46,10 @@ def _lines(b: Block) -> list[str]:
         return [r for r in (" ".join(row.split()) for row in b.text.split("\n")) if r]
     if b.kind == "title":
         return [t] if (t := " ".join(b.text.split())) else []
-    return split_sentences(b.text)
+    out = split_sentences(b.text)
+    if b.kind == "caption" and b.label and len(out) > 1 and out[0] == b.label.rstrip(".") + ".":
+        out[0:2] = [f"{out[0]} {out[1]}"]  # "Figure 1." is not a line of its own
+    return out
 
 
 def _abstract_blocks(abstract: str) -> list[Block]:
