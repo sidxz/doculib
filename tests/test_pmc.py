@@ -74,3 +74,30 @@ def test_retrying_get_retries_errors_but_not_404(monkeypatch):
     get = retrying_get(httpx.Client(transport=httpx.MockTransport(handler)))
     assert get("https://x.test/flaky").content == b"ok" and len(seen) == 3
     assert get("https://x.test/gone").status_code == 404 and len(seen) == 4
+
+
+def test_a_server_error_on_the_listing_is_not_a_miss(tmp_path):
+    get, _ = fake({f"{BUCKET}/?list-type=2&prefix=PMC5.": (503, b"")})
+    with pytest.raises(httpx.HTTPStatusError):
+        fetch_article(get, "PMC5", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_retrying_get_raises_once_the_tries_run_out(monkeypatch):
+    monkeypatch.setattr(pmc.time, "sleep", lambda s: None)
+    calls = []
+
+    def busy(request):
+        calls.append(request)
+        return httpx.Response(503)
+
+    def slow(request):
+        calls.append(request)
+        raise httpx.ConnectTimeout("slow", request=request)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        retrying_get(httpx.Client(transport=httpx.MockTransport(busy)))("https://x.test/a")
+    assert len(calls) == 3
+    with pytest.raises(httpx.ConnectTimeout):
+        retrying_get(httpx.Client(transport=httpx.MockTransport(slow)))("https://x.test/a")
+    assert len(calls) == 6

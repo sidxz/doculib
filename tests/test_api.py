@@ -53,3 +53,14 @@ def test_paper_lookup_respects_the_edition_and_rejects_odd_ids(client):
     assert client.get("/papers/PMC404").status_code == 404
     assert client.get("/papers/..%2F..%2Fetc").status_code == 404
     assert client.get("/papers/PMID111x").status_code == 404
+
+
+def test_search_serves_no_hit_that_sqlite_does_not_back(tmp_path):
+    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    build_paper(REC, None, None, papers)
+    rebuild(db, papers)
+    ghost = HIT | {"passage_id": "PMID111:9-9", "first": 9, "last": 9}
+    c = TestClient(create_app(lambda q, edition, limit: [HIT, ghost], db, papers))
+    assert c.get("/search", params={"q": "x", "edition": "public"}).json()["results"] == []
+    assert [h["passage_id"] for h in c.get("/search", params={"q": "x"}).json()["results"]] == [
+        "PMID111:2-4"]
