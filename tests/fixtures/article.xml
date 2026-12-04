@@ -1,0 +1,34 @@
+<article article-type="research-article">
+ <front><article-meta>
+  <title-group><article-title>Griselimycin kills <italic>M. tuberculosis</italic></article-title></title-group>
+  <abstract abstract-type="graphical"><p>Picture text.</p></abstract>
+  <abstract>
+   <sec><title>Background</title><p>DnaN is the sliding clamp.</p></sec>
+   <sec><title>Results</title><p>Griselimycin binds DnaN.</p></sec>
+  </abstract>
+ </article-meta></front>
+ <body>
+  <sec><title>Introduction</title>
+   <p>Tuberculosis kills many people [<xref ref-type="bibr" rid="r1">1</xref>, <xref ref-type="bibr" rid="r2">2</xref>]. New drugs are needed<sup><xref ref-type="bibr" rid="r3">3</xref>,<xref ref-type="bibr" rid="r4">4</xref></sup>.</p>
+  </sec>
+  <sec><title>Results</title>
+   <sec><title>MIC determination</title>
+    <p>The MIC was 0.02 µM (<xref ref-type="table" rid="t1">Table 1</xref>).
+     <fig id="f1"><label>Figure 1</label><caption><title>Kill curve.</title><p>CFU over time.</p></caption></fig>
+    </p>
+    <disp-formula><tex-math>x = y</tex-math></disp-formula>
+    <table-wrap id="t1"><label>Table 1</label><caption><p>MIC values.</p></caption>
+     <table><thead><tr><th>Compound</th><th>MIC (µM)</th></tr></thead>
+      <tbody><tr><td>Griselimycin</td><td>0.02</td></tr><tr><td>Isoniazid</td><td>0.2</td></tr></tbody></table>
+     <table-wrap-foot><p>MIC, minimum inhibitory concentration.</p></table-wrap-foot>
+    </table-wrap>
+    <p>Second paragraph.</p>
+   </sec>
+  </sec>
+ </body>
+ <back>
+  <ack><p>We thank everyone.</p></ack>
+  <ref-list><ref id="r1"><mixed-citation>Someone. A paper. 2015.</mixed-citation></ref></ref-list>
+  <app-group><app><title>Appendix A</title><p>Extra methods.</p></app></app-group>
+ </back>
+</article>

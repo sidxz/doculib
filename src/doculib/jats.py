@@ -1,0 +1,112 @@
+"""JATS XML to an ordered list of text blocks."""
+
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Block:
+    kind: str  # title, abstract, para, caption or table
+    section: tuple[str, ...]
+    text: str
+    label: str = ""
+
+
+_DROP = {"tex-math", "fig", "table-wrap", "disp-formula", "fn", "supplementary-material"}
+_BLOCK = {"title", "p", "label", "list-item", "caption", "tr", "td", "th"}  # a space follows these
+_NOT_ABSTRACT = {"graphical", "teaser", "toc", "precis", "web-summary", "author-highlights",
+                 "key-points"}
+
+
+def text_of(el) -> str:
+    """Text of an element, leaving out citations, formulas, figures and tables."""
+    def walk(e):
+        parts = [e.text or ""]
+        for c in e:
+            if c.tag in _DROP or (c.tag == "xref" and c.get("ref-type") == "bibr"):
+                inner = ""
+            else:
+                inner = walk(c)
+                if c.tag == "sup" and not re.sub(r"[\s,;–-]", "", inner):
+                    inner = ""  # a superscript that held only citations
+            parts += [inner, " " if c.tag in _BLOCK else "", c.tail or ""]
+        return "".join(parts)
+
+    # brackets emptied by removed citations; "(-)-menthol" keeps its "(-)"
+    t = re.sub(r"[\[(]\s*(?:[,;–-]\s*)*[\])](?![-–])", "", walk(el))
+    t = " ".join(t.split())
+    return re.sub(r"\s+([.,;:])", r"\1", t).strip()
+
+
+def _title(el) -> str:
+    t = el.find("title")
+    return text_of(t) if t is not None else ""
+
+
+def _abstract(el, heading: str, out: list[Block]) -> None:
+    for c in el:
+        if c.tag == "p" and (t := text_of(c)):
+            out.append(Block("abstract", ("Abstract",), f"{heading}: {t}" if heading else t))
+        elif c.tag == "sec":
+            _abstract(c, _title(c) or heading, out)
+
+
+def _float_blocks(el, path: tuple[str, ...]) -> list[Block]:
+    """A fig becomes a caption; a table-wrap becomes a caption and a table."""
+    label = text_of(el.find("label")) if el.find("label") is not None else ""
+    cap = " ".join(text_of(c) for c in (el.find("caption"), el.find("table-wrap-foot"))
+                   if c is not None).strip()
+    out = []
+    if cap:
+        out.append(Block("caption", path, f"{label.rstrip('.')}. {cap}" if label else cap, label))
+    if el.tag == "table-wrap":
+        head = list(el.iterfind(".//thead//tr"))
+        seen = set(map(id, head))
+        rows = head + [r for r in el.iter("tr") if id(r) not in seen]
+        lines = []
+        for r in rows:
+            cells = [text_of(c) for c in r if c.tag in ("th", "td")]
+            if any(cells):
+                lines.append(" | ".join(cells))
+        if lines:
+            out.append(Block("table", path, "\n".join(lines), label))
+    return out
+
+
+def parse_jats(xml: bytes) -> list[Block]:
+    """Title, abstract, paragraphs (body, then appendices), then captions and tables.
+
+    Raises xml.etree.ElementTree.ParseError on malformed XML.
+    """
+    root = ET.fromstring(xml)
+    out: list[Block] = []
+    if (t := root.find("front//article-title")) is not None and (text := text_of(t)):
+        out.append(Block("title", (), text))
+    for ab in root.iterfind("front//abstract"):
+        if ab.get("abstract-type") not in _NOT_ABSTRACT:
+            _abstract(ab, "", out)
+            break
+
+    floats: list[Block] = []
+
+    def walk(el, path: tuple[str, ...]) -> None:
+        for c in el:
+            if c.tag == "sec":
+                title = _title(c)
+                walk(c, path + (title,) if title else path)
+            elif c.tag in ("boxed-text", "disp-quote"):
+                walk(c, path)
+            else:
+                if c.tag in ("p", "list") and (text := text_of(c)):
+                    out.append(Block("para", path, text))
+                for f in c.iter():  # each fig and table-wrap is reached exactly once
+                    if f.tag in ("fig", "table-wrap"):
+                        floats.extend(_float_blocks(f, path))
+
+    if (body := root.find("body")) is not None:
+        walk(body, ())
+    for app in root.iterfind("back//app"):
+        title = _title(app)
+        walk(app, (title,) if title else ())
+    return out + floats
