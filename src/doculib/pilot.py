@@ -184,7 +184,7 @@ def build(raw: Path = RAW, root: Path = PAPERS, db_path: Path = DB) -> dict:
 def index(db_path: Path = DB, root: Path = PAPERS) -> dict:
     from qdrant_client import QdrantClient
 
-    from doculib.index import ensure_collection, index_passages, load_models
+    from doculib.index import ensure_collection, index_passages, load_models, prune
 
     dense, sparse = load_models()
     client = QdrantClient(QDRANT_URL, timeout=300)
@@ -194,7 +194,8 @@ def index(db_path: Path = DB, root: Path = PAPERS) -> dict:
     added = index_passages(client, con, dense, sparse, root, batch=256)
     seconds = time.perf_counter() - t
     out = {"added": added, "seconds": round(seconds, 1),
-           "passages_per_second": round(added / seconds, 1) if seconds else 0.0}
+           "passages_per_second": round(added / seconds, 1) if seconds else 0.0,
+           "pruned": prune(client, con)}
     if added:  # the report reads the speed of the last run that embedded anything
         PILOT.mkdir(parents=True, exist_ok=True)
         (PILOT / "index.json").write_text(json.dumps(out))

@@ -1,4 +1,5 @@
 import re
+import shutil
 import zlib
 from pathlib import Path
 
@@ -6,7 +7,14 @@ from qdrant_client import QdrantClient
 
 from doculib.db import connect, rebuild
 from doculib.folders import build_paper
-from doculib.index import embed_text, ensure_collection, index_passages, search, sync_editions
+from doculib.index import (
+    embed_text,
+    ensure_collection,
+    index_passages,
+    prune,
+    search,
+    sync_editions,
+)
 from doculib.jats import parse_jats
 
 REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
@@ -76,3 +84,17 @@ def test_sync_editions_follows_a_rule_change(tmp_path):
 def test_embed_text_carries_title_and_section():
     assert embed_text("T", "Results > MIC", "x") == "T | Results > MIC\nx"
     assert embed_text("T", "", "x") == "T\nx"
+
+
+def test_changed_text_is_embedded_again_and_vanished_passages_pruned(tmp_path):
+    client, con, papers = setup(tmp_path)
+    index_passages(client, con, dense, sparse, papers)
+    n_pmc = con.execute("SELECT count(*) FROM passages WHERE paper_id = 'PMC999'").fetchone()[0]
+    build_paper(REC | {"abstract": "BACKGROUND: Uno. Two.\nRESULTS: Three."}, None, None, papers)
+    shutil.rmtree(papers / "PMC999")
+    rebuild(tmp_path / "c.sqlite", papers)
+    assert index_passages(client, con, dense, sparse, papers) == 1  # same passage id, new text
+    assert search(client, dense, sparse, "uno", "personal", 5)[0]["paper_id"] == "PMID111"
+    assert prune(client, con) == n_pmc
+    assert prune(client, con) == 0
+    assert {h["paper_id"] for h in search(client, dense, sparse, "isoniazid", "personal", 50)} == {"PMID111"}

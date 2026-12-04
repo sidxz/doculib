@@ -57,17 +57,17 @@ def _point_id(passage_id: str) -> str:
 
 def index_passages(client: QdrantClient, con: sqlite3.Connection, dense: Dense, sparse: Sparse,
                    root: Path = PAPERS, batch: int = 64) -> int:
-    """Embed and upsert the passages Qdrant does not hold yet; a rerun is a resume."""
+    """Embed and upsert passages Qdrant lacks or holds with other text; a rerun is a resume."""
     rows = con.execute(
         "SELECT p.id, p.paper_id, p.first_line, p.last_line, p.section, p.kind,"
-        " d.title, d.editions, d.year"
+        " d.title, d.editions, d.year, p.sha"
         " FROM passages p JOIN documents d ON d.id = p.paper_id ORDER BY p.id")
     added = 0
     while chunk := rows.fetchmany(batch):
         ids = [_point_id(r[0]) for r in chunk]
-        have = {str(p.id) for p in client.retrieve(
-            COLLECTION, ids, with_payload=False, with_vectors=False)}
-        todo = [(i, r) for i, r in zip(ids, chunk) if i not in have]
+        have = {str(p.id): p.payload.get("sha") for p in client.retrieve(
+            COLLECTION, ids, with_payload=["sha"], with_vectors=False)}
+        todo = [(i, r) for i, r in zip(ids, chunk) if have.get(i) != r[9]]
         if not todo:
             continue
         texts = [embed_text(r[6] or "", r[4], "\n".join(read_lines(r[1], r[2], r[3], root)))
@@ -78,12 +78,27 @@ def index_passages(client: QdrantClient, con: sqlite3.Connection, dense: Dense, 
                 vector={"dense": d, "sparse": models.SparseVector(indices=s[0], values=s[1])},
                 payload={"passage_id": r[0], "paper_id": r[1], "first": r[2], "last": r[3],
                          "section": r[4], "kind": r[5], "editions": json.loads(r[7]),
-                         "year": r[8]})
+                         "year": r[8], "sha": r[9]})
             for (i, r), d, s in zip(todo, dense(texts), sparse(texts))
         ]
         client.upsert(COLLECTION, points=points)
         added += len(points)
     return added
+
+
+def prune(client: QdrantClient, con: sqlite3.Connection) -> int:
+    """Delete points whose passage SQLite no longer holds; return how many."""
+    keep = {r[0] for r in con.execute("SELECT id FROM passages")}
+    stale, offset = [], None
+    while True:
+        points, offset = client.scroll(COLLECTION, limit=10_000, offset=offset,
+                                       with_payload=["passage_id"], with_vectors=False)
+        stale += [p.id for p in points if p.payload["passage_id"] not in keep]
+        if offset is None:
+            break
+    for i in range(0, len(stale), 1000):
+        client.delete(COLLECTION, points_selector=models.PointIdsList(points=stale[i:i + 1000]))
+    return len(stale)
 
 
 def sync_editions(client: QdrantClient, con: sqlite3.Connection) -> None:
