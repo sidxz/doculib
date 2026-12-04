@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<PubmedArticleSet>
+<PubmedArticle>
+ <MedlineCitation>
+  <PMID Version="1">111</PMID>
+  <Article>
+   <Journal><JournalIssue><PubDate><Year>2021</Year><Month>Jul</Month><Day>15</Day></PubDate></JournalIssue>
+    <Title>Journal of Tests</Title><ISOAbbreviation>J Test</ISOAbbreviation></Journal>
+   <ArticleTitle>Griselimycin kills <i>M. tuberculosis</i>.</ArticleTitle>
+   <Abstract><AbstractText Label="BACKGROUND">One.</AbstractText><AbstractText Label="RESULTS">Two.</AbstractText></Abstract>
+   <AuthorList><Author><LastName>Kling</LastName><Initials>A</Initials></Author><Author><CollectiveName>TB Group</CollectiveName></Author></AuthorList>
+   <PublicationTypeList><PublicationType>Journal Article</PublicationType><PublicationType>Review</PublicationType></PublicationTypeList>
+  </Article>
+  <MeshHeadingList><MeshHeading><DescriptorName>Mycobacterium tuberculosis</DescriptorName></MeshHeading></MeshHeadingList>
+ </MedlineCitation>
+ <PubmedData>
+  <ArticleIdList><ArticleId IdType="pubmed">111</ArticleId><ArticleId IdType="doi">10.1/x</ArticleId><ArticleId IdType="pmc">PMC999</ArticleId></ArticleIdList>
+  <ReferenceList><Reference><ArticleIdList><ArticleId IdType="pmc">PMC12345</ArticleId><ArticleId IdType="doi">10.9/ref</ArticleId></ArticleIdList></Reference></ReferenceList>
+ </PubmedData>
+</PubmedArticle>
+<PubmedArticle>
+ <MedlineCitation>
+  <PMID Version="1">222</PMID>
+  <Article>
+   <Journal><JournalIssue><PubDate><MedlineDate>1998 Mar-Apr</MedlineDate></PubDate></JournalIssue><Title>Old Journal</Title></Journal>
+   <ArticleTitle>No abstract here.</ArticleTitle>
+  </Article>
+ </MedlineCitation>
+ <PubmedData><ArticleIdList><ArticleId IdType="pubmed">222</ArticleId></ArticleIdList></PubmedData>
+</PubmedArticle>
+<PubmedBookArticle>
+ <BookDocument>
+  <PMID Version="1">333</PMID>
+  <Book><BookTitle>A TB Handbook</BookTitle><PubDate><Year>2019</Year></PubDate></Book>
+  <ArticleTitle>Chapter on treatment.</ArticleTitle>
+  <Abstract><AbstractText>Chapter text.</AbstractText></Abstract>
+ </BookDocument>
+ <PubmedBookData><ArticleIdList><ArticleId IdType="pubmed">333</ArticleId></ArticleIdList></PubmedBookData>
+</PubmedBookArticle>
+</PubmedArticleSet>
