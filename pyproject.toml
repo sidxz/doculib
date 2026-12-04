@@ -36,3 +36,7 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+[tool.uv]
+# fastapi 0.165.1's telemetry calls opentelemetry._logs.get_logger with the pre-1.46 signature
+constraint-dependencies = ["opentelemetry-api<1.46"]
