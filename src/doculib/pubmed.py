@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import httpx
 
 from doculib.config import ESEARCH_MAX, EUTILS
+from doculib.jats import text_of
 from doculib.pmc import retrying_get
 
 _last_call = 0.0
@@ -76,7 +77,7 @@ def efetch(client: httpx.Client, pmids: list[int]) -> bytes:
 
 
 def _text(el) -> str:
-    return " ".join("".join(el.itertext()).split()) if el is not None else ""
+    return text_of(el) if el is not None else ""  # the JATS rules: 10<sup>6</sup> reads 10^6
 
 
 def _date(pubdate) -> tuple[str | None, int | None]:

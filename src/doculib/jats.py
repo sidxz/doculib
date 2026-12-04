@@ -19,23 +19,32 @@ _NOT_ABSTRACT = {"graphical", "teaser", "toc", "precis", "web-summary", "author-
                  "key-points"}
 
 
+_CITE = "\x00"  # marks a removed citation until the brackets around it are cleaned up
+_SEP = r"\s,;–\-"
+
+
 def text_of(el) -> str:
     """Text of an element, leaving out citations, formulas, figures and tables."""
     def walk(e):
         parts = [e.text or ""]
         for c in e:
-            if c.tag in _DROP or (c.tag == "xref" and c.get("ref-type") == "bibr"):
+            if c.tag == "xref" and c.get("ref-type") == "bibr":
+                inner = _CITE
+            elif c.tag in _DROP:
                 inner = ""
             else:
                 inner = walk(c)
-                if c.tag == "sup" and not re.sub(r"[\s,;–-]", "", inner):
-                    inner = ""  # a superscript that held only citations
+                if c.tag == "sup":
+                    if _CITE in inner and not re.sub(f"[{_SEP}{_CITE}]", "", inner):
+                        inner = ""  # a superscript that held only citations
+                    elif re.match(r"[\d\-−–]", inner) and "".join(parts)[-1:].isdigit():
+                        inner = "^" + inner  # 10^6, not 106
             parts += [inner, " " if c.tag in _BLOCK else "", c.tail or ""]
         return "".join(parts)
 
-    # brackets emptied by removed citations; "(-)-menthol" keeps its "(-)"
-    t = re.sub(r"[\[(]\s*(?:[,;–-]\s*)*[\])](?![-–])", "", walk(el))
-    t = " ".join(t.split())
+    # brackets that held only removed citations; "(-)-menthol" and "(+)/(-)" held none
+    t = re.sub(f"[\\[(][{_SEP}]*{_CITE}[{_SEP}{_CITE}]*[\\])]", "", walk(el))
+    t = " ".join(t.replace(_CITE, "").split())
     return re.sub(r"\s+([.,;:])", r"\1", t).strip()
 
 
@@ -63,8 +72,10 @@ def _abstract(el, heading: str, out: list[Block]) -> None:
 def _float_blocks(el, path: tuple[str, ...]) -> list[Block]:
     """A fig becomes a caption; a table-wrap becomes a caption and a table."""
     label = text_of(el.find("label")) if el.find("label") is not None else ""
-    cap = " ".join(text_of(c) for c in (el.find("caption"), el.find("table-wrap-foot"))
-                   if c is not None).strip()
+    parts = [text_of(el.find("caption"))] if el.find("caption") is not None else []
+    if (foot := el.find("table-wrap-foot")) is not None:  # notes sit in <fn>, dropped elsewhere
+        parts += [text_of(p) for p in foot.iter("p")] or [text_of(foot)]
+    cap = " ".join(x for x in parts if x)
     out = []
     if cap:
         out.append(Block("caption", path, f"{label.rstrip('.')}. {cap}" if label else cap, label))
@@ -123,4 +134,6 @@ def parse_jats(xml: bytes) -> list[Block]:
     for app in root.iterfind("back//app"):
         title = _title(app)
         walk(app, (title,) if title else ())
+    for group in root.iterfind("floats-group"):  # figures and tables kept apart from the body
+        walk(group, ())
     return out + floats

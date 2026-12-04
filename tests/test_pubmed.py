@@ -65,3 +65,10 @@ def test_enumerate_pages_every_slice_and_sends_no_email(monkeypatch):
     assert enumerate_pmids(client, "tb[tiab]", date(2020, 1, 1), date(2020, 12, 31)) == list(range(1, 26))
     assert all(q["tool"] == "doculib" and q["datetype"] == "pdat" and "email" not in q for q in seen)
     assert seen[0]["mindate"] == "2020/01/01" and seen[0]["maxdate"] == "2020/12/31"
+
+
+def test_an_exponent_in_an_abstract_is_marked():
+    xml = (b"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>9</PMID><Article>"
+           b"<ArticleTitle>T</ArticleTitle><Abstract><AbstractText>10<sup>6</sup> CFU.</AbstractText>"
+           b"</Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>")
+    assert parse_records(xml)[0]["abstract"] == "10^6 CFU."

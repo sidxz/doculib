@@ -46,3 +46,26 @@ def test_a_scanned_article_is_read_from_pmc_ocr_text():
            b"<sec><title>Code</title><preformat>x = 1</preformat></sec></body></article>")
     assert parse_jats(xml) == [
         Block("para", (), "Tubercle bacilli were cultured for six weeks. Growth was slow.")]
+
+
+def test_text_of_marks_exponents_and_keeps_charges_and_stereo_signs():
+    p = ET.fromstring("<p>Lungs held 10<sup>6</sup> CFU, Cl<sup>-</sup> ions and (+)/(-) forms"
+                      "<sup><xref ref-type='bibr'>4</xref>,<xref ref-type='bibr'>5</xref></sup>.</p>")
+    assert text_of(p) == "Lungs held 10^6 CFU, Cl- ions and (+)/(-) forms."
+
+
+def test_table_footnotes_in_fn_stay_in_the_caption():
+    xml = (b"<article><body><sec><title>R</title><table-wrap><label>Table 1</label>"
+           b"<caption><p>MIC values.</p></caption><table><tr><td>x</td></tr></table>"
+           b"<table-wrap-foot><fn id='tf1'><p>MIC, minimum inhibitory concentration.</p></fn>"
+           b"</table-wrap-foot></table-wrap></sec></body></article>")
+    assert parse_jats(xml)[0] == Block(
+        "caption", ("R",), "Table 1. MIC values. MIC, minimum inhibitory concentration.", "Table 1")
+
+
+def test_figures_in_a_floats_group_are_read():
+    xml = (b"<article><body><p>Text.</p></body><back/><floats-group>"
+           b"<fig><label>Figure 1</label><caption><p>Kill curve.</p></caption></fig>"
+           b"</floats-group></article>")
+    assert parse_jats(xml) == [Block("para", (), "Text."),
+                               Block("caption", (), "Figure 1. Kill curve.", "Figure 1")]
