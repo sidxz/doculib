@@ -161,3 +161,14 @@ def test_a_dead_key_stops_the_run(tmp_path, jev_env):
                                    (True, 0.0), (0.25, 0.25)])
 def test_only_a_finite_non_negative_number_is_a_cost(c, usd):
     assert cost_of({"usage": {"cost": c}}) == usd
+
+
+def test_citations_and_designs_can_be_fetched_for_named_papers_only(tmp_path, jev_env):
+    papers, db = corpus(tmp_path, REC, {**REC, "pmid": 222})
+    con = connect(db)
+    http, calls = fake([{"data": [{"pmid": 222, "citation_count": 3}]}])
+    assert fetch_citations(con, http, pause=0, pmids=[222]) == 1
+    assert len(calls) == 1 and "pmids=222&" in str(calls[0].url)
+    http, calls = fake([design_reply()])
+    assert classify_designs(con, http, root=papers, max_usd=1.0, pmids=[222])["done"] == 1
+    assert len(calls) == 1 and meta_rows(db) == [(222, "in_vitro", 0.91, 3)]

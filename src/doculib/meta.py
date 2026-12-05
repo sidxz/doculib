@@ -47,12 +47,18 @@ class ICiteError(Exception):
     pass
 
 
+def _only(pmids: list[int] | None) -> str:
+    """The SQL clause that keeps the papers named, or all when none are."""
+    return "" if pmids is None else f" AND d.pmid IN ({','.join(str(int(n)) for n in pmids)})"
+
+
 def fetch_citations(con: sqlite3.Connection, http: httpx.Client, *, refresh: bool = False,
-                    pause: float = 0.2) -> int:
-    """iCite's citation count for every PMID without one (all with `refresh`); returns how many."""
+                    pause: float = 0.2, pmids: list[int] | None = None) -> int:
+    """iCite's citation count for every PMID without one (all with `refresh`), of the papers in
+    `pmids` when given; returns how many."""
     pmids = [r[0] for r in con.execute(
-        f"SELECT DISTINCT d.pmid FROM {PAPER_FROM} WHERE ? OR m.citations IS NULL ORDER BY d.pmid",
-        (refresh,))]
+        f"SELECT DISTINCT d.pmid FROM {PAPER_FROM} WHERE (? OR m.citations IS NULL){_only(pmids)}"
+        " ORDER BY d.pmid", (refresh,))]
     get, stored = retrying_get(http), 0
     for i in range(0, len(pmids), ICITE_BATCH):
         chunk = pmids[i:i + ICITE_BATCH]
@@ -102,11 +108,12 @@ def state_of(pid: str, title: str, root: Path) -> str:
 
 def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path = PAPERS,
                      max_usd: float, limit: int | None = None, workers: int = JEV_WORKERS,
-                     batch: int = 500) -> dict:
-    """Jev's design for every paper PubMed's types leave silent, newest full text first."""
+                     batch: int = 500, pmids: list[int] | None = None) -> dict:
+    """Jev's design for every paper PubMed's types leave silent, of the papers in `pmids` when
+    given, newest full text first."""
     todo = [(pid, pmid, title) for pid, pmid, title, types in con.execute(
         f"SELECT d.id, d.pmid, d.title, d.pub_types FROM {PAPER_FROM} WHERE m.design IS NULL"
-        " ORDER BY d.has_fulltext DESC, d.year DESC, d.pmid")
+        f"{_only(pmids)} ORDER BY d.has_fulltext DESC, d.year DESC, d.pmid")
         if design_from_types(json.loads(types)) is None]
     headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
 
