@@ -14,7 +14,16 @@ from pathlib import Path
 import httpx
 
 from doculib.claims import Claim, claim_key, claim_sha, parse_claim, search_query
-from doculib.config import CANDIDATES, CLAIM_MODEL, DB, DROP, DROP_VALIDATED, JUDGE_MODEL, PAPERS
+from doculib.config import (
+    CANDIDATES,
+    CLAIM_MODEL,
+    DB,
+    DROP,
+    DROP_VALIDATED,
+    EXPERIMENT,
+    JUDGE_MODEL,
+    PAPERS,
+)
 from doculib.decisions import costs, get, open_decisions
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
 from doculib.llm import Call, load_env, make_call
@@ -111,33 +120,49 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
                 reason=r.reason, provisional=True, decided_by="jev", verdict=None)
 
 
+class ReferenceClaim(Exception):
+    """A fresh ask of one of the experiment's claims, whose stored answers are its yardstick."""
+
+
+def reference_shas(path: Path = EXPERIMENT / "run.json") -> set[str]:
+    if not path.exists():
+        return set()
+    return {c.get("claim_sha") for c in json.loads(path.read_text())["claims"]}
+
+
 def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
                  http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
                  claim_model: str = CLAIM_MODEL,
+                 fresh: bool = False,
                  drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
                  db_path: Path = DB, root: Path = PAPERS) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
-    verdict lands; ("done", Judgement)."""
+    verdict lands; ("done", Judgement). `fresh` reads nothing from the cache: every step is asked
+    again and its answers stored in place of the old ones."""
     since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
-    claim = parse_claim(con, call, text, claim_model)
+    claim = parse_claim(con, call, text, claim_model, fresh)
+    if fresh and claim_sha(claim) in reference_shas():
+        raise ReferenceClaim("This claim is one of the experiment's, whose stored answers are its "
+                             "yardstick; reword it to ask it afresh")
     t.append(time.perf_counter())
     yield "claim", claim
     cands = candidates(search_fn(search_query(claim), edition, limit), edition, db_path, root)
     t.append(time.perf_counter())
-    jev = jev_all(con, http, claim, cands) if cands else {}
+    jev = jev_all(con, http, claim, cands, fresh=fresh) if cands else {}
     t.append(time.perf_counter())
     cs = claim_sha(claim)
     kept = [c for c in cands  # a verdict already paid for is never dropped: the answer must not
             if not dropped(jev[c.passage_id], drop)  # change when Jev is asked a second time
-            or get(con, verdict_key(model, cs, c)) is not None]
+            or (not fresh and get(con, verdict_key(model, cs, c)) is not None)]
     named = claim.organism is not None
     guesses = [_item(c, jev[c.passage_id], None, named) for c in kept]
     yield "provisional", {"retrieved": len(cands), "dropped": len(cands) - len(kept),
                           "to_judge": len(kept),
                           "items": ranked([i for i in guesses if i.bucket != "neutral"])}
     items, results = [], []
-    with closing(claude_iter(con, call, claim, kept, model)) as stream:  # paid calls kept on close
+    # paid calls are kept when the stream closes early
+    with closing(claude_iter(con, call, claim, kept, model, refresh=fresh)) as stream:
         for c, result in stream:
             results.append(result)
             items.append(_item(c, jev[c.passage_id], result, named))
@@ -178,12 +203,13 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
 def judge(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
           http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
           claim_model: str = CLAIM_MODEL,
+          fresh: bool = False,
           drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
           db_path: Path = DB, root: Path = PAPERS) -> Judgement:
     """The Judgement that ends judge_events."""
     *_, (_, judgement) = judge_events(text, edition, con=con, search_fn=search_fn, http=http,
-                                      call=call, model=model, claim_model=claim_model, drop=drop,
-                                      limit=limit, db_path=db_path, root=root)
+                                      call=call, model=model, claim_model=claim_model, fresh=fresh,
+                                      drop=drop, limit=limit, db_path=db_path, root=root)
     return judgement
 
 

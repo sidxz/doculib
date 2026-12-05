@@ -53,9 +53,11 @@ def get(con: sqlite3.Connection, key: Key) -> dict | None:
     return {"response": json.loads(r[0]), "latency_s": r[1], "cost_usd": r[2], "created_at": r[3]}
 
 
-def put_many(con: sqlite3.Connection,
-             rows: list[tuple[Key, dict, float | None, float | None]]) -> int:
-    """Store answers; the first answer to a key stands, except that an answer replaces a refusal."""
+def put_many(con: sqlite3.Connection, rows: list[tuple[Key, dict, float | None, float | None]],
+             replace: bool = False) -> int:
+    """Store answers; the first answer to a key stands, except that an answer replaces a refusal,
+    and with `replace` (a fresh ask) an answer replaces any stored one. A refusal replaces
+    nothing."""
     now = datetime.now(UTC).isoformat()
     before = con.total_changes
     with con:
@@ -63,15 +65,15 @@ def put_many(con: sqlite3.Connection,
             f"INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT ({_COLS})"
             " DO UPDATE SET response = excluded.response, latency_s = excluded.latency_s,"
             " cost_usd = excluded.cost_usd, created_at = excluded.created_at"
-            " WHERE json_extract(decisions.response, '$.refused') IS NOT NULL"
-            " AND json_extract(excluded.response, '$.refused') IS NULL",
+            " WHERE json_extract(excluded.response, '$.refused') IS NULL"
+            + ("" if replace else " AND json_extract(decisions.response, '$.refused') IS NOT NULL"),
             [(*astuple(k), json.dumps(resp), lat, cost, now) for k, resp, lat, cost in rows])
     return con.total_changes - before
 
 
 def put(con: sqlite3.Connection, key: Key, response: dict, latency_s: float | None,
-        cost_usd: float | None) -> None:
-    put_many(con, [(key, response, latency_s, cost_usd)])
+        cost_usd: float | None, replace: bool = False) -> None:
+    put_many(con, [(key, response, latency_s, cost_usd)], replace)
 
 
 def record(con: sqlite3.Connection,

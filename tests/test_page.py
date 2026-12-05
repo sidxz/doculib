@@ -41,3 +41,9 @@ def test_the_page_lets_a_person_choose_each_steps_model():
     assert 'fetch("/models")' in html
     assert 'claim_model: chosen("claim"), judge_model: chosen("judge")' in html
     assert 'model: chosen("summary")' in html
+
+
+def test_the_page_can_skip_the_cache_for_an_ask_and_its_summary():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<input type="checkbox" id="fresh">' in html
+    assert html.count('fresh: $("fresh").checked') == 2

@@ -77,3 +77,13 @@ def test_calls_before_the_ask_are_not_this_asks(tmp_path):
         record(con, [(k, INFO, 0.25, 1.0, "answer")])
     assert costs(con, [k], since) == {"usd": 0.25, "usd_if_uncached": 0, "calls": 1, "cached": 0}
 
+
+
+def test_a_fresh_answer_replaces_the_stored_one_but_a_refusal_never_does(tmp_path):
+    con = open_decisions(tmp_path / "c.sqlite")
+    k = Key("claude", "m", "p", "c")
+    put(con, k, {"label": "supports"}, 1.0, 0.01)
+    put(con, k, {"label": "neutral"}, 1.0, 0.01, replace=True)
+    assert get(con, k)["response"] == {"label": "neutral"}
+    put(con, k, {"refused": "bio"}, 1.0, 0.01, replace=True)
+    assert get(con, k)["response"] == {"label": "neutral"}

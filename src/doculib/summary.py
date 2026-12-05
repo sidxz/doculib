@@ -62,6 +62,7 @@ class SummaryRequest(BaseModel):
     # the model to write it, if not the server's; outside the request's sha, so a summary cached
     # before models could be chosen keeps its key
     model: Model | None = Field(None, exclude=True)
+    fresh: bool = Field(False, exclude=True)  # skip the cache; the answer replaces the stored one
 
     @field_validator("claim", mode="before")
     @classmethod
@@ -118,7 +119,7 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
     """("delta", text) as Claude writes, then ("done", cost) or ("error", why); cached on req."""
     model = req.model or SUMMARY_MODEL
     key = Key("summary", model, prompt_sha(model), sha(req.model_dump_json()))
-    if (hit := get(con, key)) is not None:
+    if not req.fresh and (hit := get(con, key)) is not None:
         yield "delta", hit["response"]["text"]
         yield "done", {"cost_usd": 0.0, "cached": True,
                        "model": hit["response"]["usage"]["served_by"]}
@@ -144,7 +145,7 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
         record(con, [(key, info, usd, latency, outcome)])
         if outcome == "answer":
             usage = {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}
-            put(con, key, {"text": text, "usage": usage}, latency, usd)
+            put(con, key, {"text": text, "usage": usage}, latency, usd, replace=req.fresh)
     if outcome == "refused":  # not stored, so it can be asked again
         yield "error", f"refused ({info['refusal']})"
         return

@@ -150,14 +150,16 @@ def normalize(raw: dict) -> JevDecision:
 
 
 def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: list[Candidate],
-            workers: int = JEV_WORKERS, tries: int = 3) -> dict[str, JevDecision | None]:
-    """Jev's decision per passage id; None where Jev failed, which keeps the passage."""
+            workers: int = JEV_WORKERS, tries: int = 3,
+            fresh: bool = False) -> dict[str, JevDecision | None]:
+    """Jev's decision per passage id; None where Jev failed, which keeps the passage. `fresh`
+    asks again and stores each answer in place of the old one."""
     cs = claim_sha(claim)
     keys = {c.passage_id: jev_key(cs, c) for c in cands}
     out: dict[str, JevDecision | None] = {}
     todo = []
     for c in cands:
-        hit = get(con, keys[c.passage_id])
+        hit = None if fresh else get(con, keys[c.passage_id])
         if hit is None:
             todo.append(c)
         else:
@@ -192,5 +194,5 @@ def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: li
                 rows.append((keys[c.passage_id], raw, latency, usage.get("cost")))
         with con:  # one transaction: a decision is never kept without the call that paid for it
             record(con, calls)
-            put_many(con, rows)
+            put_many(con, rows, replace=fresh)
     return {c.passage_id: out[c.passage_id] for c in cands}

@@ -23,7 +23,7 @@ from doculib.config import CLAIM_MODEL, DB, EFFORT, JUDGE_MODEL, PAPERS, PRICE, 
 from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
-from doculib.judge import Events, Item, Judgement, judge, judge_events
+from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
 from doculib.summary import Model, SummaryRequest, summarize
@@ -32,7 +32,8 @@ Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
 LISTS = ("supports", "refutes", "near_misses", "provisional")
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
-FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError, ModelError, *INDEX_DOWN)
+FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic.APIError,
+            ModelError, *INDEX_DOWN)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
 log = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ class SupportRequest(BaseModel):
     include_context: bool = False
     claim_model: Model | None = None  # the server's setting when absent
     judge_model: Model | None = None
+    fresh: bool = False  # skip the cache: ask every step again, store the answers in its place
 
     def models(self) -> dict:
         """judge's keyword arguments for the models this request chose."""
@@ -85,6 +87,8 @@ def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
 
 def failure(e: Exception) -> tuple[int, str]:
     """The status and a reason a person can act on, for each of FAILURES."""
+    if isinstance(e, ReferenceClaim):
+        return 409, str(e)
     if isinstance(e, ClaimError):
         if str(e).startswith("refused"):
             return 422, f"The model declined to read the claim: {e}; rephrase it"
@@ -245,7 +249,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         kw = judging()  # before the connection, so nothing leaks when building fails
         con = open_decisions(db_path, check_same_thread=False)
         try:
-            j = judge(req.claim, req.edition, con=con, **kw, **req.models())
+            j = judge(req.claim, req.edition, con=con, fresh=req.fresh, **kw, **req.models())
         except FAILURES as e:
             raise HTTPException(*failure(e)) from e
         finally:
@@ -257,7 +261,8 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         kw = judging()
         # used by several threads in turn: the pool workers that step the body, then maybe CLEANUP
         con = open_decisions(db_path, check_same_thread=False)
-        events = judge_events(req.claim, req.edition, con=con, **kw, **req.models())
+        events = judge_events(req.claim, req.edition, con=con, fresh=req.fresh, **kw,
+                              **req.models())
         return StreamingResponse(support_lines(events, con, req, root),
                                  media_type="application/x-ndjson")
 

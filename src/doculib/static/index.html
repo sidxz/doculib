@@ -189,6 +189,9 @@ mark {
       <label for="claim-model">Reads the claim</label> <select id="claim-model" data-step="claim"></select>
       <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
       <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
+      <label for="fresh">Skip the cache</label>
+      <span><input type="checkbox" id="fresh"> <span class="help">asks every step again at full price;
+        the new answers replace the stored ones. Off whenever the page loads.</span></span>
       </div>
     </details>
   </header>
@@ -431,7 +434,7 @@ async function ask(claim) {
     const response = await fetch("/claims/support/stream", {
       method: "POST", headers: JSON_HEADERS,
       body: JSON.stringify({ claim, include_context: true, limit: 200,
-        claim_model: chosen("claim"), judge_model: chosen("judge") }),
+        claim_model: chosen("claim"), judge_model: chosen("judge"), fresh: $("fresh").checked }),
     });
     if (!response.ok) {
       ended = true;
@@ -814,7 +817,8 @@ async function summarize() {
   try {
     const response = await fetch("/claims/summarize", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
-      body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary") }),
+      body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary"),
+        fresh: $("fresh").checked }),
     });
     if (!response.ok) {
       const detail = await replyDetail(response);

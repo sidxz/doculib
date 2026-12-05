@@ -59,6 +59,12 @@ body of `POST /claims/support` (and its `/stream`), `model` in `POST /claims/sum
 `GET /models` lists the names a request may use, their prices and the server's defaults; any
 other name is a 422.
 
+Every answer is cached, so a question asked again costs nothing. To ask it afresh, tick Skip the
+cache in the page's Settings, or send `"fresh": true` with `POST /claims/support` (or its
+`/stream`) and `POST /claims/summarize`: every step is asked again at full price and its answers
+replace the stored ones. A fresh ask of one of the experiment's claims is refused (409), since
+its stored answers are the experiment's yardstick.
+
 Every paid model call is recorded in the `calls` table whatever came back, so an answer's
 `cost.usd` also counts the calls that were refused, cut off or failed.
 

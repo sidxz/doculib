@@ -172,8 +172,8 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
     yielded, and only here, on the consumer's thread, with every paid call recorded in `calls`
     whatever its outcome; closing the stream early cancels the calls not yet started and stores
     every one that ran. use_cache=False neither reads nor writes decisions (latency runs), but
-    still records its calls, as they are paid; refresh=True asks again but still writes, so an
-    answer replaces a stored refusal (decisions.put_many never does the reverse).
+    still records its calls, as they are paid; refresh=True asks again and stores each answer in
+    place of the old one (a refusal never replaces an answer).
     """
     cs = claim_sha(claim)
     todo = []
@@ -212,7 +212,7 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
             record(con, [(k, *p) for k, _, p in paid])
             rows = [(k, rec, p[2], p[1]) for k, rec, p in paid if rec is not None]
             if rows and use_cache:
-                put_many(con, rows)
+                put_many(con, rows, replace=refresh)
 
     pool = ThreadPoolExecutor(workers)
     running = {pool.submit(one, c) for c in todo}

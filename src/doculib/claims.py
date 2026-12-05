@@ -61,10 +61,13 @@ def claim_key(text: str, model: str = CLAIM_MODEL) -> Key:
     return Key("claim", model, claim_prompt_sha(model), sha(" ".join(text.split())))
 
 
-def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLAIM_MODEL) -> Claim:
+def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLAIM_MODEL,
+                fresh: bool = False) -> Claim:
+    """The typed claim, from the cache unless `fresh`, which asks again and stores the answer in
+    place of the old one."""
     norm = " ".join(text.split())
     key = claim_key(norm, model)
-    if (hit := get(con, key)) is not None:
+    if not fresh and (hit := get(con, key)) is not None:
         if "refused" in hit["response"]:
             raise ClaimError(f"refused ({hit['response']['refused']})")
         return Claim.model_validate(hit["response"]["claim"])
@@ -76,7 +79,7 @@ def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLA
         with con:  # the call is recorded whatever its outcome, with its decision if any
             record(con, [(key, info, usd, latency, outcome)])
             if response is not None:
-                put(con, key, response, latency, usd)
+                put(con, key, response, latency, usd, replace=fresh)
 
     if info["refusal"]:
         keep("refused", {"refused": info["refusal"]})

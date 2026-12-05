@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import api
-from doculib.claims import parse_claim
+from doculib.claims import claim_sha, parse_claim
 from doculib.decisions import open_decisions
 from doculib.llm import ModelError, make_call
 
@@ -329,3 +329,33 @@ def test_a_search_index_that_does_not_answer_is_a_503_that_says_what_to_start(cl
     assert lines(c, ASK)[-1] == {"event": "error", "status": 503, "detail": detail}
     r = c.get("/search", params={"q": "DnaN"})
     assert (r.status_code, r.json()["detail"]) == (503, detail)
+
+
+def test_fresh_asks_every_step_again_and_its_answers_replace_the_stored_ones(claims_app):
+    posts = []
+
+    def jev(r):
+        posts.append(r)
+        return httpx.Response(200, json=jev_reply(0.9))
+
+    http = httpx.Client(transport=httpx.MockTransport(jev))
+    assert TestClient(claims_app(http=http)).post("/claims/support", json=ASK).json()["supports"]
+    asked = len(posts)
+    neutral = FakeClaude(partial(answer, verdict=VERDICT | {"label": "neutral"}))
+    c = TestClient(claims_app(call=neutral, http=http))
+    assert c.post("/claims/support", json=ASK).json()["supports"]  # from the cache
+    assert neutral.calls == [] and len(posts) == asked
+    assert not c.post("/claims/support", json=ASK | {"fresh": True}).json()["supports"]
+    assert len(posts) == 2 * asked and verdict_calls(neutral)
+    assert len([p for p in neutral.calls if p not in verdict_calls(neutral)]) == 1  # the claim too
+    assert not c.post("/claims/support", json=ASK).json()["supports"]  # stored in its place
+
+
+def test_fresh_refuses_an_experiment_claim_whose_answers_are_its_yardstick(claims_app,
+                                                                         monkeypatch):
+    monkeypatch.setattr("doculib.judge.reference_shas", lambda: {claim_sha(CLAIM)})
+    c = TestClient(claims_app())
+    r = c.post("/claims/support", json=ASK | {"fresh": True})
+    assert r.status_code == 409 and "experiment" in r.json()["detail"]
+    assert lines(c, ASK | {"fresh": True})[-1]["status"] == 409
+    assert c.post("/claims/support", json=ASK).status_code == 200  # an ordinary ask is answered
