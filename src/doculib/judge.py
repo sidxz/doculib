@@ -5,29 +5,30 @@ import itertools
 import json
 import sqlite3
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
 import httpx
 
-from doculib.claims import Claim, claim_sha, parse_claim, search_query
-from doculib.config import CANDIDATES, DB, DROP, JUDGE_MODEL, PAPERS
-from doculib.decisions import get, open_decisions
-from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all
+from doculib.claims import Claim, claim_key, claim_sha, parse_claim, search_query
+from doculib.config import CANDIDATES, DB, DROP, DROP_VALIDATED, JUDGE_MODEL, PAPERS
+from doculib.decisions import costs, get, open_decisions
+from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
 from doculib.llm import Call, anthropic_client, call_claude, load_env
+from doculib.rank import weight
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
     Checked,
     Refusal,
-    claude_all,
+    claude_iter,
     evidence_text,
     route,
     route_parts,
     verdict_key,
 )
-
-STRENGTH = {"strong": 0, "moderate": 1, "weak": 2}
 
 
 @dataclass
@@ -48,6 +49,7 @@ class Item:
     jev: dict | None
     verdict: dict | None
     score: float
+    weight: float
 
 
 @dataclass
@@ -59,12 +61,16 @@ class Judgement:
     provisional: list[Item]
     counts: dict
     timing_ms: dict
+    model: str
+    cost: dict
+    gate: dict | None
 
     def to_json(self) -> dict:
         return {"claim": self.claim.model_dump(),
                 **{k: [asdict(i) for i in getattr(self, k)]
                    for k in ("supports", "refutes", "near_misses", "provisional")},
-                "counts": self.counts, "timing_ms": self.timing_ms}
+                "counts": self.counts, "timing_ms": self.timing_ms, "model": self.model,
+                "cost": self.cost, "gate": self.gate}
 
 
 def dropped(d: JevDecision | None, drop: tuple[float, str, str] | None) -> bool:
@@ -73,10 +79,19 @@ def dropped(d: JevDecision | None, drop: tuple[float, str, str] | None) -> bool:
             and JEV_PROMPT_SHA == drop[1] and d.relevant < drop[0])
 
 
+def ranked(items: list[Item]) -> list[Item]:
+    """Retracted last, flagged after the rest, then the heaviest; ties by score, then by id."""
+    return sorted(items, key=lambda i: (i.paper["is_retracted"], i.flagged, -i.weight, -i.score,
+                                        i.passage_id))
+
+
 def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None) -> Item:
+    strength = result.verdict.strength if isinstance(result, Checked) else None
     base = {"passage_id": c.passage_id, "paper": c.paper, "section": c.section, "kind": c.kind,
             "lines": [c.first, c.last], "text": c.lines, "score": c.score,
-            "jev": asdict(jd) if jd else None}
+            "jev": asdict(jd) if jd else None,
+            "weight": weight(strength, c.paper["design"], c.paper["citations"],
+                             c.paper["is_retracted"])}
     if isinstance(result, Checked):
         r = route(result.verdict)
         return Item(**base, evidence=result.evidence, evidence_text=evidence_text(result, c),
@@ -84,53 +99,82 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
                     provisional=False, decided_by="claude", verdict=result.verdict.model_dump())
     if jd is None:
         return Item(**base, evidence=[], evidence_text=[], bucket="undecided", flagged=True,
-                    reason=None, provisional=True, decided_by="jev", verdict=None)
+                    reason=None, provisional=True, decided_by="none", verdict=None)
     r = route_parts(jd.stance, jd.same_entity, jd.same_organism, jd.meets_conditions)
     return Item(**base, evidence=[], evidence_text=[], bucket=r.bucket, flagged=r.flagged,
                 reason=r.reason, provisional=True, decided_by="jev", verdict=None)
 
 
-def judge(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
-          http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
-          drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
-          db_path: Path = DB, root: Path = PAPERS) -> Judgement:
+def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
+                 http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
+                 drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
+                 db_path: Path = DB, root: Path = PAPERS) -> Iterator[tuple[str, object]]:
+    """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
+    verdict lands; ("done", Judgement)."""
+    since = datetime.now(UTC).isoformat()  # decisions.put_many's format
     t = [time.perf_counter()]
     claim = parse_claim(con, call, text)
     t.append(time.perf_counter())
+    yield "claim", claim
     cands = candidates(search_fn(search_query(claim), edition, limit), edition, db_path, root)
     t.append(time.perf_counter())
     jev = jev_all(con, http, claim, cands) if cands else {}
     t.append(time.perf_counter())
+    cs = claim_sha(claim)
     kept = [c for c in cands  # a verdict already paid for is never dropped: the answer must not
             if not dropped(jev[c.passage_id], drop)  # change when Jev is asked a second time
-            or get(con, verdict_key(model, claim_sha(claim), c)) is not None]
-    verdicts = claude_all(con, call, claim, kept, model) if kept else {}
+            or get(con, verdict_key(model, cs, c)) is not None]
+    guesses = [_item(c, jev[c.passage_id], None) for c in kept]
+    yield "provisional", {"retrieved": len(cands), "dropped": len(cands) - len(kept),
+                          "to_judge": len(kept),
+                          "items": ranked([i for i in guesses if i.bucket != "neutral"])}
+    items, results = [], []
+    for c, result in claude_iter(con, call, claim, kept, model):
+        results.append(result)
+        items.append(_item(c, jev[c.passage_id], result))
+        yield "verdict", items[-1]
     t.append(time.perf_counter())
 
     lists: dict[str, list[Item]] = {"supports": [], "refutes": [], "near_misses": [],
                                     "provisional": []}
     neutral = 0
-    for c in kept:
-        item = _item(c, jev[c.passage_id], verdicts[c.passage_id])
+    for item in items:
         if item.provisional:
             lists["provisional"].append(item)
         elif item.bucket == "neutral":
             neutral += 1
         else:
             lists[item.bucket].append(item)
-    for items in lists.values():
-        items.sort(key=lambda i: (i.flagged, STRENGTH.get((i.verdict or {}).get("strength"), 3),
-                                  -i.score))
-    results = list(verdicts.values())
+    lists = {k: ranked(v) for k, v in lists.items()}
     counts = {"candidates": len(cands), "dropped": len(cands) - len(kept),
               "jev_failed": sum(d is None for d in jev.values()),
               "claude_failed": sum(r is None for r in results),
               "refused": sum(isinstance(r, Refusal) for r in results), "neutral": neutral,
-              **{k: len(v) for k, v in lists.items()}}
+              **{k: len(v) for k, v in lists.items()},
+              **{f"{k}_retracted": sum(i.paper["is_retracted"] for i in lists[k])
+                 for k in ("supports", "refutes")}}
     ms = [round((b - a) * 1000) for a, b in itertools.pairwise(t)]
-    timing = dict(zip(("claim", "search", "jev", "claude"), ms)) | {
+    timing = dict(zip(("claim", "search", "jev", "judge"), ms)) | {
         "total": round((t[-1] - t[0]) * 1000)}
-    return Judgement(claim, **lists, counts=counts, timing_ms=timing)
+    by_stage = {"claim": costs(con, [claim_key(text)], since),
+                "jev": costs(con, [jev_key(cs, c) for c in cands], since),
+                "judge": costs(con, [verdict_key(model, cs, c) for c in kept], since)}
+    cost = {k: round(sum(s[k] for s in by_stage.values()), 6) for k in ("usd", "usd_if_uncached")}
+    gate = None if drop is None else {"threshold": drop[0], "validated": DROP_VALIDATED,
+                                      "dropped": counts["dropped"]}
+    yield "done", Judgement(claim, **lists, counts=counts, timing_ms=timing, model=model,
+                            cost=cost | {"by_stage": by_stage}, gate=gate)
+
+
+def judge(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
+          http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
+          drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
+          db_path: Path = DB, root: Path = PAPERS) -> Judgement:
+    """The Judgement that ends judge_events."""
+    *_, (_, judgement) = judge_events(text, edition, con=con, search_fn=search_fn, http=http,
+                                      call=call, model=model, drop=drop, limit=limit,
+                                      db_path=db_path, root=root)
+    return judgement
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -147,7 +191,8 @@ def main(argv: list[str] | None = None) -> None:
     if a.json:
         print(json.dumps(j.to_json(), indent=1))
         return
-    print(f"claim: {j.claim.claim}\ncounts: {j.counts}\ntiming_ms: {j.timing_ms}")
+    print(f"claim: {j.claim.claim}\ncounts: {j.counts}\ntiming_ms: {j.timing_ms}\n"
+          f"cost: ${j.cost['usd']} (${j.cost['usd_if_uncached']} if nothing had been cached)")
     for name in ("supports", "refutes", "near_misses", "provisional"):
         print(f"\n== {name} ({len(getattr(j, name))})")
         for i in getattr(j, name):

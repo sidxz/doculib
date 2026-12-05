@@ -29,13 +29,17 @@ CLAIM_MODEL = REFERENCE_MODEL = "claude-opus-5-5"
 CANDIDATE_MODEL = "claude-haiku-5-5"
 JUDGE_MODEL = os.environ.get("DOCULIB_JUDGE_MODEL", "claude-opus-5-5")
 EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium"}
-PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50)}  # $/1M in, out; batch halves
+PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50),
+         "claude-opus-5": (5.0, 25.0)}  # $/1M in, out; batch halves
 CLAUDE_WORKERS = 16
 JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"
 JEV_WORKERS = 32
 ICITE, ICITE_BATCH = "https://icite.od.nih.gov/api/pubs", 200
 # (threshold, Jev prompt sha, served model) set by the experiment; None drops nothing
-DROP: tuple[float, str, str] | None = None
+DROP: tuple[float, str, str] | None = (0.67, "89931cf0afba5063", "typesafe/jev-1.13-20260917")
+# set it to True only when `python -m doculib.experiment report` prints PASS on the filled
+# hand-check
+DROP_VALIDATED = False
 MAX_SPEND_USD = 60.0  # the experiment's outside spend; submit refuses past it
 # the kept set, in the same words for Jev's `relevant` question and Claude's verdict
 NEIGHBOUR = (

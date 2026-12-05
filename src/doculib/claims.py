@@ -56,9 +56,14 @@ def claim_sha(claim: Claim) -> str:
     return sha(claim.model_dump_json())
 
 
+def claim_key(text: str, model: str = CLAIM_MODEL) -> Key:
+    """The one place the claim-typing cache key is built: on the text, whitespace normalised."""
+    return Key("claim", model, CLAIM_PROMPT_SHA, sha(" ".join(text.split())))
+
+
 def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLAIM_MODEL) -> Claim:
     norm = " ".join(text.split())
-    key = Key("claim", model, CLAIM_PROMPT_SHA, sha(norm))
+    key = claim_key(norm, model)
     if (hit := get(con, key)) is not None:
         if "refused" in hit["response"]:
             raise ClaimError(f"refused ({hit['response']['refused']})")

@@ -8,7 +8,7 @@ from conftest import CLAIM, HIT, FakeClaude
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
 from doculib.jev import JEV_PROMPT_SHA
-from doculib.judge import judge
+from doculib.judge import Item, judge, judge_events, ranked
 
 TEXT = "Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay?"
 CAL = (0.5, JEV_PROMPT_SHA, "typesafe/jev-1.13-20260917")
@@ -29,7 +29,7 @@ def verdict_calls(fake):
 
 @pytest.fixture
 def world(tiny_corpus, monkeypatch):
-    """Run `judge` against the tiny corpus with a fake Jev (relevant 0.01) and a fake Claude."""
+    """Run `judge` (or `fn`) on the tiny corpus with a fake Jev (relevant 0.01) and fake Claude."""
     papers, db = tiny_corpus
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr("doculib.jev.time.sleep", lambda s: None)
@@ -43,9 +43,9 @@ def world(tiny_corpus, monkeypatch):
 
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
-    def run(edition="personal", **kw):
-        return judge(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: [HIT], http=http,
-                     call=w["fake"], db_path=db, root=papers, **kw)
+    def run(edition="personal", fn=judge, **kw):
+        return fn(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: [HIT], http=http,
+                  call=w["fake"], db_path=db, root=papers, **kw)
 
     w["run"] = run
     return w
@@ -103,3 +103,56 @@ def test_a_passage_already_judged_is_never_dropped(world):
     assert len(first.supports) == 1
     again = world["run"](drop=CAL)
     assert again.counts["dropped"] == 0 and again.supports == first.supports
+
+
+def test_events_come_in_order_and_end_with_the_judgement(world):
+    events = list(world["run"](fn=judge_events, drop=None))
+    assert [name for name, _ in events] == ["claim", "provisional", "verdict", "done"]
+    assert events[1][1]["retrieved"] == events[1][1]["to_judge"] == 1
+    assert events[2][1].decided_by == "claude" and events[2][1].bucket == "supports"
+    done, again = events[-1][1].to_json(), world["run"](drop=None).to_json()
+    for j in (done, again):
+        del j["timing_ms"], j["cost"]
+    assert done == again
+
+
+def test_nothing_retrieved_still_says_so_in_every_event(world):
+    events = list(world["run"]("public", fn=judge_events, drop=None))
+    assert [name for name, _ in events] == ["claim", "provisional", "done"]
+    assert events[1][1] == {"retrieved": 0, "dropped": 0, "to_judge": 0, "items": []}
+
+
+def test_a_question_reports_what_it_cost(world):
+    first = world["run"](drop=None).cost
+    assert first["usd"] > 0
+    assert first["by_stage"]["judge"]["calls"] == first["by_stage"]["claim"]["calls"] == 1
+    second = world["run"](drop=None).cost
+    assert second["usd"] == 0 and second["usd_if_uncached"] == first["usd"]
+    assert second["by_stage"]["judge"] == {
+        "usd": 0, "usd_if_uncached": first["by_stage"]["judge"]["usd"], "calls": 0, "cached": 1}
+
+
+def test_the_answer_says_whether_the_gate_was_validated(world):
+    assert world["run"](drop=CAL).gate == {"threshold": 0.5, "validated": False, "dropped": 1}
+    assert world["run"](drop=None).gate is None
+
+
+def _ranked_item(pid="P", weight=0.5, score=0.5, flagged=False, retracted=False):
+    return Item(passage_id=pid, paper={"is_retracted": retracted}, section="", kind="abstract",
+                lines=[1, 1], text=[], evidence=[], evidence_text=[], bucket="supports",
+                flagged=flagged, reason=None, provisional=False, decided_by="claude", jev=None,
+                verdict=None, score=score, weight=weight)
+
+
+def test_ranking_puts_retracted_last_then_flagged_then_weight():
+    want = [_ranked_item("a", 0.9), _ranked_item("b", 0.5, 0.9), _ranked_item("c", 0.5, 0.2),
+            _ranked_item("d", 1.0, flagged=True), _ranked_item("e", 0.0, retracted=True)]
+    assert ranked([want[i] for i in (3, 0, 4, 2, 1)]) == want
+    assert [i.passage_id for i in ranked([_ranked_item("y"), _ranked_item("x")])] == ["x", "y"]
+
+
+def test_an_item_nobody_could_judge_says_so(world):
+    parse_claim(world["con"], world["fake"], TEXT)        # the claim itself was answered
+    world["fake"], world["status"] = FakeClaude(answer, refusal="bio"), 503
+    item = world["run"]().provisional[0]
+    assert (item.decided_by, item.bucket) == ("none", "undecided")

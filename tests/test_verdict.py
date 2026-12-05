@@ -1,11 +1,14 @@
 import json
+import threading
+import time
 from dataclasses import replace
 
 import pytest
 from conftest import CLAIM, HIT, FakeClaude
 
+from doculib.claims import claim_sha
 from doculib.config import NEIGHBOUR
-from doculib.decisions import open_decisions
+from doculib.decisions import get, open_decisions
 from doculib.retrieve import candidates
 from doculib.verdict import (
     Checked,
@@ -13,12 +16,15 @@ from doculib.verdict import (
     Verdict,
     check,
     claude_all,
+    claude_iter,
     evidence_text,
     route,
     user_text,
+    verdict_key,
     verdict_params,
 )
 
+OPUS = "claude-opus-5-5"
 VERDICT = {"label": "refutes", "evidence_lines": [3], "entity_match": "yes",
            "organism_match": "yes", "condition_match": "yes", "passage_entity": "DnaE1",
            "passage_organism": "M. smegmatis", "evidence_kind": "own_data", "strength": "strong",
@@ -89,3 +95,45 @@ def test_verdicts_are_reused_until_the_passage_text_changes(tiny_corpus, cand):
     claude_all(con, fake, CLAIM, [cand], "claude-opus-5-5", use_cache=False)  # latency runs
     assert len(fake.calls) == 3
     assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 2
+
+
+def _three(cand):
+    """The tiny corpus's candidate and two more, told apart by their first line."""
+    return [cand] + [replace(cand, passage_id=f"PMID111:{n}", lines=[f"Line {n}.", "Two.", "x"])
+                     for n in ("b", "c")]
+
+
+def test_verdicts_arrive_as_they_complete_and_are_stored_first(tiny_corpus, cand):
+    con, (first, second, _) = open_decisions(tiny_corpus[1]), _three(cand)
+    release = threading.Event()
+
+    def answer(p):  # the first candidate's call is still running when the second's lands
+        if "Line b." not in p["messages"][0]["content"]:
+            assert release.wait(5)
+        return json.dumps(VERDICT)
+
+    stream = claude_iter(con, FakeClaude(answer), CLAIM, [first, second], OPUS)
+    c, result = next(stream)
+    assert c is second and isinstance(result, Checked)
+    assert get(con, verdict_key(OPUS, claim_sha(CLAIM), second)) is not None
+    release.set()
+    c, result = next(stream)
+    assert c is first and isinstance(result, Checked)
+    assert get(con, verdict_key(OPUS, claim_sha(CLAIM), first)) is not None
+
+
+def test_closing_the_stream_keeps_what_was_paid_for(tiny_corpus, cand):
+    con, cands = open_decisions(tiny_corpus[1]), _three(cand)
+
+    def answer(p):  # every call after the first is still running when the consumer closes
+        if "Line " in p["messages"][0]["content"]:
+            time.sleep(0.2)
+        return json.dumps(VERDICT)
+
+    fake = FakeClaude(answer)
+    stream = claude_iter(con, fake, CLAIM, cands, OPUS, workers=1)
+    assert next(stream)[0] is cands[0]
+    stream.close()
+    assert get(con, verdict_key(OPUS, claim_sha(CLAIM), cands[0])) is not None
+    assert len(fake.calls) <= 2
+    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == len(fake.calls)

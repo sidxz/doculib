@@ -45,7 +45,9 @@ def params(model: str, system: str, user: str, schema: dict, max_tokens: int = 1
 def read_message(m) -> tuple[str | None, dict]:
     """The JSON text, or None on a refusal, a cut-off or no text; and what the reply cost."""
     info = {"input_tokens": m.usage.input_tokens, "output_tokens": m.usage.output_tokens,
-            "served_by": m.model, "stop_reason": m.stop_reason, "refusal": None}
+            "served_by": m.model, "stop_reason": m.stop_reason, "refusal": None,
+            "attempts": [(a.model, a.input_tokens, a.output_tokens)  # one per fallback attempt
+                         for a in getattr(m.usage, "iterations", None) or []]}
     if m.stop_reason == "refusal":
         info["refusal"] = getattr(m.stop_details, "category", None) or "unknown"
         return None, info
@@ -66,8 +68,14 @@ def call_claude(client, p: dict) -> tuple[str | None, dict]:
 
 
 def cost(model: str, info: dict, batch: bool = False) -> float:
-    pin, pout = PRICE[model]
-    return (info["input_tokens"] * pin + info["output_tokens"] * pout) / 1e6 * (0.5 if batch else 1)
+    """Each attempt at its own model's price: a declined attempt is still billed for its input."""
+    attempts = info.get("attempts") or [
+        (info.get("served_by"), info["input_tokens"], info["output_tokens"])]
+    usd = 0.0
+    for served, tin, tout in attempts:
+        pin, pout = PRICE.get(served, PRICE[model])
+        usd += tin * pin + tout * pout
+    return usd / 1e6 * (0.5 if batch else 1)
 
 
 def schema_of(model_cls) -> dict:

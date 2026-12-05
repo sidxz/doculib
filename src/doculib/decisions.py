@@ -66,3 +66,15 @@ def put_many(con: sqlite3.Connection,
 def put(con: sqlite3.Connection, key: Key, response: dict, latency_s: float | None,
         cost_usd: float | None) -> None:
     put_many(con, [(key, response, latency_s, cost_usd)])
+
+
+def costs(con: sqlite3.Connection, keys: list[Key], since: str) -> dict:
+    """What the stored rows for `keys` cost: those stored at or after `since`, and all of them."""
+    # ponytail: a time window, so two simultaneous asks of one claim both count its spend, and a
+    # failed call that stored nothing is not counted; meter the calls themselves if the figure is
+    # ever billed to someone.
+    rows = [r for k in keys if (r := get(con, k)) is not None]
+    new = [r for r in rows if r["created_at"] >= since]
+    return {"usd": round(sum(r["cost_usd"] or 0 for r in new), 6),
+            "usd_if_uncached": round(sum(r["cost_usd"] or 0 for r in rows), 6),
+            "calls": len(new), "cached": len(rows) - len(new)}

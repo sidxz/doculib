@@ -3,7 +3,8 @@
 import json
 import sqlite3
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Literal
 
@@ -158,24 +159,27 @@ def read_record(response: dict) -> Checked | Refusal:
                    response["dropped_lines"])
 
 
-def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
-               model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
-               refresh: bool = False) -> dict[str, Checked | Refusal | None]:
-    """Claude's verdict per passage id; None where the call failed (not cached, asked again).
+def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
+                model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
+                refresh: bool = False) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
+    """Cached verdicts first, in candidate order; then each fresh one as its call completes.
 
-    use_cache=False neither reads nor writes (latency runs); refresh=True asks again but still
-    writes, so an answer replaces a stored refusal (decisions.put_many never does the reverse).
+    None where the call failed (not cached, asked again). A fresh result is stored before it is
+    yielded, and only here, on the consumer's thread; closing the stream early cancels the calls
+    not yet started and stores every one that ran. use_cache=False neither reads nor writes
+    (latency runs); refresh=True asks again but still writes, so an answer replaces a stored
+    refusal (decisions.put_many never does the reverse).
     """
     cs = claim_sha(claim)
-    keys = {c.passage_id: verdict_key(model, cs, c) for c in cands}
-    out: dict[str, Checked | Refusal | None] = {}
     todo = []
     for c in cands:
-        hit = get(con, keys[c.passage_id]) if use_cache and not refresh else None
+        hit = get(con, verdict_key(model, cs, c)) if use_cache and not refresh else None
         if hit is None:
             todo.append(c)
         else:
-            out[c.passage_id] = read_record(hit["response"])
+            yield c, read_record(hit["response"])
+    if not todo:
+        return
 
     def one(c: Candidate):
         t0 = time.perf_counter()
@@ -191,13 +195,28 @@ def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Ca
             return c, None, None, None, None  # anything else keeps the passage, caches nothing
         return c, checked, answer_record(checked, info), latency, usd
 
-    with ThreadPoolExecutor(workers) as pool:
-        done = list(pool.map(one, todo))
-    rows = []
-    for c, result, record, latency, usd in done:
-        out[c.passage_id] = result
-        if record is not None and use_cache:
-            rows.append((keys[c.passage_id], record, latency, usd))
-    if rows:
-        put_many(con, rows)
+    def store(done: list[tuple]) -> None:
+        rows = [(verdict_key(model, cs, c), record, latency, usd)
+                for c, _, record, latency, usd in done if record is not None]
+        if rows and use_cache:
+            put_many(con, rows)
+
+    pool = ThreadPoolExecutor(workers)
+    running = {pool.submit(one, c) for c in todo}
+    try:
+        for f in as_completed(running):
+            running.discard(f)
+            store([f.result()])
+            yield f.result()[:2]
+    finally:  # also on an early close: what was paid for is kept
+        pool.shutdown(wait=True, cancel_futures=True)
+        store([f.result() for f in running if not f.cancelled()])
+
+
+def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
+               model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
+               refresh: bool = False) -> dict[str, Checked | Refusal | None]:
+    """Claude's verdict per passage id, in candidate order; see claude_iter."""
+    out = {c.passage_id: r for c, r in
+           claude_iter(con, call, claim, cands, model, workers, use_cache, refresh)}
     return {c.passage_id: out[c.passage_id] for c in cands}

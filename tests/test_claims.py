@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 import pytest
 from conftest import CLAIM, FakeClaude
 
-from doculib.claims import ClaimError, claim_sha, parse_claim, search_query
-from doculib.decisions import open_decisions
-from doculib.llm import read_message
+from doculib.claims import ClaimError, claim_key, claim_sha, parse_claim, search_query
+from doculib.decisions import get, open_decisions
+from doculib.llm import cost, read_message
 
 TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay"
         " (other than caseum)?")
@@ -42,9 +42,9 @@ def test_search_query_adds_each_synonym_once():
     assert q.startswith(CLAIM.claim) and q.count("Rv0002") == 1 and q.count("DnaN") == 1
 
 
-def _msg(stop_reason, content, stop_details=None):
+def _msg(stop_reason, content, stop_details=None, **usage):
     return NS(stop_reason=stop_reason, content=content, stop_details=stop_details,
-              model="claude-opus-5-5", usage=NS(input_tokens=10, output_tokens=5))
+              model="claude-opus-5-5", usage=NS(input_tokens=10, output_tokens=5, **usage))
 
 
 def test_read_message_reads_refusals_and_the_text_after_a_fallback():
@@ -57,3 +57,27 @@ def test_read_message_reads_refusals_and_the_text_after_a_fallback():
         _msg("max_tokens", [text('{"a"')]))[1])
     rescued = _msg("end_turn", [text('{"part'), NS(type="fallback"), text('{"b": 2}')])
     assert read_message(rescued)[0] == '{"b": 2}'
+
+
+def test_read_message_lists_each_attempt_of_a_fallback():
+    tries = [NS(type="message", model="claude-opus-5-5", input_tokens=2000, output_tokens=0),
+             NS(type="message", model="claude-opus-5", input_tokens=2000, output_tokens=200)]
+    assert read_message(_msg("end_turn", [], iterations=tries))[1]["attempts"] == [
+        ("claude-opus-5-5", 2000, 0), ("claude-opus-5", 2000, 200)]
+    assert read_message(_msg("end_turn", []))[1]["attempts"] == []
+
+
+def test_a_fallback_reply_is_priced_per_attempt():
+    info = {"input_tokens": 2000, "output_tokens": 200, "served_by": "claude-opus-5",
+            "attempts": [("claude-opus-5-5", 2000, 0), ("claude-opus-5", 2000, 200)]}
+    assert cost("claude-opus-5-5", info) == pytest.approx(0.008 + 0.010 + 0.005)
+    assert cost("claude-opus-5-5", info, batch=True) == pytest.approx(0.0115)
+    plain = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-opus-5-5"}
+    assert cost("claude-opus-5-5", plain) == pytest.approx(0.006)
+    assert cost("claude-opus-5-5", plain | {"served_by": "claude-opus-5"}) == pytest.approx(0.0075)
+
+
+def test_claim_key_is_the_key_parse_claim_stores_under(tmp_path):
+    con = open_decisions(tmp_path / "c.sqlite")
+    parse_claim(con, FakeClaude(lambda p: CLAIM.model_dump_json()), TEXT)
+    assert get(con, claim_key("  " + TEXT))["response"]["claim"] == CLAIM.model_dump()

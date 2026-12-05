@@ -1,7 +1,8 @@
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from doculib.db import rebuild
-from doculib.decisions import Key, get, open_decisions, put
+from doculib.decisions import Key, costs, get, open_decisions, put
 
 
 def test_a_decision_is_found_only_under_its_whole_key(tmp_path):
@@ -32,3 +33,13 @@ def test_a_corpus_rebuild_keeps_the_decisions(tiny_corpus):
     put(open_decisions(db), k, {"claim": "x"}, None, None)
     rebuild(db, papers)
     assert get(open_decisions(db), k) is not None
+
+
+def test_costs_split_what_this_ask_paid_from_what_was_cached(tmp_path):
+    con = open_decisions(tmp_path / "c.sqlite")
+    old, new, never = (Key("claude", "m", "p", "c", pid, "s") for pid in ("a", "b", "z"))
+    put(con, old, {"verdict": 1}, 1.0, 0.5)
+    since = datetime.now(UTC).isoformat()
+    put(con, new, {"verdict": 2}, 1.0, 0.25)
+    assert costs(con, [old, new, never], since) == {
+        "usd": 0.25, "usd_if_uncached": 0.75, "calls": 1, "cached": 1}
