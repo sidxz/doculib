@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from collections import Counter
 from types import SimpleNamespace as NS
 
 import pytest
@@ -9,7 +10,23 @@ from doculib import experiment
 from doculib.claims import claim_sha
 from doculib.db import rebuild
 from doculib.decisions import Key, open_decisions, put
-from doculib.experiment import ExperimentError, collect, custom_id, frozen, requests_for, submit
+from doculib.experiment import (
+    ExperimentError,
+    Row,
+    at,
+    choose,
+    collect,
+    custom_id,
+    excluded,
+    frozen,
+    handcheck_result,
+    handcheck_sample,
+    held_out,
+    report_md,
+    requests_for,
+    submit,
+    thresholds,
+)
 from doculib.folders import build_paper
 from doculib.verdict import prompt_sha
 
@@ -119,3 +136,144 @@ def test_submit_refuses_over_the_cap_or_with_a_batch_uncollected(corpus, monkeyp
     assert len(batches.created[0]) == 3 and run["batches"][OPUS][0]["id"] == "b1"
     with pytest.raises(ExperimentError, match="uncollected"):
         submit(run, OPUS, con, batches, db_path=db, root=papers)
+
+
+# --- scoring, hand-check and report (Task 8) ---
+
+
+def R(claim, pid, relevant, ref, stance=None, cand=None):
+    return Row(claim_id=claim, passage_id=pid, relevant=relevant, served_model="m",
+               jev_stance=stance, ref_bucket=ref, cand_bucket=cand)
+
+
+def test_recall_and_removal_at_every_distinct_score():
+    rows = [R("C1", "a", 0.9, "supports"), R("C1", "b", 0.05, "refutes"),
+            R("C1", "c", 0.02, "neutral"), R("C1", "d", None, "near_misses")]
+    assert thresholds(rows) == [0.0, 0.02, 0.05, 0.9]
+    assert at(rows, 0.05)["recall"] == 1.0 and at(rows, 0.05)["removal"] == 1.0
+    assert at(rows, 0.9)["recall"] == 2 / 3
+
+
+def test_a_claim_that_loses_every_refuting_passage_fails():
+    rows = [R("C1", f"s{i}", 0.9, "supports") for i in range(40)] + [
+        R("C1", "r", 0.1, "refutes"), R("C1", "n", 0.05, "neutral")]
+    a = at(rows, 0.2)
+    assert a["recall"] > 0.95 and a["claims_failed"] == ["C1"] and not a["passes"]
+
+
+def test_a_claim_with_ten_kept_below_ninety_percent_fails():
+    big = [R("C1", f"s{i}", 0.9, "supports") for i in range(200)]
+    weak = [R("C2", f"s{i}", 0.9 if i < 8 else 0.1, "supports") for i in range(10)]
+    a = at(big + weak + [R("C1", "n", 0.05, "neutral")], 0.2)
+    assert a["recall"] >= 0.95 and a["per_claim"]["C2"] == 0.8 and a["claims_failed"] == ["C2"]
+
+
+def test_the_chosen_threshold_is_the_lowest_that_removes_half():
+    rows = [R("C1", "s", 0.9, "supports"), R("C1", "r", 0.8, "refutes")] + [
+        R("C1", f"n{i}", s, "neutral") for i, s in enumerate((0.1, 0.2, 0.3, 0.4))]
+    assert choose(rows) == 0.3 and at(rows, 0.3)["removal"] == 0.5
+
+
+def test_no_threshold_is_chosen_when_the_lowest_fails_recall():
+    rows = [R("C1", "s", 0.05, "supports"), R("C1", "n1", 0.1, "neutral"),
+            R("C1", "n2", 0.2, "neutral")]
+    assert choose(rows) is None
+
+
+def test_a_claim_held_out_must_pass_at_the_others_threshold():
+    rows = ([R("C1", "s", 0.9, "supports"), R("C1", "n1", 0.6, "neutral"),
+             R("C1", "n2", 0.7, "neutral"), R("C2", "s", 0.5, "supports")]
+            + [R("C2", f"n{i}", s, "neutral") for i, s in enumerate((0.1, 0.2, 0.3))])
+    assert choose(rows) == 0.5
+    h = held_out(rows)
+    assert h["thresholds"] == {"C1": 0.3, "C2": 0.7} and h["failed"] == ["C2"]
+    assert not h["passes"] and h["recall"] == 0.5
+
+
+def test_a_claim_missing_more_than_five_percent_of_its_reference_is_excluded():
+    c1 = [R("C1", f"p{i}", 0.5, "refused" if i < 2 else "neutral") for i in range(20)]
+    c2 = [R("C2", f"p{i}", 0.5, "missing" if i < 1 else "neutral") for i in range(20)]
+    assert excluded(c1 + c2) == {"C1": 0.1}
+
+
+def test_handcheck_sample_is_stratified_repeatable_and_holds_every_lost_row():
+    rows = ([R("C1", f"s{i}", 0.9, "supports") for i in range(5)]
+            + [R("C1", f"r{i}", 0.8, "refutes") for i in range(5)]
+            + [R("C1", f"m{i}", 0.7, "near_misses") for i in range(5)]
+            + [R("C1", f"h{i}", 0.6, "neutral") for i in range(5)]
+            + [R("C1", f"l{i}", 0.05, "neutral") for i in range(10)]
+            + [R("C1", "lost", 0.01, "supports")])
+    picked = handcheck_sample(rows, n=8, seed=0)
+    assert Counter(why for _, why in picked) == {
+        "supports": 2, "refutes": 2, "near_misses": 2, "neutral, Jev relevant >= 0.5": 2,
+        "kept by the reference, dropped at 0.6": 1}
+    assert [r.passage_id for r, _ in picked if r.passage_id == "lost"] == ["lost"]
+    assert handcheck_sample(rows, n=8, seed=0) == picked
+    assert len({r.passage_id for r, _ in picked}) == 9
+
+
+def write_csv(path, agree, ref):
+    import csv
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, ["n", "reference_prompt", "agree"])
+        w.writeheader()
+        for i, a in enumerate(agree):
+            w.writerow({"n": i, "reference_prompt": ref, "agree": a})
+    return path
+
+
+def test_a_stale_or_short_handcheck_is_not_judged(tmp_path):
+    assert handcheck_result(write_csv(tmp_path / "a.csv", ["y"] * 40, "old"), "new")["status"] \
+        == "NOT JUDGED"
+    assert handcheck_result(write_csv(tmp_path / "b.csv", ["y"] * 29 + [""] * 11, "new"),
+                            "new")["status"] == "NOT JUDGED"
+    assert handcheck_result(tmp_path / "missing.csv", "new")["status"] == "NOT JUDGED"
+
+
+def test_more_than_one_disagreement_in_ten_makes_the_reference_unusable(tmp_path):
+    ok = handcheck_result(write_csv(tmp_path / "a.csv", ["y"] * 36 + ["n"] * 4, "r"), "r")
+    assert (ok["checked"], ok["disagree"], ok["status"]) == (40, 4, "usable")
+    bad = handcheck_result(write_csv(tmp_path / "b.csv", ["y"] * 35 + ["n"] * 5, "r"), "r")
+    assert bad["status"] == "unusable"
+
+
+def test_the_report_says_not_judged_without_a_handcheck(tmp_path):
+    rows = [R("C1", "s", 0.9, "supports"), R("C1", "n1", 0.1, "neutral"),
+            R("C1", "n2", 0.2, "neutral")]
+    run = {"claims": [{"id": "C1", "text": "t", "claim_sha": "c", "jev_wall_s": 1.0}],
+           "batches": {}}
+    md = report_md(rows, run, open_decisions(tmp_path / "c.sqlite"),
+                   handcheck_result(tmp_path / "none.csv", "r"), None)
+    assert md.splitlines()[0] == "# Judge experiment: NOT JUDGED"
+
+
+def test_rows_from_and_the_handcheck_csv_read_the_stored_decisions(corpus, tmp_path):
+    import csv
+    from pathlib import Path
+
+    from conftest import FakeClaude
+
+    from doculib.config import JEV_MODEL
+    from doculib.experiment import rows_from, write_handcheck
+    from doculib.jev import JEV_PROMPT_SHA
+    from doculib.verdict import claude_all
+
+    run, con, db, papers = corpus
+    raw = json.loads((Path(__file__).parent / "fixtures" / "jev.json").read_text())
+    cands = frozen(run, 0, db, papers)
+    for c, score in zip(cands, (0.9, 0.4, 0.1)):
+        reply = json.loads(json.dumps(raw))
+        reply["answers"]["relevant"]["noul"] = score
+        put(con, Key("jev", JEV_MODEL, JEV_PROMPT_SHA, claim_sha(CLAIM), c.passage_id, c.sha),
+            reply, 0.2, 0.00004)
+    claude_all(con, FakeClaude(lambda p: ANSWER), CLAIM, cands[:2], OPUS)
+    rows = rows_from(run, con, db, papers)
+    assert [(r.relevant, r.ref_bucket, r.cand_bucket) for r in rows] == [
+        (0.9, "supports", None), (0.4, "supports", None), (0.1, "missing", None)]
+    path = tmp_path / "hc.csv"
+    assert write_handcheck(handcheck_sample(rows[:2], n=4), run, con, path, db, papers) == 2
+    with path.open(newline="") as f:
+        first = next(csv.DictReader(f))
+    assert (first["bucket"], first["evidence"], first["reference_prompt"]) == (
+        "supports", "Two.", prompt_sha(OPUS))
+    assert first["passage"].startswith("PASSAGE (A title., 2021; section: Abstract):\n[2] ")

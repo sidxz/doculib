@@ -1,19 +1,22 @@
 """The experiment that decides whether Jev's drop holds, and at what threshold.
 
-python -m doculib.experiment preflight | prepare --claims PATH | submit --model M | collect --model M
-                             | reask --model M
+python -m doculib.experiment preflight | prepare --claims PATH | submit --model M [--dry-run]
+    | collect --model M [--wait] | reask --model M | handcheck | latency | report --handcheck PATH
 """
 
 import argparse
+import csv
 import json
 import os
+import random
 import sqlite3
 import time
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 
 import httpx
 
@@ -23,12 +26,13 @@ from doculib.config import (
     CANDIDATES,
     DB,
     EXPERIMENT,
+    JEV_MODEL,
     MAX_SPEND_USD,
     PAPERS,
     REFERENCE_MODEL,
 )
 from doculib.decisions import Key, get, open_decisions, put_many, sha
-from doculib.jev import jev_all
+from doculib.jev import JEV_PROMPT_SHA, jev_all, normalize
 from doculib.llm import Call, anthropic_client, call_claude, cost, load_env, read_message
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
@@ -39,10 +43,15 @@ from doculib.verdict import (
     check,
     claude_all,
     prompt_sha,
+    read_record,
+    route,
+    user_text,
     verdict_params,
 )
 
 RUN = EXPERIMENT / "run.json"
+HANDCHECK, LATENCY, REPORT = (EXPERIMENT / f for f in ("handcheck.csv", "latency.json", "report.md"))
+KEPT = ("supports", "refutes", "near_misses")
 MODELS = (REFERENCE_MODEL, CANDIDATE_MODEL)
 # research §8, verbatim from the TPQ (2C5); preflight's smoke claim, never an expected result
 DNAN = ("Has an inhibitor of DnaN target shown activity against mTB in a non-replicating assay"
@@ -169,32 +178,33 @@ def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool 
         if status != "ended":
             counts["pending"] += 1
             continue
-        rows = []
+        rows, bc = [], Counter(answered=0, refused=0, failed=0, changed=0)
         for r in batches.results(b["id"]):
             if (hit := index.get(r.custom_id)) is None:
-                counts["changed"] += 1  # the passage is gone or its text changed since submit
+                bc["changed"] += 1  # the passage is gone or its text changed since submit
                 continue
             claim, cs, c = hit
             if r.result.type != "succeeded":
-                counts["failed"] += 1  # errored, expired or canceled: left for a resubmit
+                bc["failed"] += 1  # errored, expired or canceled: left for a resubmit
                 continue
             text, info = read_message(r.result.message)
             usd = cost(model, info, batch=True)
             if info["refusal"]:
                 rows.append((_key(model, cs, c), {"refused": info["refusal"]}, None, usd))
-                counts["refused"] += 1
+                bc["refused"] += 1
                 continue
             try:
                 if text is None:
                     raise VerdictError(f"no answer (stop_reason {info['stop_reason']})")
                 checked = check(text, claim, c)
             except VerdictError:
-                counts["failed"] += 1
+                bc["failed"] += 1
                 continue
             rows.append((_key(model, cs, c), answer_record(checked, info), None, usd))
-            counts["answered"] += 1
+            bc["answered"] += 1
         put_many(con, rows)
-        b["collected"] = True
+        b["collected"], b["counts"] = True, dict(bc)
+        counts.update(bc)
     return dict(counts)
 
 
@@ -279,11 +289,403 @@ def prepare(specs: list[dict], run: dict, con: sqlite3.Connection, http: httpx.C
     return summary
 
 
+# --- scoring ---
+
+
+@dataclass
+class Row:
+    claim_id: str
+    passage_id: str
+    relevant: float | None
+    served_model: str | None
+    jev_stance: str | None
+    ref_bucket: str  # a routed bucket, or "refused" / "missing"
+    cand_bucket: str | None
+    ref_evidence: tuple[int, ...] = ()
+    cand_evidence: tuple[int, ...] = ()
+
+
+def _bucket(con, model: str, cs: str, c: Candidate) -> tuple[str | None, tuple[int, ...]]:
+    hit = get(con, _key(model, cs, c))
+    if hit is None:
+        return None, ()
+    rec = read_record(hit["response"])
+    if isinstance(rec, Refusal):
+        return "refused", ()
+    return route(rec.verdict).bucket, tuple(rec.evidence)
+
+
+def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB,
+              root: Path = PAPERS) -> list[Row]:
+    rows = []
+    for i in _claim_indices(run):
+        cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
+        for c in frozen(run, i, db_path, root):
+            j = get(con, Key("jev", JEV_MODEL, JEV_PROMPT_SHA, cs, c.passage_id, c.sha))
+            d = normalize(j["response"]) if j else None
+            ref, ref_ev = _bucket(con, REFERENCE_MODEL, cs, c)
+            cand, cand_ev = _bucket(con, CANDIDATE_MODEL, cs, c)
+            rows.append(Row(cid, c.passage_id, d.relevant if d else None,
+                            d.served_model if d else None, d.stance if d else None,
+                            ref or "missing", cand, ref_ev, cand_ev))
+    return rows
+
+
+def excluded(rows: list[Row]) -> dict[str, float]:
+    """Claims whose reference is more than 5% refused or missing: named, and left out."""
+    out = {}
+    for cid in sorted({r.claim_id for r in rows}):
+        mine = [r for r in rows if r.claim_id == cid]
+        share = sum(r.ref_bucket in ("refused", "missing") for r in mine) / len(mine)
+        if share > 0.05:
+            out[cid] = round(share, 4)
+    return out
+
+
+def _lost(r: Row, t: float) -> bool:
+    return r.relevant is not None and r.relevant < t
+
+
+def _share(part: int, whole: int, empty: float) -> float:
+    return part / whole if whole else empty
+
+
+def thresholds(rows: list[Row]) -> list[float]:
+    return sorted({0.0} | {r.relevant for r in rows if r.relevant is not None})
+
+
+def at(rows: list[Row], t: float) -> dict:
+    kept = [r for r in rows if r.ref_bucket in KEPT]
+    near = [r for r in kept if r.ref_bucket == "near_misses"]
+    neutral = [r for r in rows if r.ref_bucket == "neutral"]
+    per_claim, failed = {}, []
+    for cid in sorted({r.claim_id for r in rows}):
+        ck = [r for r in kept if r.claim_id == cid]
+        per_claim[cid] = _share(sum(not _lost(r, t) for r in ck), len(ck), 1.0)
+        lost_a_side = any(
+            side and all(_lost(r, t) for r in side)
+            for side in ([r for r in ck if r.ref_bucket == b] for b in ("supports", "refutes")))
+        if lost_a_side or (len(ck) >= 10 and per_claim[cid] < 0.90):
+            failed.append(cid)
+    recall = _share(sum(not _lost(r, t) for r in kept), len(kept), 1.0)
+    removal = _share(sum(_lost(r, t) for r in neutral), len(neutral), 0.0)
+    return {"t": t, "recall": recall,
+            "recall_near": _share(sum(not _lost(r, t) for r in near), len(near), 1.0),
+            "removal": removal, "per_claim": per_claim, "claims_failed": failed,
+            "passes": recall >= 0.95 and not failed and removal >= 0.5}
+
+
+def lowest_half(rows: list[Row]) -> float | None:
+    """The lowest threshold that removes half the neutral passages (removal only grows with t)."""
+    return next((t for t in thresholds(rows) if at(rows, t)["removal"] >= 0.5), None)
+
+
+def choose(rows: list[Row]) -> float | None:
+    """The lowest threshold that removes half, if it passes: a wrong drop cannot be undone."""
+    t = lowest_half(rows)
+    return t if t is not None and at(rows, t)["passes"] else None
+
+
+def held_out(rows: list[Row]) -> dict:
+    """Each claim scored at the threshold chosen on the others: the estimate for new claims."""
+    ths, failed, hit, total = {}, [], 0, 0
+    for cid in sorted({r.claim_id for r in rows}):
+        mine = [r for r in rows if r.claim_id == cid]
+        ths[cid] = t = choose([r for r in rows if r.claim_id != cid])
+        if t is None:
+            failed.append(cid)
+            continue
+        kept = [r for r in mine if r.ref_bucket in KEPT]
+        hit, total = hit + sum(not _lost(r, t) for r in kept), total + len(kept)
+        if at(mine, t)["claims_failed"]:
+            failed.append(cid)
+    recall = _share(hit, total, 1.0)
+    return {"recall": recall, "failed": failed, "thresholds": ths,
+            "passes": recall >= 0.95 and not failed}
+
+
+BANDS = ((0.0, 0.1), (0.1, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 0.9), (0.9, 1.01))
+
+
+def bands(rows: list[Row]) -> list[dict]:
+    out = []
+    for lo, hi in BANDS:
+        rs = [r for r in rows if r.relevant is not None and lo <= r.relevant < hi]
+        kept = [r for r in rs if r.ref_bucket in KEPT]
+        sided = [r for r in kept if r.ref_bucket in ("supports", "refutes")]
+        out.append({"band": f"[{lo:g}, {min(hi, 1):g}{']' if hi > 1 else ')'}", "n": len(rs),
+                    "kept_share": round(_share(len(kept), len(rs), 0.0), 3),
+                    "stance_agreement": round(_share(
+                        sum(r.jev_stance == r.ref_bucket for r in sided), len(sided), 0.0), 3)})
+    return out
+
+
+# --- hand-check ---
+
+
+def handcheck_sample(rows: list[Row], n: int = 40, seed: int = 0) -> list[tuple[Row, str]]:
+    """n/4 each of supports, refutes, near misses and Jev-relevant neutrals, plus every kept
+    passage the lowest-half threshold would drop; seeded, so a rerun draws the same rows."""
+    rng, k = random.Random(seed), n // 4
+    t = lowest_half(rows)
+    picked = [(r, f"kept by the reference, dropped at {t:g}") for r in rows
+              if t is not None and r.ref_bucket in KEPT and _lost(r, t)]
+    taken = {(r.claim_id, r.passage_id) for r, _ in picked}
+
+    def draw(pred, m: int, why: str) -> int:
+        pool = sorted((r for r in rows if pred(r) and (r.claim_id, r.passage_id) not in taken),
+                      key=lambda r: (r.claim_id, r.passage_id))
+        got = rng.sample(pool, min(m, len(pool)))
+        picked.extend((r, why) for r in got)
+        taken.update((r.claim_id, r.passage_id) for r in got)
+        return len(got)
+
+    short = 0
+    for b in KEPT:
+        short += k - draw(lambda r, b=b: r.ref_bucket == b, k, b)
+    got = draw(lambda r: r.ref_bucket == "neutral" and (r.relevant or 0) >= 0.5, k,
+               "neutral, Jev relevant >= 0.5")
+    got += draw(lambda r: r.ref_bucket == "neutral", k - got, "neutral")
+    short += k - got
+    draw(lambda r: r.ref_bucket in (*KEPT, "neutral"), short, "fill")
+    rng.shuffle(picked)
+    return picked
+
+
+HANDCHECK_COLUMNS = [
+    "n", "claim_id", "claim", "passage_id", "title", "year", "section", "passage", "bucket",
+    "reason", "label", "evidence", "entity_match", "organism_match", "condition_match",
+    "passage_entity", "passage_organism", "evidence_kind", "strength", "note", "jev_relevant",
+    "why_sampled", "reference_prompt", "agree", "correct_bucket", "comment"]
+
+
+def write_handcheck(sample: list[tuple[Row, str]], run: dict, con: sqlite3.Connection,
+                    path: Path = HANDCHECK, db_path: Path = DB, root: Path = PAPERS) -> int:
+    """`agree` is y when the bucket is right; correct_bucket and comment where it is not."""
+    by_id = {c["id"]: i for i, c in enumerate(run["claims"])}
+    cache: dict[str, dict[str, Candidate]] = {}
+    out = []
+    for n, (row, why) in enumerate(sample, 1):
+        i = by_id[row.claim_id]
+        if row.claim_id not in cache:
+            cache[row.claim_id] = {c.passage_id: c for c in frozen(run, i, db_path, root)}
+        c, cs, claim = cache[row.claim_id][row.passage_id], run["claims"][i]["claim_sha"], claim_of(run, i)
+        rec = read_record(get(con, _key(REFERENCE_MODEL, cs, c))["response"])
+        v, r = rec.verdict, route(rec.verdict)
+        out.append({
+            "n": n, "claim_id": row.claim_id, "claim": run["claims"][i]["text"],
+            "passage_id": c.passage_id, "title": c.paper["title"], "year": c.paper["year"],
+            "section": c.section, "passage": user_text(claim, c).split("\n\n", 1)[1],
+            "bucket": r.bucket, "reason": r.reason or "", "label": v.label,
+            "evidence": " ".join(c.lines[x - c.first] for x in rec.evidence),
+            "entity_match": v.entity_match, "organism_match": v.organism_match,
+            "condition_match": v.condition_match, "passage_entity": v.passage_entity,
+            "passage_organism": v.passage_organism, "evidence_kind": v.evidence_kind,
+            "strength": v.strength, "note": v.note, "jev_relevant": row.relevant,
+            "why_sampled": why, "reference_prompt": prompt_sha(REFERENCE_MODEL),
+            "agree": "", "correct_bucket": "", "comment": ""})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, HANDCHECK_COLUMNS)
+        w.writeheader()
+        w.writerows(out)
+    return len(out)
+
+
+def handcheck_result(path: Path, want: str) -> dict:
+    """usable: this reference's rows, at least 30 answered, at most one disagreement in ten."""
+    path = Path(path)
+    if not path.exists():
+        return {"checked": 0, "disagree": 0, "status": "NOT JUDGED", "why": "no hand-check"}
+    with path.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    answers = [(r.get("agree") or "").strip().lower() for r in rows]
+    agree = sum(a.startswith("y") for a in answers)
+    disagree = sum(a.startswith("n") for a in answers)
+    checked = agree + disagree
+    out = {"checked": checked, "disagree": disagree}
+    if any(r.get("reference_prompt") != want for r in rows):
+        return out | {"status": "NOT JUDGED", "why": "made for another reference prompt"}
+    if checked < 30:
+        return out | {"status": "NOT JUDGED", "why": f"{checked} answered, 30 needed"}
+    return out | {"status": "usable" if disagree * 10 <= checked else "unusable", "why": ""}
+
+
+# --- latency ---
+
+
+def _pct(xs: list[float], q: float) -> float | None:
+    if not xs:
+        return None
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(q * len(xs)))]
+
+
+def latency(run: dict, con: sqlite3.Connection, rows: list[Row], call: Call, claims: int = 3,
+            db_path: Path = DB, root: Path = PAPERS) -> dict:
+    """Live, uncached verdicts on the passages that survive the chosen threshold."""
+    ex = excluded(rows)
+    t = choose([r for r in rows if r.claim_id not in ex])
+    relevant = {(r.claim_id, r.passage_id): r.relevant for r in rows}
+    out: dict = {"threshold": t, "claims": {}}
+    for i in [i for i in _claim_indices(run) if run["claims"][i]["id"] not in ex][:claims]:
+        cid, claim = run["claims"][i]["id"], claim_of(run, i)
+        survivors = [c for c in frozen(run, i, db_path, root)
+                     if t is None or not ((x := relevant.get((cid, c.passage_id))) is not None
+                                          and x < t)]
+        out["claims"][cid] = {}
+        for m in MODELS:
+            calls: list[tuple[float, float]] = []
+
+            def timed(p, calls=calls):
+                t0 = time.perf_counter()
+                res = call(p)
+                calls.append((time.perf_counter() - t0, cost(p["model"], res[1])))
+                return res
+
+            t0 = time.perf_counter()
+            claude_all(con, timed, claim, survivors, m, use_cache=False)
+            secs = [x for x, _ in calls]
+            out["claims"][cid][m] = {
+                "n": len(survivors), "wall_s": round(time.perf_counter() - t0, 2),
+                "call_median_s": round(median(secs), 2) if secs else None,
+                "call_p90_s": round(_pct(secs, 0.9), 2) if secs else None,
+                "cost_usd": round(sum(u for _, u in calls), 4)}
+    return out
+
+
+# --- the report ---
+
+
+def _in(run: dict) -> tuple[str, list[str]]:
+    shas = [c["claim_sha"] for c in run["claims"] if "claim_sha" in c] or [""]
+    return f"claim_sha IN ({','.join('?' * len(shas))})", shas
+
+
+def _table(head: list[str], rows: list[list]) -> list[str]:
+    def fmt(x):
+        return f"{x:.3f}" if isinstance(x, float) else str(x)
+
+    return (["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+            + ["| " + " | ".join(fmt(x) for x in r) + " |" for r in rows] + [""])
+
+
+def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
+              lat: dict | None) -> str:
+    ex = excluded(rows)
+    scored = [r for r in rows if r.claim_id not in ex]
+    t, lh, ho = choose(scored), lowest_half(scored), held_out(scored)
+    if hc["status"] == "NOT JUDGED":
+        verdict = "NOT JUDGED"
+    elif hc["status"] == "unusable":
+        verdict = "NOT JUDGED (the reference is unusable)"
+    elif t is None:
+        why = "no threshold removes half the neutral passages"
+        if lh is not None:
+            a = at(scored, lh)
+            why = "; ".join(x for x in (
+                f"recall {a['recall']:.3f} < 0.95" if a["recall"] < 0.95 else "",
+                f"claims failing: {', '.join(a['claims_failed'])}" if a["claims_failed"] else "",
+            ) if x) + f" at {lh:g}"
+        verdict = f"FAIL ({why})"
+    elif not ho["passes"]:
+        verdict = f"FAIL (held out: recall {ho['recall']:.3f}, failing {', '.join(ho['failed'])})"
+    else:
+        verdict = f"PASS at {t:g}"
+    text = {c["id"]: c["text"] for c in run["claims"]}
+    md = [f"# Judge experiment: {verdict}", "",
+          f"Hand-check: {hc['status']} ({hc['checked']} answered, {hc['disagree']} disagree)"
+          + (f"; {hc['why']}" if hc.get("why") else ""), "",
+          "## Excluded claims (over 5% of the reference refused or missing)", ""]
+    md += [f"- {cid}: {share:.1%} — {text.get(cid, '')}" for cid, share in ex.items()] or ["none"]
+    ths = thresholds(scored)
+    mark = t if t is not None else lh
+    shown = sorted({ths[round(k * (len(ths) - 1) / 14)] for k in range(15)} if len(ths) > 15
+                   else set(ths)) if ths else []
+    if mark is not None and mark not in shown:
+        shown = sorted(shown[:14] + [mark])
+    scores = {x: at(scored, x) for x in shown}
+    md += ["", "## Per threshold", ""] + _table(
+        ["t", "recall", "recall_near", "removal", "claims_failed", "passes"],
+        [[x, s["recall"], s["recall_near"], s["removal"], ", ".join(s["claims_failed"]) or "-",
+          s["passes"]] for x, s in scores.items()])
+    claims = sorted({r.claim_id for r in scored})
+    md += ["## Per-claim recall", ""] + _table(
+        ["claim"] + [f"{x:g}" for x in shown],
+        [[cid] + [scores[x]["per_claim"][cid] for x in shown] for cid in claims])
+    held = (f"recall {ho['recall']:.3f}; failing: {', '.join(ho['failed']) or 'none'};"
+            f" passes: {ho['passes']}")
+    md += ["## Held out (each claim at the threshold chosen on the others)", "", held, ""] + _table(
+        ["claim", "threshold"], [[c, x if x is not None else "none"]
+                                 for c, x in ho["thresholds"].items()])
+    md += ["## Jev score bands", ""] + _table(
+        ["band", "n", "reference keeps", "stance agreement"],
+        [[b["band"], b["n"], b["kept_share"], b["stance_agreement"]] for b in bands(scored)])
+    lost = [r for r in scored if mark is not None and r.ref_bucket in KEPT and _lost(r, mark)]
+    md += [f"## Kept passages lost at {mark if mark is None else f'{mark:g}'}", ""]
+    md += _table(["claim", "claim text", "passage", "reference", "Jev relevant"],
+                 [[r.claim_id, text.get(r.claim_id, ""), r.passage_id, r.ref_bucket, r.relevant]
+                  for r in lost]) if lost else ["none", ""]
+    both = [r for r in scored if r.ref_bucket in (*KEPT, "neutral")
+            and r.cand_bucket in (*KEPT, "neutral")]
+    sided = [r for r in both if r.ref_bucket == r.cand_bucket and r.ref_bucket in KEPT[:2]]
+    overlap = [len(set(r.ref_evidence) & set(r.cand_evidence))
+               / max(1, len(set(r.ref_evidence) | set(r.cand_evidence))) for r in sided]
+    agree = _share(sum(r.ref_bucket == r.cand_bucket for r in both), len(both), 0.0)
+    pair = (f"bucket agreement {agree:.3f} on {len(both)} rows; shared evidence lines on"
+            f" agreeing supports/refutes rows {mean(overlap) if overlap else 0:.3f}")
+    md += [f"## {CANDIDATE_MODEL} against {REFERENCE_MODEL}", "", pair, ""] + _table(
+        ["reference", "candidate", "n"],
+        [[a, b, n] for (a, b), n in sorted(Counter((r.ref_bucket, r.cand_bucket)
+                                                  for r in both).items())])
+    where, args = _in(run)
+    jl = [x for (x,) in con.execute(
+        f"SELECT latency_s FROM decisions WHERE stage = 'jev' AND latency_s IS NOT NULL AND {where}",
+        args)]
+    jev_line = (f"call median {median(jl) if jl else 0:.2f} s, 90th percentile"
+                f" {_pct(jl, 0.9) or 0:.2f} s over {len(jl)} calls")
+    md += ["## Jev latency", "", jev_line, ""] + _table(
+        ["claim", "wall s (parallel, cached calls included)", "Jev failed"],
+        [[c["id"], c.get("jev_wall_s"), c.get("jev_failed")] for c in run["claims"]
+         if "hits" in c])
+    md += ["## Claude latency (live, uncached, on the surviving passages)", ""]
+    md += _table(["claim", "model", "n", "wall s", "call median s", "call p90 s", "cost $"],
+                 [[cid, m, v["n"], v["wall_s"], v["call_median_s"], v["call_p90_s"], v["cost_usd"]]
+                  for cid, per in lat["claims"].items() for m, v in per.items()]) if lat else [
+        "not measured", ""]
+    md += ["## Failures", ""]
+    for m in MODELS:
+        now = Counter(cat for (cat,) in con.execute(
+            "SELECT json_extract(response, '$.refused') FROM decisions WHERE stage = 'claude'"
+            f" AND model = ? AND json_extract(response, '$.refused') IS NOT NULL AND {where}",
+            [m, *args]))
+        before = sum(b.get("counts", {}).get("refused", 0) for b in run["batches"].get(m, []))
+        dropped, no_line = con.execute(
+            "SELECT SUM(json_array_length(response, '$.dropped_lines') > 0),"
+            " SUM(json_extract(response, '$.verdict.label') != 'neutral'"
+            " AND json_array_length(response, '$.evidence') = 0)"
+            f" FROM decisions WHERE stage = 'claude' AND model = ? AND {where}"
+            " AND json_extract(response, '$.verdict') IS NOT NULL", [m, *args]).fetchone()
+        md.append(f"- {m}: refusals in batches {before}, now {sum(now.values())}"
+                  f" {dict(now) or ''}; verdicts with dropped line numbers {dropped or 0};"
+                  f" non-neutral verdicts with no valid line {no_line or 0}")
+    md.append(f"- Jev failed: {sum(c.get('jev_failed', 0) for c in run['claims'])}")
+    md += ["", "## Cost", ""] + _table(
+        ["stage", "model", "decisions", "$"],
+        [list(r) for r in con.execute(
+            "SELECT stage, model, COUNT(*), ROUND(COALESCE(SUM(cost_usd), 0), 2) FROM decisions"
+            f" WHERE {where} OR stage = 'claim' GROUP BY stage, model", args)])
+    return "\n".join(md)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m doculib.experiment")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("preflight")
     sub.add_parser("prepare").add_argument("--claims", type=Path, required=True)
+    sub.add_parser("handcheck").add_argument("--n", type=int, default=40)
+    sub.add_parser("latency").add_argument("--claims", type=int, default=3)
+    sub.add_parser("report").add_argument("--handcheck", type=Path, default=HANDCHECK)
     for name in ("submit", "collect", "reask"):
         p = sub.add_parser(name)
         p.add_argument("--model", choices=MODELS, required=True)
@@ -295,8 +697,27 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     load_env()
     con, run = open_decisions(), load_run()
+    if a.cmd in ("handcheck", "report"):
+        rows = rows_from(run, con)
+        ex = excluded(rows)
+        if a.cmd == "handcheck":
+            n = write_handcheck(handcheck_sample([r for r in rows if r.claim_id not in ex], a.n),
+                                run, con)
+            print(f"{n} rows in {HANDCHECK}")
+        else:
+            lat = json.loads(LATENCY.read_text()) if LATENCY.exists() else None
+            md = report_md(rows, run, con, handcheck_result(a.handcheck,
+                                                            prompt_sha(REFERENCE_MODEL)), lat)
+            REPORT.write_text(md)
+            print(md.splitlines()[0] + f"\n(written to {REPORT})")
+        return
     client = anthropic_client()
     call = partial(call_claude, client)
+    if a.cmd == "latency":
+        out = latency(run, con, rows_from(run, con), call, a.claims)
+        LATENCY.write_text(json.dumps(out, indent=1))
+        print(json.dumps(out, indent=1))
+        return
     with httpx.Client(timeout=60) as http:
         if a.cmd == "preflight":
             out = preflight(con, http, call, real_search(), client.models)
