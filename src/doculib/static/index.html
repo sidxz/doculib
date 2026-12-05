@@ -39,7 +39,7 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 
 .masthead { position: relative; }
-.masthead h1 { font: 650 1.05rem/2.15rem var(--sans); margin: 0; padding-right: 7rem; }
+.masthead h1 { font: 650 1.05rem/2.15rem var(--sans); margin: 0; padding-right: 14rem; }
 .masthead hr { border: 0; border-top: 1px solid var(--rule); margin: .75rem 0; }
 .settings { margin: 0 0 1.5rem; }
 .settings summary {  /* top right, level with the title; the settings open below the rule */
@@ -51,6 +51,12 @@ button, select, textarea { font: inherit; color: inherit; }
   align-items: center; margin-top: .6rem;
 }
 .settings .help { margin: .5rem 0 0; }
+#add-paper summary { right: 6.5rem; }  /* beside Settings */
+#add-status { margin: .6rem 0 0; }
+#add-status.bad { color: var(--refutes); font-weight: 600; }
+#add-lines { margin: .3rem 0 0; font-size: .8125rem; color: var(--soft); }
+#add-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }  /* a paragraph each */
+#add-remove { margin-top: .4rem; }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
@@ -264,6 +270,23 @@ mark {
       <label for="fresh">Skip the cache</label>
       <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
       </div>
+    </details>
+    <details class="settings" id="add-paper">
+      <summary class="plain">Add a paper</summary>
+      <p class="help">Your own PDF of a TB paper, by its PMID. It joins your personal edition
+        only, and Remove takes it out again.</p>
+      <div class="grid">
+      <label for="add-pmid">PMID</label>
+      <input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
+      <label for="add-file">PDF</label>
+      <input type="file" id="add-file" accept="application/pdf,.pdf">
+      <span></span>
+      <span><button type="button" class="plain" id="add-go">Add</button>
+        <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label></span>
+      </div>
+      <p id="add-status" role="status"></p>
+      <ul id="add-lines" hidden></ul>
+      <button type="button" class="plain" id="add-remove" hidden>Remove</button>
     </details>
   </header>
 
@@ -1269,6 +1292,91 @@ sortBox.addEventListener("change", () => {
 });
 
 summarizeButton.addEventListener("click", summarize);
+
+// ---- adding a paper from the user's own PDF, and removing it
+
+const ADD = {
+  added: (r) => `Added: ${r.title} (${r.was_abstract ? "was abstract only" : "new to the corpus"};`
+    + ` now ${plural(r.lines, "line", "lines")}, ${plural(r.passages, "passage", "passages")}).`
+    + missing(r.ranking),
+  already_full_text: (r) => `We already have the full text of PMID ${r.pmid}`
+    + ` (${r.source === "pdf" ? "from your PDF" : "from PMC"}).`,
+  not_tb: (r) => `PMID ${r.pmid} does not look like a TB paper: ${r.title}`
+    + " Tick Add anyway to add it.",
+  mismatch: (r) => `This PDF does not look like PMID ${r.pmid} (${r.title}). Its first pages`
+    + " read as below. If it is that paper, tick Add anyway.",
+  unknown_pmid: (r) => `PubMed does not know PMID ${r.pmid}.`,
+  unreadable: (r) => `The PDF could not be read: ${r.reason}.`,
+  no_text: () => "Too little text could be read from this PDF (a scan?).",
+  removed: (r) => `Removed. PMID ${r.pmid} is `
+    + (r.now === "abstract" ? "back to its abstract" : "gone from the corpus")
+    + "; your PDF is kept.",
+};
+let addPmid = null;  // the paper the Remove button takes out
+
+function missing(ranking) {  // iCite has no count yet for a paper out this week
+  const gaps = [ranking.citations ? "" : "citation count", ranking.design ? "" : "study design"]
+    .filter(Boolean);
+  return gaps.length ? ` Its ${gaps.join(" and ")} will come with the next metadata pass.` : "";
+}
+
+function pmidOf() {  // "PMID 26045430" or " 26045430 " -> 26045430; null if it is not a number
+  const v = $("add-pmid").value.trim().replace(/^pmid:?\s*/i, "");
+  return /^[1-9]\d*$/.test(v) ? Number(v) : null;
+}
+
+function showAdd(text, { lines = [], force = false, remove = null, bad = false } = {}) {
+  const status = $("add-status");  // a live region: written only when it changes
+  if (status.textContent !== text) status.textContent = text;
+  status.className = bad ? "bad" : "";
+  $("add-lines").replaceChildren(...lines.map((x) => el("li", {}, x)));
+  $("add-lines").hidden = !lines.length;
+  $("add-force-label").hidden = !force;
+  if (!force) $("add-force").checked = false;  // "add anyway" is ticked anew for each refusal
+  addPmid = remove;
+  $("add-remove").hidden = remove === null;
+}
+
+async function inboxCall(method, pmid, body) {
+  const force = $("add-force").checked;
+  $("add-go").disabled = $("add-remove").disabled = true;
+  showAdd(method === "PUT" ? "reading the PDF" : "removing");
+  try {
+    const r = await fetch(`/papers/${pmid}/pdf` + (method === "PUT" ? `?force=${force}` : ""),
+      method === "PUT" ? { method: "PUT", headers: { "content-type": "application/pdf" }, body }
+        : { method: "DELETE" });
+    if (!r.ok) {
+      showAdd(await replyDetail(r), { bad: true });
+      return;
+    }
+    const out = await r.json();
+    showAdd(ADD[out.outcome](out), {
+      lines: out.first_lines || [],
+      force: out.outcome === "not_tb" || out.outcome === "mismatch",
+      remove: out.outcome === "added" || (out.outcome === "already_full_text" && out.removable)
+        ? pmid : null,
+      bad: !["added", "removed", "already_full_text"].includes(out.outcome),
+    });
+  } catch (e) {
+    console.error(e);
+    showAdd("The server could not be reached.", { bad: true });
+  } finally {
+    $("add-go").disabled = $("add-remove").disabled = false;
+  }
+}
+
+$("add-go").addEventListener("click", () => {
+  const pmid = pmidOf(), file = $("add-file").files[0];
+  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { bad: true });
+  else if (!file) showAdd("Choose the PDF.", { bad: true });
+  else inboxCall("PUT", pmid, file);
+});
+$("add-remove").addEventListener("click", () => {
+  if (addPmid !== null) inboxCall("DELETE", addPmid);
+});
+for (const id of ["add-pmid", "add-file"]) {  // a new paper or file: the last answer no longer applies
+  $(id).addEventListener("input", () => showAdd(""));
+}
 
 render();
 </script>

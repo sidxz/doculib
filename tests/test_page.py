@@ -84,3 +84,17 @@ def test_the_page_says_when_an_answer_and_its_summary_came_from_the_cache():
     html = PAGE.read_text(encoding="utf-8")
     assert '<p id="cache-note" class="notice" role="status" hidden></p>' in html and "renderCacheNote();" in html
     assert "fromCache(j.cached_at)" in html and "fromCache([ev.created_at, ev.created_at])" in html
+
+
+def test_the_page_adds_and_removes_a_paper():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<details class="settings" id="add-paper">' in html
+    for hook in ('id="add-pmid"', 'id="add-file"', 'id="add-go"', 'id="add-force"',
+                 'id="add-status"', 'id="add-remove"', 'accept="application/pdf,.pdf"'):
+        assert hook in html
+    assert "`/papers/${pmid}/pdf`" in html and "?force=${force}" in html
+    assert 'method: "PUT", headers: { "content-type": "application/pdf" }' in html
+    assert 'method: "DELETE"' in html
+    for outcome in ("added", "already_full_text", "not_tb", "mismatch", "unknown_pmid",
+                    "unreadable", "no_text", "removed"):
+        assert f"  {outcome}: " in html  # a message for every outcome the server gives
