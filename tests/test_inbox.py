@@ -62,6 +62,23 @@ def test_a_pdf_matches_its_pmid_by_doi_even_split_across_lines_or_by_title_words
     assert not matches(REC | {"doi": None}, "Targeting DnaN in tuberculosis")
 
 
+def test_a_paper_on_the_same_topic_does_not_pass_for_the_target():
+    target = {"doi": "10.1016/s2213-2600(15)00185-9", "title": "Whole-genome sequencing for "
+              "prediction of Mycobacterium tuberculosis drug susceptibility and resistance: a "
+              "retrospective cohort study."}
+    sibling = ("Prediction of Susceptibility to First-Line Tuberculosis Drugs by DNA Sequencing\n"
+               "The CRyPTIC Consortium and the 100,000 Genomes Project. DOI: 10.1056/NEJMoa1800474\n"
+               "Background: The World Health Organization recommends drug susceptibility testing of "
+               "Mycobacterium tuberculosis complex for all patients. Whole-genome sequencing could "
+               "replace phenotypic testing for prediction of resistance. Methods: in this "
+               "retrospective analysis of a prospective cohort study, isolates were sequenced.")
+    assert not matches(target, sibling)
+    # a Greek letter the PDF mangles still matches: one word lost costs two pairs, not the title
+    assert matches({"doi": None, "title": "Interferon-γ release assays for latent tuberculosis "
+                    "infection in children"},
+                   "Interferon-c release assays for latent tuberculosis infection in children")
+
+
 def test_the_reference_list_cannot_make_a_citing_paper_match():
     citing = [item("text", "A review of new TB drugs."),
               item("section_header", "References", page=2, level=1),
@@ -73,6 +90,21 @@ def test_the_reference_list_cannot_make_a_citing_paper_match():
 def test_only_the_first_two_pages_are_read_for_the_match():
     assert first_pages([item("text", "one"), item("text", "two", page=2),
                         item("text", "three", page=3)]) == "one\ntwo"
+
+
+def test_methods_after_the_references_are_kept_and_the_references_dropped():
+    # Nature puts Methods after the main reference list, Cell its STAR Methods
+    blocks = to_blocks([item("section_header", "Results", level=1),
+                        item("text", "Hypoxia genes rose in the high-altitude strains we grew."),
+                        item("section_header", "References", page=8, level=1),
+                        item("list_item", "1. Kling A. Targeting DnaN. Science (2015).", page=8),
+                        item("section_header", "Methods", page=9, level=1),
+                        item("text", "Strains were grown in 7H9 at 37 C.", page=9),
+                        item("section_header", "References", page=10, level=1),
+                        item("list_item", "40. Another methods reference.", page=10)], REC)
+    assert [(b.section, b.text) for b in blocks] == [
+        (("Results",), "Hypoxia genes rose in the high-altitude strains we grew."),
+        (("Methods",), "Strains were grown in 7H9 at 37 C.")]
 
 
 def test_the_tb_rule_is_the_corpus_query():

@@ -242,13 +242,15 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         """`work` on its own connection, refused while another add or remove runs."""
         if not one_paper.acquire(blocking=False):
             raise HTTPException(409, BUSY)
-        con = connect(db_path)
+        con = None
         try:
+            con = connect(db_path)
             return work(con)
         except pdf_inbox.InboxError as e:
             raise HTTPException(e.status, e.detail) from e
         finally:
-            con.close()
+            if con is not None:
+                con.close()
             one_paper.release()
 
     @app.get("/", include_in_schema=False)
@@ -290,9 +292,11 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
 
     @app.put("/papers/{pmid}/pdf")
-    async def add_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], request: Request,
-                               force: bool = False) -> dict:
-        """The user's PDF of paper `pmid`, as the request body; `force` is "add anyway"."""
+    async def add_pdf_endpoint(
+            pmid: Annotated[int, PathParam(ge=1)], request: Request,
+            anyway: Annotated[list[Literal["not_tb", "mismatch"]], Query()] = []) -> dict:  # noqa: B006 - FastAPI copies it
+        """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
+        user ticked "Add anyway" for."""
         body = bytearray()
         async for chunk in request.stream():
             body += chunk
@@ -301,7 +305,8 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         kw = await run_in_threadpool(inboxing)
         read = read_pdf or pdf_inbox.read_pdf
         return await run_in_threadpool(one_at_a_time, lambda con: pdf_inbox.add_pdf(
-            pmid, bytes(body), force=force, con=con, http=real["http"], read=read, **kw))
+            pmid, bytes(body), anyway=frozenset(anyway), con=con, http=real["http"], read=read,
+            **kw))
 
     @app.delete("/papers/{pmid}/pdf")
     def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:

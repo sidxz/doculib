@@ -1313,6 +1313,8 @@ const ADD = {
     + "; your PDF is kept.",
 };
 let addPmid = null;  // the paper the Remove button takes out
+let refusal = null;  // the refusal ("not_tb" or "mismatch") the Add anyway tick is shown for
+const anyway = new Set();  // refusals ticked so far for this PMID and file; each covers only itself
 
 function missing(ranking) {  // iCite has no count yet for a paper out this week
   const gaps = [ranking.citations ? "" : "citation count", ranking.design ? "" : "study design"]
@@ -1325,24 +1327,27 @@ function pmidOf() {  // "PMID 26045430" or " 26045430 " -> 26045430; null if it 
   return /^[1-9]\d*$/.test(v) ? Number(v) : null;
 }
 
-function showAdd(text, { lines = [], force = false, remove = null, bad = false } = {}) {
+function showAdd(text, { lines = [], refuse = null, remove = null, bad = false } = {}) {
   const status = $("add-status");  // a live region: written only when it changes
   if (status.textContent !== text) status.textContent = text;
   status.className = bad ? "bad" : "";
   $("add-lines").replaceChildren(...lines.map((x) => el("li", {}, x)));
   $("add-lines").hidden = !lines.length;
-  $("add-force-label").hidden = !force;
-  if (!force) $("add-force").checked = false;  // "add anyway" is ticked anew for each refusal
+  $("add-force-label").hidden = !refuse;
+  $("add-force").checked = false;  // "add anyway" is ticked anew for each refusal
+  refusal = refuse;
   addPmid = remove;
   $("add-remove").hidden = remove === null;
 }
 
 async function inboxCall(method, pmid, body) {
-  const force = $("add-force").checked;
+  if (method === "PUT" && $("add-force").checked && refusal) anyway.add(refusal);
+  const params = new URLSearchParams();
+  for (const x of anyway) params.append("anyway", x);
   $("add-go").disabled = $("add-remove").disabled = true;
   showAdd(method === "PUT" ? "reading the PDF" : "removing");
   try {
-    const r = await fetch(`/papers/${pmid}/pdf` + (method === "PUT" ? `?force=${force}` : ""),
+    const r = await fetch(`/papers/${pmid}/pdf` + (method === "PUT" ? `?${params}` : ""),
       method === "PUT" ? { method: "PUT", headers: { "content-type": "application/pdf" }, body }
         : { method: "DELETE" });
     if (!r.ok) {
@@ -1352,11 +1357,12 @@ async function inboxCall(method, pmid, body) {
     const out = await r.json();
     showAdd(ADD[out.outcome](out), {
       lines: out.first_lines || [],
-      force: out.outcome === "not_tb" || out.outcome === "mismatch",
+      refuse: ["not_tb", "mismatch"].includes(out.outcome) ? out.outcome : null,
       remove: out.outcome === "added" || (out.outcome === "already_full_text" && out.removable)
         ? pmid : null,
       bad: !["added", "removed", "already_full_text"].includes(out.outcome),
     });
+    if (!refusal) anyway.clear();  // a new paper starts with nothing ticked
   } catch (e) {
     console.error(e);
     showAdd("The server could not be reached.", { bad: true });
@@ -1375,7 +1381,10 @@ $("add-remove").addEventListener("click", () => {
   if (addPmid !== null) inboxCall("DELETE", addPmid);
 });
 for (const id of ["add-pmid", "add-file"]) {  // a new paper or file: the last answer no longer applies
-  $(id).addEventListener("input", () => showAdd(""));
+  $(id).addEventListener("input", () => {
+    anyway.clear();
+    showAdd("");
+  });
 }
 
 render();

@@ -2,6 +2,7 @@
 into a paper folder, and take it out again."""
 
 import hashlib
+import itertools
 import json
 import logging
 import multiprocessing
@@ -90,14 +91,19 @@ def first_pages(items: list[Item]) -> str:
     return "\n".join(out)
 
 
+def _pairs(words: list[str]) -> set[tuple[str, str]]:
+    return set(itertools.pairwise(words))
+
+
 def matches(record: dict, text: str) -> bool:
     """The record's DOI is in `text` (whitespace ignored, so a DOI broken across lines counts),
-    or at least 80% of its title's distinct words are."""
+    or at least 75% of its title's word pairs are. Pairs, not words: a paper on the same topic
+    shares the title's words but not their order, and a word the PDF mangles costs two pairs."""
     doi = (record.get("doi") or "").lower()
     if doi and doi in re.sub(r"\s+", "", text.lower()):
         return True
-    title = set(fold(record["title"]))
-    return bool(title) and len(title & set(fold(text))) >= 0.8 * len(title)
+    title = _pairs(fold(record["title"]))
+    return bool(title) and len(title & _pairs(fold(text))) >= 0.75 * len(title)
 
 
 def _clean(text: str) -> str:
@@ -127,7 +133,8 @@ def to_blocks(items: list[Item], record: dict) -> list[Block]:
     """The paper's body, paragraphs first and then captions and tables, as the JATS reader
     orders them. The title and abstract are the record's and are not included. Dropped: a
     paragraph that repeats the abstract; front matter (on pages 1-2 before the first heading,
-    anything but prose); back-matter sections; everything from a references heading on."""
+    anything but prose); back-matter sections and reference lists, up to the next heading (Nature
+    and Cell put Methods after the references)."""
     abstract = _trigrams(fold(record.get("abstract") or ""))
     paras, floats, path = [], [], ()
     front = True  # pages 1-2 until the first real heading or the first prose paragraph
@@ -137,7 +144,8 @@ def to_blocks(items: list[Item], record: dict) -> list[Block]:
         if label == "section_header":
             head = " ".join(fold(text))
             if _is_refs(it):
-                break
+                front, back = False, True
+                continue
             if it["page"] <= 1 and _is_title(text, record):
                 continue
             if head in ("abstract", "summary"):
@@ -226,9 +234,14 @@ def _docling_items(path: str) -> list[Item]:
         # the classic backend: DocuStore found Docling's default one dropping pages
         format_options={InputFormat.PDF: PdfFormatOption(
             pipeline_options=opts, backend=DoclingParseDocumentBackend)})
+    from docling_core.types.doc import ContentLayer
+
     doc = converter.convert(path).document
     out = []
-    for it, _ in doc.iterate_items():
+    # page headers and footers sit in the furniture layer; they often carry the DOI the match
+    # check looks for, and to_blocks leaves them out of the body
+    for it, _ in doc.iterate_items(included_content_layers={ContentLayer.BODY,
+                                                            ContentLayer.FURNITURE}):
         label = str(getattr(it.label, "value", it.label))
         rows = []
         if label == "table":
@@ -274,16 +287,18 @@ def _ranking(con: sqlite3.Connection, http: httpx.Client, pmid: int, root: Path)
             "design": design is not None or design_from_types(json.loads(types[0])) is not None}
 
 
-def add_pdf(pmid: int, pdf: bytes, *, force: bool, con: sqlite3.Connection, http: httpx.Client,
-            indexer: Indexer, read: Callable[[Path], list[Item]], root: Path = PAPERS,
-            inbox: Path = INBOX) -> dict:
-    """Add the paper PMID `pmid` from the user's PDF, or say why not. `force` ("add anyway")
-    overrides only the TB rule and the match check."""
+def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
+            con: sqlite3.Connection, http: httpx.Client, indexer: Indexer,
+            read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX) -> dict:
+    """Add the paper PMID `pmid` from the user's PDF, or say why not. `anyway` names the
+    refusals the user ticked "Add anyway" for, each on its own: "not_tb" and "mismatch"."""
     if not pdf.startswith(b"%PDF"):
         raise InboxError(415, "the file is not a PDF")
     row = con.execute("SELECT id, has_fulltext, source FROM documents WHERE pmid = ?",
                       (pmid,)).fetchone()
     if row and row[1]:
+        if row[2] == "pdf":  # finishes an add whose indexing failed; points already there are kept
+            indexer(con, row[0], root)
         return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
                 "removable": row[2] == "pdf"}
     try:
@@ -292,7 +307,7 @@ def add_pdf(pmid: int, pdf: bytes, *, force: bool, con: sqlite3.Connection, http
         raise InboxError(502, "PubMed did not answer; try again in a minute") from e
     if rec is None:
         return {"outcome": "unknown_pmid", "pmid": pmid}
-    if row is None and not is_tb(rec) and not force:
+    if row is None and not is_tb(rec) and "not_tb" not in anyway:
         return {"outcome": "not_tb", "pmid": pmid, "title": rec["title"]}
 
     inbox.mkdir(parents=True, exist_ok=True)
@@ -307,7 +322,7 @@ def add_pdf(pmid: int, pdf: bytes, *, force: bool, con: sqlite3.Connection, http
         if body_words(blocks) < MIN_BODY_WORDS:
             return {"outcome": "no_text", "pmid": pmid}
         text = first_pages(items)
-        if not force and not matches(rec, text):
+        if "mismatch" not in anyway and not matches(rec, text):
             return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
                     "first_lines": [x for x in (y.strip() for y in text.splitlines()) if x][:10]}
         pending.replace(inbox / f"{pmid}.pdf")
@@ -327,19 +342,27 @@ def add_pdf(pmid: int, pdf: bytes, *, force: bool, con: sqlite3.Connection, http
 def remove_pdf(pmid: int, *, con: sqlite3.Connection, indexer: Indexer, root: Path = PAPERS,
                inbox: Path = INBOX) -> dict:
     """Take out a paper added from a PDF: back to its abstract if it was abstract-only before,
-    gone if it was new. The PDF and its record stay in the inbox."""
+    gone if it was new. The PDF and its record stay in the inbox. Safe to repeat: a remove that
+    failed partway is finished by the next one."""
     row = con.execute("SELECT id, source FROM documents WHERE pmid = ?", (pmid,)).fetchone()
     if row is None:
         raise InboxError(404, f"PMID {pmid} is not in the corpus")
     if row[1] != "pdf":
         raise InboxError(409, "only a paper added from a PDF can be removed")
     pid = row[0]
-    was_abstract = read_meta(pid, root).get("was_abstract", False)
-    shutil.rmtree(root / pid)
-    if was_abstract:
-        build_paper(json.loads((inbox / f"{pmid}.json").read_text(encoding="utf-8")), None, None,
-                    root)
+    folder = root / pid
+    meta = read_meta(pid, root) if (folder / "meta.json").exists() else {}
+    if meta.get("source") == "pdf":  # else an earlier remove changed the folder and then failed
+        saved = inbox / f"{pmid}.json"
+        if meta.get("was_abstract") and not saved.exists():
+            raise InboxError(409, f"the PubMed record kept with the PDF ({saved.name} in the "
+                                  "inbox) is missing, so the abstract cannot be put back; "
+                                  "nothing was changed")
+        record = json.loads(saved.read_text(encoding="utf-8")) if meta.get("was_abstract") else None
+        shutil.rmtree(folder)
+        if record:
+            build_paper(record, None, None, root)
     put_paper(con, pid, root)
     indexer(con, pid, root)
     return {"outcome": "removed", "pmid": pmid, "id": pid,
-            "now": "abstract" if was_abstract else "gone"}
+            "now": "abstract" if (folder / "meta.json").exists() else "gone"}

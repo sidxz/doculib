@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -91,10 +92,10 @@ def world(tmp_path, monkeypatch):
         prune(client, con, paper_id=pid)
         return n
 
-    def make(read=by_doi, http=None):
+    def make(read=by_doi, http=None, index=indexer):
         return TestClient(create_app(
             lambda q, e, n: [], db, papers, call=FakeClaude(answer), http=http or web(),
-            indexer=indexer, read_pdf=read, inbox=inbox))
+            indexer=index, read_pdf=read, inbox=inbox))
 
     def points(pid):
         return sorted(p.payload["passage_id"] for p in client.scroll("passages", limit=1000)[0]
@@ -108,9 +109,13 @@ def world(tmp_path, monkeypatch):
             "rows": rows}
 
 
-def put(app, pmid, body=PDF, force=False):
-    return app.put(f"/papers/{pmid}/pdf?force={str(force).lower()}", content=body,
+def put(app, pmid, body=PDF, anyway=()):
+    """`anyway`: the refusals the user ticked "Add anyway" for ("not_tb", "mismatch")."""
+    return app.put(f"/papers/{pmid}/pdf", params={"anyway": list(anyway)}, content=body,
                    headers={"content-type": "application/pdf"})
+
+
+BOTH = ("not_tb", "mismatch")
 
 
 def test_a_pdf_turns_an_abstract_only_paper_into_full_text(world):
@@ -131,9 +136,9 @@ def test_a_pdf_turns_an_abstract_only_paper_into_full_text(world):
 def test_a_paper_already_in_full_text_is_not_taken_and_force_does_not_change_that(world):
     app = world["make"]()
     put(app, 111)
-    again = put(app, 111, force=True).json()
+    again = put(app, 111, anyway=BOTH).json()
     assert again["outcome"] == "already_full_text" and again["removable"] is True
-    pmc = put(app, 222, force=True).json()
+    pmc = put(app, 222, anyway=BOTH).json()
     assert pmc == {"outcome": "already_full_text", "pmid": 222, "id": "PMC999", "source": "pmc",
                    "removable": False}
 
@@ -144,7 +149,7 @@ def test_a_new_tb_paper_is_added_and_a_non_tb_one_only_when_forced(world):
     assert new["outcome"] == "added" and new["id"] == "PMID444" and new["was_abstract"] is False
     assert put(app, 555).json() == {"outcome": "not_tb", "pmid": 555, "title": "Malaria in Kenya."}
     assert not (world["papers"] / "PMID555").exists()
-    assert put(app, 555, force=True).json()["outcome"] == "added"
+    assert put(app, 555, anyway=("not_tb",)).json()["outcome"] == "added"
 
 
 def test_an_unknown_pmid_is_said_to_be_unknown(world):
@@ -158,7 +163,7 @@ def test_a_pdf_of_another_paper_is_refused_with_what_it_reads_unless_forced(worl
         "Rifampicin pharmacokinetics in children")
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
     assert not (world["inbox"] / "111.pdf").exists()
-    assert put(app, 111, force=True).json()["outcome"] == "added"
+    assert put(app, 111, anyway=("mismatch",)).json()["outcome"] == "added"
 
 
 def test_a_file_that_is_not_a_pdf_is_refused_before_anything_runs(world):
@@ -227,3 +232,62 @@ def test_only_a_paper_added_from_a_pdf_can_be_removed(world):
     assert app.delete("/papers/111/pdf").status_code == 409   # abstract-only
     assert app.delete("/papers/999999/pdf").status_code == 404
     assert app.put("/papers/abc/pdf", content=PDF).status_code == 422
+
+
+def test_adding_anyway_a_paper_that_is_not_tb_still_checks_the_pdf_is_that_paper(world):
+    app = world["make"](read=reader("Rifampicin pharmacokinetics in children"))  # a mistyped PMID
+    out = put(app, 555, anyway=("not_tb",)).json()
+    assert out["outcome"] == "mismatch" and not (world["papers"] / "PMID555").exists()
+    assert put(app, 555, anyway=BOTH).json()["outcome"] == "added"
+    assert put(app, 111, anyway=("bogus",)).status_code == 422
+
+
+def test_an_add_whose_indexing_failed_is_finished_by_adding_again(world):
+    def down(con, pid, root):
+        raise RuntimeError("qdrant down")
+    with pytest.raises(RuntimeError):
+        put(world["make"](index=down), 111)
+    assert world["points"]("PMID111") == ["PMID111:2-4"]  # the body is not searchable yet
+    again = put(world["make"](), 111).json()
+    assert again["outcome"] == "already_full_text" and again["removable"] is True
+    assert world["points"]("PMID111") == world["rows"]("PMID111") != ["PMID111:2-4"]
+
+
+def test_remove_without_the_saved_record_changes_nothing(world):
+    app = world["make"]()
+    put(app, 111)
+    before = world["rows"]("PMID111")
+    (world["inbox"] / "111.json").unlink()
+    r = app.delete("/papers/111/pdf")
+    assert r.status_code == 409 and "111.json" in r.json()["detail"]
+    assert read_meta("PMID111", world["papers"])["source"] == "pdf"
+    assert world["rows"]("PMID111") == world["points"]("PMID111") == before
+
+
+def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monkeypatch):
+    app = world["make"]()
+    put(app, 111)
+    put(app, 444)
+    real = __import__("doculib.inbox", fromlist=["put_paper"]).put_paper
+    monkeypatch.setattr("doculib.inbox.put_paper", lambda *a, **k: (_ for _ in ()).throw(
+        sqlite3.OperationalError("database is locked")))
+    for pmid in (111, 444):
+        with pytest.raises(sqlite3.OperationalError):
+            app.delete(f"/papers/{pmid}/pdf")
+    monkeypatch.setattr("doculib.inbox.put_paper", real)
+    assert app.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+    assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
+    assert app.delete("/papers/444/pdf").json()["now"] == "gone"
+    assert world["rows"]("PMID444") == world["points"]("PMID444") == []
+
+
+def test_a_database_that_would_not_open_does_not_block_later_adds(world, monkeypatch):
+    real = __import__("doculib.api", fromlist=["connect"]).connect
+    monkeypatch.setattr("doculib.api.connect", lambda p: (_ for _ in ()).throw(
+        sqlite3.OperationalError("database is locked")))
+    app = world["make"]()
+    with pytest.raises(sqlite3.OperationalError):
+        put(app, 111)
+    monkeypatch.setattr("doculib.api.connect", real)
+    assert put(app, 111).json()["outcome"] == "added"

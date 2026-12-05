@@ -92,7 +92,7 @@ def test_the_page_adds_and_removes_a_paper():
     for hook in ('id="add-pmid"', 'id="add-file"', 'id="add-go"', 'id="add-force"',
                  'id="add-status"', 'id="add-remove"', 'accept="application/pdf,.pdf"'):
         assert hook in html
-    assert "`/papers/${pmid}/pdf`" in html and "?force=${force}" in html
+    assert "`/papers/${pmid}/pdf`" in html and 'params.append("anyway", x)' in html
     assert 'method: "PUT", headers: { "content-type": "application/pdf" }' in html
     assert 'method: "DELETE"' in html
     for outcome in ("added", "already_full_text", "not_tb", "mismatch", "unknown_pmid",
