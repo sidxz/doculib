@@ -176,13 +176,15 @@ def test_an_unstated_organism_flags_claudes_item_only_when_the_claim_names_one(
     assert (item.decided_by, item.flagged) == ("claude", flagged)
 
 
-@pytest.mark.parametrize("organism,flagged", [(None, False), (CLAIM.organism, True)])
-def test_an_unstated_organism_flags_jevs_item_only_when_the_claim_names_one(
-        world, organism, flagged):
+@pytest.mark.parametrize("organism,same_organism,bucket,flagged", [
+    (None, "not_stated", "refutes", False), (CLAIM.organism, "not_stated", "refutes", True),
+    (None, "no", "refutes", False), (CLAIM.organism, "no", "near_misses", False)])
+def test_jevs_organism_answer_counts_only_when_the_claim_names_one(
+        world, organism, same_organism, bucket, flagged):
     claim = CLAIM.model_copy(update={"organism": organism})
     parse_claim(world["con"], FakeClaude(partial(answer, claim=claim)), TEXT)
     world["fake"] = FakeClaude(answer, refusal="bio")
-    for q, choice in (("same_organism", "not_stated"), ("meets_conditions", "yes")):
+    for q, choice in (("same_organism", same_organism), ("meets_conditions", "yes")):
         world["reply"]["answers"][q]["choice"] = choice
     item = world["run"](drop=None).provisional[0]
-    assert (item.decided_by, item.bucket, item.flagged) == ("jev", "refutes", flagged)
+    assert (item.decided_by, item.bucket, item.flagged) == ("jev", bucket, flagged)

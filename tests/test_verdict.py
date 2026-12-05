@@ -63,10 +63,12 @@ def test_route_follows_the_three_checks(label, checks, want):
     (("yes", "not_stated", "yes"), {"organism_named": True}, ("supports", True, None)),
     (("yes", "not_stated", "yes"), {}, ("supports", True, None)),
     (("not_stated", "not_stated", "yes"), {"organism_named": False}, ("supports", True, None)),
-    (("yes", "no", "yes"), {"organism_named": False},
+    (("yes", "yes", "not_stated"), {"organism_named": False}, ("supports", True, None)),
+    (("yes", "no", "yes"), {"organism_named": False}, ("supports", False, None)),
+    (("yes", "no", "yes"), {"organism_named": True},
      ("near_misses", False, "different organism (M. smegmatis)")),
 ])
-def test_an_unstated_organism_flags_only_when_the_claim_names_one(checks, named, want):
+def test_the_organism_is_checked_only_when_the_claim_names_one(checks, named, want):
     v = Verdict(**VERDICT | {"label": "supports", "entity_match": checks[0],
                              "organism_match": checks[1], "condition_match": checks[2]})
     r = route(v, **named)
