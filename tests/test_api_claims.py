@@ -64,8 +64,8 @@ def opened(monkeypatch):
 
 def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
     r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
-    assert set(r) == {"id", "object", "claim", "typed_claim", "edition", "model_version", "gate",
-                      "counts", *LISTS, "timing_ms", "cost"}
+    assert set(r) == {"id", "object", "claim", "typed_claim", "edition", "model_version", "models",
+                      "gate", "counts", *LISTS, "timing_ms", "cost"}
     assert (r["object"], r["claim"], r["edition"]) == ("claim_evidence", ASK["claim"], "personal")
     assert set(r["typed_claim"]) == {"claim", "is_question", "entities", "organism", "conditions",
                                      "exclusions"}
@@ -81,6 +81,13 @@ def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
     assert r["gate"] == {"threshold": 0.67, "validated": False, "dropped": 0}
     assert r["cost"]["usd"] > 0
     assert set(r["timing_ms"]) == {"claim", "search", "jev", "judge", "total"}
+
+
+def test_the_answer_names_the_model_of_each_step(claims_app):
+    r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
+    assert r["model_version"] == "claude-opus-5-5"
+    assert r["models"] == {"claim": "claude-opus-5-5", "judge": "claude-opus-5-5",
+                           "summary": "claude-opus-5-5"}
 
 
 def test_include_context_returns_the_passage(claims_app):

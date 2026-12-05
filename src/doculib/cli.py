@@ -146,7 +146,8 @@ def foot(answer: dict) -> list[str]:
     c, t, cost, g = answer["counts"], answer["timing_ms"], answer["cost"], answer["gate"]
     line = (f"this ask {usd(cost['usd'])} · {usd(cost['usd_if_uncached'])} with nothing cached"
             f" · {t['total'] / 1000:.1f} s · {c['retrieved']} retrieved, {c['dropped']} dropped,"
-            f" {c['neutral']} neutral, {c['refused']} refused")
+            f" {c['neutral']} neutral, {c['refused']} refused"
+            f" · judged by {answer['model_version']}")
     if not (g and g["validated"] is False and g["dropped"] > 0):
         return [line]
     notice = (f"{plural(g['dropped'], 'passage was', 'passages were')} dropped by the Jev gate at"

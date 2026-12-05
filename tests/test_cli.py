@@ -58,7 +58,8 @@ def test_support_prints_the_evidence_and_what_it_cost(app, capsys):
     lines = out.splitlines()
     assert "Supporting (1)" in lines and "    > Two." in lines
     assert "- PMID111 (2021) [own_data, strong] A title." in lines
-    assert any(line.startswith("this ask $") for line in lines)
+    assert any(line.startswith("this ask $") and line.endswith(" · judged by claude-opus-5-5")
+               for line in lines)
     assert ("1 passage was dropped by the Jev gate at 0.67. That threshold has not been"
             " hand-checked yet.") in lines
     assert "typed:" in err and "2 retrieved, 1 dropped by the gate, 1 to judge" in err
@@ -98,7 +99,8 @@ def test_the_answer_marks_flags_retractions_near_misses_and_cut_lists():
         "counts": {"supports": 3, "refutes": 0, "near_misses": 1, "provisional": 1,
                    "retrieved": 9, "dropped": 2, "neutral": 4, "refused": 0},
         "timing_ms": {"total": 1234}, "cost": {"usd": 0.5, "usd_if_uncached": 1.25},
-        "gate": {"threshold": 0.67, "validated": True, "dropped": 2}}
+        "gate": {"threshold": 0.67, "validated": True, "dropped": 2},
+        "model_version": "claude-opus-5-5"}
     assert cli.answer_text(answer).splitlines() == [
         "Supporting (1 of 3)", "- P1 (2020) [rct, own_data, strong] T [flagged] [RETRACTED]",
         "    > One.", "    > Two.", "",
@@ -106,7 +108,7 @@ def test_the_answer_marks_flags_retractions_near_misses_and_cut_lists():
         "Near misses (1)", "- P2 [own_data] T", "    > E.", "    Near miss: why", "",
         "Unjudged (1)", "- P3 (2020) [rct, own_data, strong] T", "    > E.", "",
         ("this ask $0.5000 · $1.2500 with nothing cached · 1.2 s · 9 retrieved, 2 dropped,"
-         " 4 neutral, 0 refused")]
+         " 4 neutral, 0 refused · judged by claude-opus-5-5")]
 
 
 def test_server_text_loses_its_control_characters_but_not_its_lines():

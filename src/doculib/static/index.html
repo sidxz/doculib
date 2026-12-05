@@ -172,7 +172,7 @@ mark {
   <header class="masthead">
     <h1>doculib</h1>
     <p>Passages in the tuberculosis literature that support or refute a claim, each read by
-      Claude.</p>
+      a language model.</p>
   </header>
 
   <form id="ask">
@@ -636,7 +636,7 @@ function resultNode(item, first) {
     item.reason ? el("p", { className: "reason" }, "Near miss: " + item.reason) : null,
     flagNode(item),
     item.note
-      ? el("p", { className: "note" }, el("span", { className: "who" }, "Claude's note:"), " ",
+      ? el("p", { className: "note" }, el("span", { className: "who" }, "The judge's note:"), " ",
         item.note)
       : null,
     item.section ? el("p", { className: "where" }, "Section: " + item.section) : null,
@@ -658,7 +658,7 @@ function badgesNode(item, first) {
       : null,
     item.evidence_kind
       ? badge("Evidence kind", KIND[item.evidence_kind] || words(item.evidence_kind)) : null,
-    item.strength ? badge("Strength, as Claude rates it", item.strength) : null,
+    item.strength ? badge("Strength, as the judge rates it", item.strength) : null,
   ));
 }
 
@@ -666,8 +666,8 @@ function provisionalTag(item) {
   const guess = BUCKET_WORD[item.bucket] || words(item.bucket);
   const text = item.decided_by === "jev"
     ? `provisional (Jev: ${guess})` : "provisional (not judged)";
-  return el("span", { className: "tag", title: "Claude has not given a verdict on this passage" },
-    text);
+  return el("span",
+    { className: "tag", title: "The judge has not given a verdict on this passage" }, text);
 }
 
 // The evidence sentences as plain text, or the whole passage with them marked.
@@ -714,7 +714,7 @@ function flagNode(item) {
     .map(([, name]) => name);
   const reasons = named.length ? [`the passage does not state ${orList(named)}`] : [];
   if (item.decided_by === "claude" && !(item.evidence_lines || []).length) {
-    reasons.push("Claude marked no evidence sentence");
+    reasons.push("the judge marked no evidence sentence");
   }
   if (!reasons.length) return null;
   return el("p", { className: "flag" }, `Flagged: ${reasons.join("; ")}.`);
@@ -739,7 +739,8 @@ function renderFoot() {
   const c = answer.counts, t = answer.timing_ms, cost = answer.cost;
   foot.textContent = `this ask ${usd(cost.usd)} · ${usd(cost.usd_if_uncached)} with nothing cached`
     + ` · ${(t.total / 1000).toFixed(1)} s · ${c.retrieved} retrieved, ${c.dropped} dropped,`
-    + ` ${c.neutral} neutral, ${c.refused} refused`;
+    + ` ${c.neutral} neutral, ${c.refused} refused`
+    + ` · judged by ${answer.model_version}`;
   foot.hidden = false;
   const g = answer.gate;
   gateLine.hidden = !g || g.validated !== false || !(g.dropped > 0);

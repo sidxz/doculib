@@ -24,3 +24,11 @@ def test_the_page_fetches_nothing_from_another_host():
     html = PAGE.read_text(encoding="utf-8")
     hosts = set(re.findall(r"""(?:src|href)=["'](https?://[^/"']+)""", html))
     assert hosts == set()   # links to PMC, PubMed and doi.org are built in script, not in markup
+
+
+def test_the_page_names_the_judge_not_claude():
+    html = PAGE.read_text(encoding="utf-8")
+    render_foot = html[html.index("function renderFoot"):]
+    assert "judged by" in render_foot[:render_foot.index("\n}\n")]
+    assert not re.search(r"Claude's note|as Claude rates it|each read by\s+Claude"
+                         r"|Claude has not given|Claude marked no evidence", html)

@@ -4,12 +4,27 @@ from types import SimpleNamespace as NS
 import pytest
 from conftest import CLAIM, FakeClaude
 
-from doculib.claims import ClaimError, claim_key, claim_sha, parse_claim, search_query
+from doculib import summary, verdict
+from doculib.claims import (
+    ClaimError,
+    claim_key,
+    claim_prompt_sha,
+    claim_sha,
+    parse_claim,
+    search_query,
+)
 from doculib.decisions import get, open_decisions
 from doculib.llm import cost, read_message
 
 TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay"
         " (other than caseum)?")
+
+
+def test_the_opus_claim_prompt_sha_is_unchanged():
+    # the shas Opus's answers are stored under in the workstation's data/corpus.sqlite
+    assert claim_prompt_sha("claude-opus-5-5") == "3baefbc4e0570842"
+    assert verdict.prompt_sha("claude-opus-5-5") == "cad1555345f43489"
+    assert summary.PROMPT_SHA == "e1744307b8bd20c4"
 
 
 def test_a_question_is_parsed_once_then_served_from_the_cache(tmp_path):

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib.claims import ClaimError
-from doculib.config import DB, PAPERS
+from doculib.config import CLAIM_MODEL, DB, PAPERS, SUMMARY_MODEL
 from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
@@ -67,6 +67,7 @@ def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
     """The answer to POST /claims/support: each list cut to the limit, the counts before the cut."""
     return {"id": uuid.uuid4().hex, "object": "claim_evidence", "claim": req.claim,
             "typed_claim": j.claim.model_dump(), "edition": req.edition, "model_version": j.model,
+            "models": {"claim": CLAIM_MODEL, "judge": j.model, "summary": SUMMARY_MODEL},
             "gate": j.gate,
             "counts": {"retrieved": j.counts["candidates"]}
             | {k: v for k, v in j.counts.items() if k != "candidates"},

@@ -48,8 +48,8 @@ class ClaimError(Exception):
     pass
 
 
-CLAIM_PROMPT_SHA = sha(CLAIM_SYSTEM + json.dumps(schema_of(Claim), sort_keys=True)
-                       + EFFORT[CLAIM_MODEL])
+def claim_prompt_sha(model: str) -> str:
+    return sha(CLAIM_SYSTEM + json.dumps(schema_of(Claim), sort_keys=True) + EFFORT[model])
 
 
 def claim_sha(claim: Claim) -> str:
@@ -58,7 +58,7 @@ def claim_sha(claim: Claim) -> str:
 
 def claim_key(text: str, model: str = CLAIM_MODEL) -> Key:
     """The one place the claim-typing cache key is built: on the text, whitespace normalised."""
-    return Key("claim", model, CLAIM_PROMPT_SHA, sha(" ".join(text.split())))
+    return Key("claim", model, claim_prompt_sha(model), sha(" ".join(text.split())))
 
 
 def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLAIM_MODEL) -> Claim:
