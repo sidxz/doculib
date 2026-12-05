@@ -24,7 +24,7 @@ from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, judge, judge_events
-from doculib.llm import Call, StreamCall, load_env, make_call, make_stream_call
+from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
 from doculib.summary import SummaryRequest, summarize
 
@@ -32,7 +32,7 @@ Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
 LISTS = ("supports", "refutes", "near_misses", "provisional")
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
-FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError, *INDEX_DOWN)
+FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError, ModelError, *INDEX_DOWN)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
 log = logging.getLogger(__name__)

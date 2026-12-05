@@ -24,7 +24,7 @@ from doculib import api
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
 from doculib.judge import judge
-from doculib.llm import make_call
+from doculib.llm import ModelError, make_call
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 LISTS = ("supports", "refutes", "near_misses", "provisional")
@@ -105,7 +105,8 @@ def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
         out = (CLAIM.model_dump_json() if kw["text"]["format"]["name"] == "Claim"
                else json.dumps(VERDICT))
         return NS(model=kw["model"], status="completed", incomplete_details=None, error=None,
-                  output=[NS(type="message", content=[NS(type="output_text", text=out)])],
+                  output=[NS(type="message", phase=None,
+                             content=[NS(type="output_text", text=out)])],
                   usage=NS(input_tokens=100, output_tokens=50))
 
     def no_anthropic():
@@ -161,6 +162,17 @@ def test_a_refused_claim_is_a_422_and_an_error_event(claims_app):
     assert r.status_code == 422 and "refused" in r.json()["detail"]
     [event] = lines(c, ASK)
     assert (event["event"], event["status"]) == ("error", 422) and "refused" in event["detail"]
+
+
+def test_a_model_service_failure_is_a_502_and_an_error_event(claims_app):
+    def failing(p):
+        raise ModelError("RateLimitError: slow down")
+
+    c = TestClient(claims_app(call=failing))
+    r = c.post("/claims/support", json=ASK)
+    assert r.status_code == 502 and "RateLimitError" in r.json()["detail"]
+    [event] = lines(c, ASK)
+    assert (event["event"], event["status"]) == ("error", 502)
 
 
 def test_a_missing_key_is_a_503(claims_app, monkeypatch):

@@ -8,6 +8,7 @@ import pytest
 
 from doculib.claims import Claim
 from doculib.llm import (
+    ModelError,
     call_openai,
     make_call,
     openai_request,
@@ -30,10 +31,13 @@ def text(t: str) -> NS:
 REFUSAL = NS(type="refusal", refusal="I can't help with that.")
 
 
+def message(*parts, phase=None) -> NS:
+    return NS(type="message", phase=phase, content=list(parts))
+
+
 def response(*parts, status="completed", reason=None, error=None, usage=(1300, 900)) -> NS:
     """A Responses API reply: a reasoning item, then one message holding `parts`."""
-    return NS(model=LUNA, status=status, output=[NS(type="reasoning"),
-                                                 NS(type="message", content=list(parts))],
+    return NS(model=LUNA, status=status, output=[NS(type="reasoning"), message(*parts)],
               incomplete_details=NS(reason=reason) if reason else None,
               error=NS(code=error) if error else None,
               usage=NS(input_tokens=usage[0], output_tokens=usage[1]))
@@ -52,10 +56,10 @@ def openai_answering(reply) -> NS:
     return NS(responses=NS(create=create), seen=seen)
 
 
-def bad_request(code: str) -> openai.BadRequestError:
+def api_error(code: str | None, cls=openai.BadRequestError, status=400) -> openai.APIStatusError:
     req = httpx2.Request("POST", "https://api.openai.com/v1/responses")
-    return openai.BadRequestError(f"Error code: 400 ({code})", body={"code": code, "message": "x"},
-                                  response=httpx2.Response(400, request=req))
+    return cls(f"Error code: {status} ({code})", body={"code": code, "message": "x"},
+               response=httpx2.Response(status, request=req))
 
 
 def objects(node):
@@ -92,6 +96,7 @@ def test_a_request_is_translated():
     assert (f["type"], f["strict"], f["name"]) == ("json_schema", True, "Verdict")
     assert f["schema"] == strict_schema(schema)
     assert not {"thinking", "system", "messages", "output_config"} & set(r)
+    assert r["store"] is False  # nothing is read back from OpenAI's stored responses
     summary = openai_request(summary_params(PROBE) | {"model": LUNA})
     assert "text" not in summary and summary["reasoning"] == {"effort": "medium"}
 
@@ -120,25 +125,35 @@ def test_a_cut_off_is_not_an_answer():
 
 def test_a_policy_rejection_is_a_refusal():
     p = params(LUNA, "SYS", "USER", schema_of(Verdict))
-    t, info = call_openai(openai_answering(bad_request("invalid_prompt")), p)
+    t, info = call_openai(openai_answering(api_error("invalid_prompt")), p)
     assert (t, info["refusal"], info["stop_reason"]) == (None, "openai:policy", "refusal")
     assert (info["input_tokens"], info["output_tokens"]) == (0, 0)
-    with pytest.raises(openai.BadRequestError):  # a schema OpenAI rejects is an error
-        call_openai(openai_answering(bad_request("invalid_json_schema")), p)
+    with pytest.raises(ModelError) as e:  # a schema OpenAI rejects is an error
+        call_openai(openai_answering(api_error("invalid_json_schema")), p)
+    assert isinstance(e.value.__cause__, openai.BadRequestError)
     # the same policy, reported on a response that failed rather than as a 400
     t, info = read_response(response(status="failed", error="bio_policy"))
     assert (t, info["refusal"]) == (None, "openai:policy")
     # and a summary turned away as it opens ends on that refusal
     def refused(**kw):
-        raise bad_request("bio_policy")
+        raise api_error("bio_policy")
 
     [info] = stream_openai(NS(responses=NS(stream=refused)), summary_params(PROBE) | {"model": LUNA})
     assert info["refusal"] == "openai:policy"
 
 
+def test_an_openai_failure_is_a_model_error():
+    p = params(LUNA, "SYS", "USER", schema_of(Verdict))
+    with pytest.raises(ModelError, match="RateLimitError"):
+        call_openai(openai_answering(api_error(None, openai.RateLimitError, 429)), p)
+
+
+def delta(t: str, index: int = 0) -> NS:
+    return NS(type="response.output_text.delta", delta=t, output_index=index)
+
+
 def test_a_stream_yields_text_then_info():
-    events = [NS(type="response.created"), NS(type="response.output_text.delta", delta="Hel"),
-              NS(type="response.output_text.delta", delta="lo"),
+    events = [NS(type="response.created"), delta("Hel"), delta("lo"),
               NS(type="response.completed", response=response(text("Hello")))]
     seen = []
     client = NS(responses=NS(stream=lambda **kw: seen.append(kw) or nullcontext(events)))
@@ -150,6 +165,20 @@ def test_a_stream_yields_text_then_info():
     cut = response(text("Hel"), status="incomplete", reason="max_output_tokens")
     events[-1] = NS(type="response.incomplete", response=cut)
     assert list(stream_openai(client, p))[-1]["stop_reason"] == "max_tokens"  # a cut-off ends too
+
+
+def test_only_the_final_answer_is_read():
+    r = response()
+    r.output = [message(text("Checking the passage. "), phase="commentary"),
+                message(text('{"a": 1}'), phase="final_answer")]
+    assert read_response(r)[0] == '{"a": 1}'
+    events = [NS(type="response.created"),
+              NS(type="response.output_item.added", output_index=0, item=r.output[0]),
+              delta("Checking the passage. ", 0),
+              NS(type="response.output_item.added", output_index=1, item=r.output[1]),
+              delta("Hel", 1), delta("lo", 1), NS(type="response.completed", response=r)]
+    client = NS(responses=NS(stream=lambda **kw: nullcontext(events)))
+    assert list(stream_openai(client, summary_params(PROBE) | {"model": LUNA}))[:-1] == ["Hel", "lo"]
 
 
 def never():

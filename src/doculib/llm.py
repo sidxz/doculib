@@ -19,6 +19,10 @@ log = logging.getLogger(__name__)
 _unpriced: set[str] = set()  # served models PRICE lacks, already warned about
 
 
+class ModelError(Exception):
+    """A model service failed in a way that is not a refusal."""
+
+
 def load_env(path: Path = ENV_FILE) -> None:
     """KEY=value lines into os.environ, never overriding what is set; logs nothing."""
     if not path.exists():
@@ -110,7 +114,9 @@ def strict_schema(schema: dict) -> dict:
 def openai_request(p: dict) -> dict:
     """The Responses API arguments for an Anthropic-shaped request (`params`, `summary_params`)."""
     r = {"model": p["model"], "instructions": p["system"], "input": p["messages"][0]["content"],
-         "max_output_tokens": p["max_tokens"], "reasoning": {"effort": p["output_config"]["effort"]}}
+         "max_output_tokens": p["max_tokens"],
+         "reasoning": {"effort": p["output_config"]["effort"]},
+         "store": False}  # never read back: the claims stay off OpenAI's stored responses
     if fmt := p["output_config"].get("format"):
         r["text"] = {"format": {"type": "json_schema", "name": fmt["schema"].get("title", "answer"),
                                 "schema": strict_schema(fmt["schema"]), "strict": True}}
@@ -122,7 +128,8 @@ def read_response(r) -> tuple[str | None, dict]:
     info = {"input_tokens": r.usage.input_tokens if r.usage else 0,
             "output_tokens": r.usage.output_tokens if r.usage else 0,  # reasoning included
             "served_by": r.model, "stop_reason": "end_turn", "refusal": None, "attempts": []}
-    parts = [c for o in r.output if o.type == "message" for c in o.content]
+    parts = [c for o in r.output if o.type == "message" and o.phase != "commentary"
+             for c in o.content]  # the final answer's (or no phase), not a commentary's
     reason = r.incomplete_details.reason if r.incomplete_details else None
     refusal = ("openai:refusal" if any(c.type == "refusal" for c in parts)
                else "openai:content_filter" if reason == "content_filter"
@@ -136,10 +143,11 @@ def read_response(r) -> tuple[str | None, dict]:
 
 
 def _rejected(p: dict, e) -> dict:
-    """The info of a request OpenAI turned away for policy; any other 400 is logged and raised."""
+    """The info of a request OpenAI turned away for policy; any other failure is logged and
+    raised as a ModelError."""
     if e.code not in POLICY:
-        log.error("OpenAI rejected a %s request: %s", p["model"], e)
-        raise e
+        log.error("OpenAI failed a %s request: %s", p["model"], e)
+        raise ModelError(f"{type(e).__name__}: {e}") from e
     return {"input_tokens": 0, "output_tokens": 0, "served_by": p["model"],
             "stop_reason": "refusal", "refusal": "openai:policy", "attempts": []}
 
@@ -150,7 +158,7 @@ def call_openai(client, p: dict) -> tuple[str | None, dict]:
 
     try:
         r = client.responses.create(**openai_request(p))
-    except openai.BadRequestError as e:
+    except openai.APIError as e:
         return None, _rejected(p, e)
     return read_response(r)
 
@@ -159,16 +167,19 @@ def stream_openai(client, p: dict) -> Iterator[str | dict]:
     """The `StreamCall` for a gpt- model: the text as it comes, then the final response's info."""
     import openai
 
-    final = None
+    final, commentary = None, set()  # the output indexes of commentary messages
     try:
         with client.responses.stream(**openai_request(p)) as s:  # a 400 comes here, before text
             for e in s:
-                if e.type == "response.output_text.delta":
+                if (e.type == "response.output_item.added" and e.item.type == "message"
+                        and e.item.phase == "commentary"):  # where the SDK reads phase too
+                    commentary.add(e.output_index)
+                elif e.type == "response.output_text.delta" and e.output_index not in commentary:
                     yield e.delta
                 # get_final_response would raise on any end but completed
                 elif e.type in ("response.completed", "response.incomplete", "response.failed"):
                     final = e.response
-    except openai.BadRequestError as e:
+    except openai.APIError as e:
         yield _rejected(p, e)
         return
     yield read_response(final)[1]
