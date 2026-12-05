@@ -1,0 +1,198 @@
+"""Step 5: Claude's verdict on each surviving passage, the evidence check and the routing."""
+
+import json
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Literal
+
+import anthropic
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from doculib.claims import Claim, claim_sha
+from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
+from doculib.decisions import Key, get, put_many, sha
+from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, claim_block, passage_header
+from doculib.llm import Call, cost, params, schema_of
+from doculib.retrieve import Candidate
+
+VERDICT_SYSTEM = """\
+You judge one passage from the tuberculosis literature against a claim. Use only the passage.
+
+{NEIGHBOUR}
+
+- label: "supports" or "refutes" when the passage holds a finding on the claim's assertion about
+  the claim's entity or a near neighbour of it. Judge the stance as if that entity, organism and
+  condition were the claim's; the three checks below record whether they are. "neutral" when it
+  holds no such finding: background, methods, a passing mention, or a finding about any other
+  entity, however close its topic.
+- evidence_lines: the bracketed numbers of the sentences that carry the stance, at most five;
+  empty when the label is neutral. Give numbers only, never text.
+- entity_match: "yes" when the finding is about the claim's gene, protein or compound or a listed
+  synonym; "no" when it is about a near neighbour (another subunit, a paralog, a homolog, another
+  compound of the series); "not_stated" when the passage does not say which.
+- organism_match: "yes"; "no" for data from another organism (such as M. smegmatis or BCG for an
+  M. tuberculosis claim); "not_stated" when the passage does not say. When the claim states no
+  organism, always "not_stated".
+- condition_match: "yes" when the evidence meets the claim's conditions and none of its
+  exclusions; "no" when it fails a condition or falls under an exclusion; "not_stated" when the
+  passage does not say.
+- passage_entity, passage_organism: the gene or compound and the organism the finding is about,
+  as the passage names them; empty when it does not.
+- evidence_kind: "own_data" (results of this paper's experiments), "cites_other_work" (a result
+  attributed to another paper), "review_statement" (a general statement of the kind a review
+  makes) or "background".
+- strength: "strong" for a direct measurement of the claim, "moderate" for indirect or partial
+  evidence, "weak" for a passing statement.
+- note: the reason for the label in one sentence of at most 30 words.""".replace(
+    "{NEIGHBOUR}", NEIGHBOUR)
+USER_LAYOUT = CLAIM_LAYOUT + "\n\n" + PASSAGE_HEADER + "\n{numbered_lines}"  # "[N] sentence"
+
+Check = Literal["yes", "no", "not_stated"]
+
+
+class Verdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: Literal["supports", "refutes", "neutral"]
+    evidence_lines: list[int]
+    entity_match: Check
+    organism_match: Check
+    condition_match: Check
+    passage_entity: str
+    passage_organism: str
+    evidence_kind: Literal["own_data", "cites_other_work", "review_statement", "background"]
+    strength: Literal["strong", "moderate", "weak"]
+    note: str
+
+
+@dataclass(frozen=True)
+class Checked:
+    verdict: Verdict
+    evidence: list[int]
+    dropped_lines: list[int]
+
+
+@dataclass(frozen=True)
+class Refusal:
+    category: str
+
+
+@dataclass(frozen=True)
+class Routed:
+    bucket: Literal["supports", "refutes", "near_misses", "neutral"]
+    flagged: bool
+    reason: str | None
+
+
+class VerdictError(Exception):
+    pass
+
+
+def prompt_sha(model: str) -> str:
+    return sha(VERDICT_SYSTEM + json.dumps(schema_of(Verdict), sort_keys=True) + USER_LAYOUT
+               + model + EFFORT[model])
+
+
+def user_text(claim: Claim, cand: Candidate) -> str:
+    numbered = "\n".join(f"[{cand.first + i}] {s}" for i, s in enumerate(cand.lines))
+    return f"{claim_block(claim)}\n\n{passage_header(cand)}\n{numbered}"
+
+
+def verdict_params(claim: Claim, cand: Candidate, model: str) -> dict:
+    return params(model, VERDICT_SYSTEM, user_text(claim, cand), schema_of(Verdict), 16000)
+
+
+def check(text: str, claim: Claim, cand: Candidate) -> Checked:
+    """Validate; keep in-range evidence lines once each, sorted; count the rest."""
+    try:
+        v = Verdict.model_validate_json(text)
+    except ValidationError as e:
+        raise VerdictError("malformed verdict") from e
+    if claim.organism is None and v.organism_match != "not_stated":
+        v = v.model_copy(update={"organism_match": "not_stated"})  # spec: no organism, no check
+    inside = {n for n in v.evidence_lines if cand.first <= n <= cand.last}
+    return Checked(v, sorted(inside), sorted(set(v.evidence_lines) - inside))
+
+
+def evidence_text(checked: Checked, cand: Candidate) -> list[str]:
+    return [cand.lines[n - cand.first] for n in checked.evidence]
+
+
+def route_parts(label: str, entity: str, organism: str, condition: str,
+                passage_entity: str = "", passage_organism: str = "") -> Routed:
+    if label == "neutral":
+        return Routed("neutral", False, None)
+    reasons = []
+    if entity == "no":
+        reasons.append("different gene or compound" + (f" ({passage_entity})" if passage_entity else ""))
+    if organism == "no":
+        reasons.append("different organism" + (f" ({passage_organism})" if passage_organism else ""))
+    if condition == "no":
+        reasons.append("condition not met or excluded")
+    if reasons:
+        return Routed("near_misses", False, "; ".join(reasons))
+    return Routed(label, "not_stated" in (entity, organism, condition), None)
+
+
+def route(v: Verdict) -> Routed:
+    return route_parts(v.label, v.entity_match, v.organism_match, v.condition_match,
+                       v.passage_entity, v.passage_organism)
+
+
+def answer_record(checked: Checked, info: dict) -> dict:
+    """What the decisions table stores for an answer; the batch collector stores the same."""
+    return {"verdict": checked.verdict.model_dump(), "evidence": checked.evidence,
+            "dropped_lines": checked.dropped_lines,
+            "usage": {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}}
+
+
+def read_record(response: dict) -> Checked | Refusal:
+    if "refused" in response:
+        return Refusal(response["refused"])
+    return Checked(Verdict.model_validate(response["verdict"]), response["evidence"],
+                   response["dropped_lines"])
+
+
+def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
+               model: str, workers: int = CLAUDE_WORKERS,
+               use_cache: bool = True) -> dict[str, Checked | Refusal | None]:
+    """Claude's verdict per passage id; None where the call failed (not cached, asked again)."""
+    ps, cs = prompt_sha(model), claim_sha(claim)
+    keys = {c.passage_id: Key("claude", model, ps, cs, c.passage_id, c.sha) for c in cands}
+    out: dict[str, Checked | Refusal | None] = {}
+    todo = []
+    for c in cands:
+        hit = get(con, keys[c.passage_id]) if use_cache else None
+        if hit is None:
+            todo.append(c)
+        else:
+            out[c.passage_id] = read_record(hit["response"])
+
+    def one(c: Candidate):
+        t0 = time.perf_counter()
+        try:
+            text, info = call(verdict_params(claim, c, model))
+        except anthropic.APIError:
+            return c, None, None, None, None
+        latency, usd = time.perf_counter() - t0, cost(model, info)
+        if info["refusal"]:
+            return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, latency, usd
+        if text is None:
+            return c, None, None, None, None
+        try:
+            checked = check(text, claim, c)
+        except VerdictError:
+            return c, None, None, None, None
+        return c, checked, answer_record(checked, info), latency, usd
+
+    with ThreadPoolExecutor(workers) as pool:
+        done = list(pool.map(one, todo))
+    rows = []
+    for c, result, record, latency, usd in done:
+        out[c.passage_id] = result
+        if record is not None and use_cache:
+            rows.append((keys[c.passage_id], record, latency, usd))
+    if rows:
+        put_many(con, rows)
+    return {c.passage_id: out[c.passage_id] for c in cands}
