@@ -2,12 +2,14 @@ import re
 import shutil
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 from qdrant_client import QdrantClient
 
 from doculib.db import connect, rebuild
 from doculib.folders import build_paper
 from doculib.index import (
+    SEARCH_MARGIN,
     embed_text,
     ensure_collection,
     index_passages,
@@ -98,3 +100,32 @@ def test_changed_text_is_embedded_again_and_vanished_passages_pruned(tmp_path):
     assert prune(client, con) == n_pmc
     assert prune(client, con) == 0
     assert {h["paper_id"] for h in search(client, dense, sparse, "isoniazid", "personal", 50)} == {"PMID111"}
+
+
+POINTS = [(0.5, "P1:1-1"), (0.25, "P9:1-1"), (0.25, "P2:1-1"), (0.2, "P3:1-1")]
+
+
+class Stub:
+    """Stands in for Qdrant: records query_points' arguments and returns the points it holds."""
+
+    def __init__(self, points):
+        self.points, self.kwargs = points, {}
+
+    def query_points(self, collection, **kwargs):
+        self.kwargs = kwargs
+        return SimpleNamespace(points=[SimpleNamespace(score=s, payload={
+            "passage_id": p, "paper_id": p.split(":")[0], "first": 1, "last": 1, "section": "",
+            "kind": "text"}) for s, p in self.points])
+
+
+def test_ties_at_the_cut_are_broken_by_passage_id():
+    client = Stub(POINTS)
+    assert [h["passage_id"] for h in search(client, dense, sparse, "q", limit=2)] == [
+        "P1:1-1", "P2:1-1"]
+    assert client.kwargs["limit"] == 2 + SEARCH_MARGIN
+    assert all(p.limit >= 2 + SEARCH_MARGIN for p in client.kwargs["prefetch"])
+
+
+def test_results_come_back_in_a_fixed_order():
+    a = search(Stub(POINTS), dense, sparse, "q", limit=4)
+    assert a == search(Stub(POINTS[::-1]), dense, sparse, "q", limit=4)

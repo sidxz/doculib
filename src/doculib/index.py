@@ -14,6 +14,7 @@ from doculib.folders import read_lines
 
 Dense = Callable[[list[str]], list[list[float]]]
 Sparse = Callable[..., list[tuple[list[int], list[float]]]]  # (texts, query=False)
+SEARCH_MARGIN = 8
 
 
 def load_models(device: str = "cuda") -> tuple[Dense, Sparse]:
@@ -119,7 +120,7 @@ def search(client: QdrantClient, dense: Dense, sparse: Sparse, query: str,
     """Dense and BM25 prefetches, each filtered to one edition, fused by reciprocal rank."""
     only = models.Filter(must=[models.FieldCondition(
         key="editions", match=models.MatchValue(value=edition))])
-    n = max(limit, 100)
+    n = max(limit + SEARCH_MARGIN, 100)
     (dv,), ((si, sv),) = dense([query]), sparse([query], query=True)
     res = client.query_points(
         COLLECTION,
@@ -130,8 +131,11 @@ def search(client: QdrantClient, dense: Dense, sparse: Sparse, query: str,
         ],
         query=models.FusionQuery(fusion=models.Fusion.RRF),
         query_filter=only,
-        limit=limit,
+        limit=limit + SEARCH_MARGIN,
         with_payload=True,
     )
+    # Fused scores tie in pairs and Qdrant orders ties arbitrarily: fetch past the cut, then sort
+    # by passage id within a score so the same search returns the same passages in the same order.
+    hits = sorted(res.points, key=lambda p: (-p.score, p.payload["passage_id"]))[:limit]
     keys = ("passage_id", "paper_id", "first", "last", "section", "kind")
-    return [{"score": p.score, **{k: p.payload[k] for k in keys}} for p in res.points]
+    return [{"score": p.score, **{k: p.payload[k] for k in keys}} for p in hits]
