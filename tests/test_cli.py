@@ -213,3 +213,21 @@ def test_an_unusable_address_exits_2_and_the_option_beats_the_environment(monkey
     assert cli.main([*argv, "search", "x"]) == 2
     assert capsys.readouterr().err == (
         f'"{shown}" is not a usable server address; it should look like http://127.0.0.1:8100\n')
+
+
+def test_sources_are_taken_from_each_side_in_turn():
+    answer = {"supports": [_item(f"S{i}") for i in range(50)],
+              "refutes": [_item(f"R{i}") for i in range(5)],
+              "near_misses": [_item(f"N{i}") for i in range(50)]}
+    sides = [s["side"] for s, _ in cli.sources(answer)]
+    assert sides == ["supports"] * 18 + ["refutes"] * 5 + ["near_misses"] * 17
+
+
+def test_summarize_prints_the_label_first_and_sends_the_counts(app, capsys):
+    def stream_call(p):
+        yield from ("Yes\n\nSupported by ", "[1].", INFO)
+
+    client, posted = recording(app(stream_call=stream_call))
+    assert cli.main(["summarize", ASK], client=client) == 0
+    assert capsys.readouterr().out.startswith("Yes\n\nSupported by [1].\n\n[1] PMID111")
+    assert set(posted[1][1]["found"]) == {"supports", "refutes", "near_misses"}

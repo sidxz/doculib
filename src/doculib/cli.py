@@ -190,17 +190,20 @@ def source(n: int, side: str, item: dict) -> dict:
 
 
 def sources(answer: dict) -> list[tuple[dict, dict]]:
-    """(source, item) numbered as the page numbers them: each paper's first passage, side by
-    side, at most 40; a source with no text keeps its number but is not sent."""
-    numbered = []
+    """(source, item) numbered as the page numbers them: each paper's first passage, at most 40,
+    taken from each side in turn so that no side crowds out another, then numbered side by side;
+    a source with no text keeps its number but is not sent."""
+    papers = {side: {} for side in SIDES}  # each paper's first passage, in rank order
     for side in SIDES:
-        seen = set()
         for item in answer[side]:
-            if len(numbered) == MAX_SOURCES:
-                break
-            if item["paper"]["id"] not in seen:
-                seen.add(item["paper"]["id"])
-                numbered.append((side, item))
+            papers[side].setdefault(item["paper"]["id"], item)
+    papers = {side: list(firsts.values()) for side, firsts in papers.items()}
+    take = dict.fromkeys(SIDES, 0)
+    while sum(take.values()) < MAX_SOURCES and any(take[s] < len(papers[s]) for s in SIDES):
+        for s in SIDES:
+            if take[s] < len(papers[s]) and sum(take.values()) < MAX_SOURCES:
+                take[s] += 1
+    numbered = [(side, item) for side in SIDES for item in papers[side][:take[side]]]
     pairs = [(source(n, side, item), item) for n, (side, item) in enumerate(numbered, 1)]
     return [(s, item) for s, item in pairs if s["text"]]
 
@@ -210,11 +213,14 @@ def summarize(a: argparse.Namespace, client: httpx.Client) -> None:
     pairs = sources(answer)
     if not pairs:
         raise Failed("no passage supports, refutes or nearly meets the claim; nothing to summarize")
-    body = {"claim": answer["claim"], "sources": [s for s, _ in pairs]}
+    body = {"claim": answer["claim"], "sources": [s for s, _ in pairs],
+            "found": {side: answer["counts"][side] for side in SIDES}}
     wrote = False
     try:
         for ev in events(client, "/claims/summarize", body):
-            if ev["event"] == "delta" and ev["text"]:
+            if ev["event"] == "label":
+                print(clean(ev["label"]) + "\n", flush=True)
+            elif ev["event"] == "delta" and ev["text"]:
                 print(clean(ev["text"]), end="", flush=True)
                 wrote = True
     finally:

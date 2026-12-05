@@ -47,3 +47,11 @@ def test_the_page_can_skip_the_cache_for_an_ask_and_its_summary():
     html = PAGE.read_text(encoding="utf-8")
     assert '<input type="checkbox" id="fresh">' in html
     assert html.count('fresh: $("fresh").checked') == 2
+
+
+def test_the_page_summarizes_by_itself_shows_the_label_and_offers_luna_at_high_effort():
+    html = PAGE.read_text(encoding="utf-8")
+    assert "summarize();  // always: no click needed" in html
+    assert '<p id="summary-label" hidden></p>' in html and 'ev.event === "label"' in html
+    assert 'const HIGH_EFFORT = ["gpt-6-luna"];' in html and 'effort: effortOf("summary")' in html
+    assert "found: Object.fromEntries" in html

@@ -24,7 +24,8 @@ def test_the_opus_claim_prompt_sha_is_unchanged():
     # the shas Opus's answers are stored under in the workstation's data/corpus.sqlite
     assert claim_prompt_sha("claude-opus-5-5") == "3baefbc4e0570842"
     assert verdict.prompt_sha("claude-opus-5-5") == "cad1555345f43489"
-    assert summary.PROMPT_SHA == "e1744307b8bd20c4"
+    # changed on 2026-12-05 by the answer label: summaries stored before it are written again once
+    assert summary.PROMPT_SHA == "eee8da932a99095a"
 
 
 def test_a_question_is_parsed_once_then_served_from_the_cache(tmp_path):

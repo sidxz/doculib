@@ -113,6 +113,10 @@ select, .plain {
   border: 1px solid var(--rule); border-radius: 4px;
 }
 #summary h2 { font: 600 .9375rem var(--sans); margin: 0 0 .4rem; }
+#summary-label { font: 700 1.25rem var(--sans); margin: 0 0 .5rem; }
+#summary-label[data-lean="yes"] { color: var(--supports); }
+#summary-label[data-lean="no"] { color: var(--refutes); }
+#summary-label[data-lean="unsure"] { color: var(--near); }
 #summary-text p { margin: 0 0 .7rem; font: 1.0625rem/1.55 var(--serif); }
 .cite-n {
   color: var(--focus); text-decoration: none; font: 600 .8125rem var(--sans); padding: 0 .05rem;
@@ -221,6 +225,7 @@ mark {
   <section id="results" hidden aria-label="Evidence">
     <section id="summary" hidden aria-labelledby="summary-h">
       <h2 id="summary-h">Summary</h2>
+      <p id="summary-label" hidden></p>
       <div id="summary-text"></div>
       <p id="summary-note" role="status"></p>
     </section>
@@ -301,6 +306,7 @@ const summarizeButton = $("summarize"), summaryBox = $("summary");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const modelBoxes = [...document.querySelectorAll("#settings select")];
 const SAVED_MODELS = "doculib.models";
+const HIGH_EFFORT = ["gpt-6-luna"];  // summary models also offered at high effort
 
 // The state; render() redraws the page from it.
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
@@ -308,7 +314,8 @@ let running = false, sortBy = "suggested";
 const openPapers = new Set();     // "<tab> <paper id>" groups showing every passage
 const wholePassages = new Set();  // passage ids showing the whole passage
 let numbered = [];                // numbered[n - 1] = {side, item}: the summary's sources
-let summaryText = "", summaryNote = null, summarizing = false, summaryAbort = null;
+let summaryText = "", summaryLabel = null, summaryNote = null, summarizing = false;
+let summaryAbort = null;
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
@@ -323,7 +330,7 @@ function reset() {
   numbered = [];
   if (summaryAbort) summaryAbort.abort();
   summaryText = "";
-  summaryNote = null;
+  summaryLabel = summaryNote = null;
   summarizing = false;
   errorLine.hidden = gateLine.hidden = foot.hidden = true;
   announcer.textContent = "";
@@ -458,6 +465,7 @@ async function ask(claim) {
   running = false;
   setStatus("");
   render();
+  if (answer && BUCKETS.some((k) => lists[k].length)) summarize();  // always: no click needed
 }
 
 const ON_EVENT = {
@@ -779,14 +787,15 @@ function renderFoot() {
 
 function numberSources() {
   for (const list of Object.values(lists)) for (const item of list) delete item.n;
-  numbered = [];
-  for (const side of BUCKETS) {
-    for (const [best] of groups(sorted(lists[side]))) {
-      if (numbered.length === MAX_SOURCES) break;
-      numbered.push({ side, item: best });
-      best.n = numbered.length;
-    }
+  // each paper's best passage, taken from each side in turn so that no side crowds out another
+  const papers = BUCKETS.map((side) => groups(sorted(lists[side])).map(([best]) => best));
+  const take = BUCKETS.map(() => 0);
+  const total = () => take.reduce((a, b) => a + b, 0);
+  while (total() < MAX_SOURCES && papers.some((p, s) => take[s] < p.length)) {
+    papers.forEach((p, s) => { if (take[s] < p.length && total() < MAX_SOURCES) take[s] += 1; });
   }
+  numbered = BUCKETS.flatMap((side, s) => papers[s].slice(0, take[s]).map((item) => ({ side, item })));
+  numbered.forEach(({ item }, i) => { item.n = i + 1; });
   return numbered.map(({ side, item }) => source(item, side)).filter((s) => s.text);
 }
 
@@ -818,7 +827,8 @@ async function summarize() {
     const response = await fetch("/claims/summarize", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
       body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary"),
-        fresh: $("fresh").checked }),
+        effort: effortOf("summary"), fresh: $("fresh").checked,
+        found: Object.fromEntries(BUCKETS.map((k) => [k, answer.counts[k]])) }),
     });
     if (!response.ok) {
       const detail = await replyDetail(response);
@@ -828,9 +838,11 @@ async function summarize() {
     } else {
       await readLines(response, (ev) => {
         if (ev.event === "delta") summaryText += ev.text;
+        else if (ev.event === "label") summaryLabel = ev.label;
         else if (ev.event === "done") summaryNote = { text: summaryCost(ev), bad: false };
         else {
           summaryText = "";  // a summary that failed part-way shows only why
+          summaryLabel = null;
           summaryNote = { text: ev.detail, bad: true };
         }
         ended = ended || ev.event !== "delta";
@@ -848,6 +860,7 @@ async function summarize() {
   if (abort.signal.aborted) return;
   if (!ended) {
     summaryText = "";
+    summaryLabel = null;
     summaryNote = { text: "The connection dropped before the summary was complete.", bad: true };
   }
   summarizing = false;
@@ -861,6 +874,11 @@ function summaryCost(ev) {
 function renderSummary() {
   summaryBox.hidden = !summaryNote;
   if (!summaryNote) return;
+  const label = $("summary-label");
+  label.hidden = !summaryLabel;
+  label.textContent = summaryLabel || "";
+  label.dataset.lean = /yes/i.test(summaryLabel) ? "yes" : /no/i.test(summaryLabel) ? "no"
+    : "unsure";
   const paragraphs = summaryText.split(/\n\s*\n/).filter((s) => s.trim());
   $("summary-text").replaceChildren(...paragraphs.map((t) => el("p", {}, citeLinks(t))));
   const note = $("summary-note");  // a live region: written only when it changes
@@ -901,9 +919,14 @@ function jumpTo(n) {
 
 // ---- settings: which model does each step
 
-function chosen(step) {  // null leaves the step to the server's setting
+function chosen(step) {  // the model; null leaves the step to the server's setting
   const box = modelBoxes.find((b) => b.dataset.step === step);
-  return box && box.value ? box.value : null;
+  return box && box.value ? box.value.split("@")[0] : null;
+}
+
+function effortOf(step) {  // "high" for a high-effort choice; null leaves the server's effort
+  const box = modelBoxes.find((b) => b.dataset.step === step);
+  return (box && box.value.split("@")[1]) || null;
 }
 
 async function loadModels() {
@@ -919,10 +942,16 @@ async function loadModels() {
     const { models, defaults } = await response.json();
     for (const box of modelBoxes) {
       const step = box.dataset.step;
-      box.replaceChildren(...models.map((m) => el("option", { value: m.id },
-        `${m.id}${m.id === defaults[step] ? " (server default)" : ""}`
-        + ` · $${m.usd_per_million.input} / $${m.usd_per_million.output} per 1M tokens`)));
-      box.value = models.some((m) => m.id === saved[step]) ? saved[step] : defaults[step];
+      const price = (m) => ` · $${m.usd_per_million.input} / $${m.usd_per_million.output}`
+        + " per 1M tokens";
+      box.replaceChildren(...models.flatMap((m) => [
+        el("option", { value: m.id },
+          `${m.id}${m.id === defaults[step] ? " (server default)" : ""}${price(m)}`),
+        ...(step === "summary" && HIGH_EFFORT.includes(m.id)
+          ? [el("option", { value: `${m.id}@high` }, `${m.id}, high effort${price(m)}`)] : []),
+      ]));
+      box.value = [...box.options].some((o) => o.value === saved[step]) ? saved[step]
+        : defaults[step];
     }
   } catch (err) {
     console.error(err);  // the server's settings apply; there is nothing to choose

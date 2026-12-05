@@ -65,6 +65,12 @@ cache in the page's Settings, or send `"fresh": true` with `POST /claims/support
 replace the stored ones. A fresh ask of one of the experiment's claims is refused (409), since
 its stored answers are the experiment's yardstick.
 
+The page writes the summary as soon as the answer is in. The summary begins with the answer the
+sources give: Yes, Probably Yes, No, Probably No or Insufficient Data (a `label` line in the
+stream of `POST /claims/summarize`). Its at most 40 sources are taken from each side in turn,
+and `found` tells it how many passages each side has. `effort` (`medium`, the default, or
+`high`) sets how hard the summary's model reasons; the page offers gpt-6-luna at high effort.
+
 Every paid model call is recorded in the `calls` table whatever came back, so an answer's
 `cost.usd` also counts the calls that were refused, cut off or failed.
 

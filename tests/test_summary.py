@@ -232,3 +232,37 @@ def test_a_fresh_summary_is_written_again_and_replaces_the_stored_one(con):
     assert run(con, again, REQ | {"fresh": True})[0] == ("delta", "Refuted.")
     assert len(again.calls) == 1
     assert run(con, FakeStream())[0] == ("delta", "Refuted.")  # stored under the same key
+
+
+def test_the_answer_label_is_parsed_from_the_first_line_and_cached_with_the_summary(con):
+    fake = FakeStream("Probably ", "Yes\n\nSupported by ", "[1].", INFO)
+    events = run(con, fake)
+    assert events[:3] == [("label", "Probably Yes"), ("delta", "Supported by "), ("delta", "[1].")]
+    assert run(con, FakeStream())[:2] == [("label", "Probably Yes"), ("delta", "Supported by [1].")]
+
+
+@pytest.mark.parametrize(("first", "label"), [("Answer: No.", "No"), ("**INSUFFICIENT DATA**", "Insufficient Data"),
+                                              ("No source refutes it [1].", None)])
+def test_a_label_may_be_dressed_but_a_sentence_is_not_one(first, label):
+    assert summary.split_label(f"{first}\n\nText.")[0] == label
+
+
+def test_the_effort_is_asked_for_and_part_of_the_cache_key(con):
+    high = answering()
+    run(con, high, REQ | {"effort": "high"})
+    assert high.calls[0]["output_config"] == {"effort": "high"}
+    medium = answering()
+    run(con, medium)
+    assert medium.calls[0]["output_config"] == {"effort": "medium"}  # not the high one's answer
+
+
+def test_the_counts_found_are_given_to_the_summary():
+    user = user_text(SummaryRequest(**REQ, found={"supports": 45, "refutes": 39,
+                                                  "near_misses": 16}))
+    assert "found: 45 supporting, 39 refuting, 16 near misses" in user
+
+
+def test_the_endpoint_sends_the_label_as_its_own_line(claims_app):
+    events = lines(claims_app(stream_call=FakeStream("Yes\n\n", "Supported [1].", INFO)), REQ)
+    assert events[:2] == [{"event": "label", "label": "Yes"},
+                          {"event": "delta", "text": "Supported [1]."}]

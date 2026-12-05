@@ -149,6 +149,8 @@ def summary_lines(events: Events, con: sqlite3.Connection) -> Iterator[str]:
         for name, x in events:
             if name == "delta":
                 yield _line(event="delta", text=x)
+            elif name == "label":
+                yield _line(event="label", label=x)
             elif name == "done":
                 yield _line(event="done", **x)
             else:
