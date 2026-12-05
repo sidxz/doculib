@@ -77,6 +77,24 @@ def test_a_fallback_reply_is_priced_per_attempt():
     assert cost("claude-opus-5-5", plain | {"served_by": "claude-opus-5"}) == pytest.approx(0.0075)
 
 
+def test_a_rescue_by_opus_4_8_is_priced_as_opus_4_8():
+    info = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-opus-4-8"}
+    assert cost("claude-opus-5-5", info) == pytest.approx(0.0075)
+
+
+def test_an_unpriced_model_costs_the_dearest_row_and_is_warned_of_once(caplog):
+    info = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-unpriced-test"}
+    assert cost("claude-haiku-5-5", info) == cost("claude-haiku-5-5", info) == pytest.approx(0.0075)
+    warned = [r for r in caplog.records if r.name == "doculib.llm" and r.levelname == "WARNING"]
+    assert len(warned) == 1 and "claude-unpriced-test" in warned[0].getMessage()
+
+
+@pytest.mark.parametrize("served", [None, ""])
+def test_a_reply_that_names_no_model_is_priced_as_the_asked_one(served):
+    info = {"input_tokens": 1000, "output_tokens": 100, "served_by": served}
+    assert cost("claude-haiku-5-5", info) == pytest.approx(0.00015)
+
+
 def test_claim_key_is_the_key_parse_claim_stores_under(tmp_path):
     con = open_decisions(tmp_path / "c.sqlite")
     parse_claim(con, FakeClaude(lambda p: CLAIM.model_dump_json()), TEXT)

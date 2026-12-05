@@ -134,8 +134,11 @@ def search(client: QdrantClient, dense: Dense, sparse: Sparse, query: str,
         limit=limit + SEARCH_MARGIN,
         with_payload=True,
     )
-    # Fused scores tie in pairs and Qdrant orders ties arbitrarily: fetch past the cut, then sort
-    # by passage id within a score so the same search returns the same passages in the same order.
+    # Fused scores tie, in pairs or larger groups, and Qdrant orders ties arbitrarily: fetch past
+    # the cut, then sort by passage id within a score, so the order is fixed and so is which tied
+    # points make the cut.
+    # ponytail: holds while the ties at the cut end within SEARCH_MARGIN places past it; fetch
+    # every point at the cut score if a larger tie ever shows
     hits = sorted(res.points, key=lambda p: (-p.score, p.payload["passage_id"]))[:limit]
     keys = ("passage_id", "paper_id", "first", "last", "section", "kind")
     return [{"score": p.score, **{k: p.payload[k] for k in keys}} for p in hits]

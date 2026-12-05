@@ -31,7 +31,7 @@ JUDGE_MODEL = os.environ.get("DOCULIB_JUDGE_MODEL", "claude-opus-5-5")
 EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium"}
 SUMMARY_MODEL, SUMMARY_EFFORT = "claude-opus-5-5", "medium"
 PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50),
-         "claude-opus-5": (5.0, 25.0)}  # $/1M in, out; batch halves
+         "claude-opus-5": (5.0, 25.0), "claude-opus-4-8": (5.0, 25.0)}  # $/1M in, out; batch halves
 CLAUDE_WORKERS = 16
 JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"
 JEV_WORKERS = 32

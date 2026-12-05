@@ -1,5 +1,6 @@
 """Credentials, Claude request parameters, one real-time or streamed call, and reading a reply."""
 
+import logging
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -9,6 +10,8 @@ from doculib.config import EFFORT, ENV_FILE, PRICE
 Call = Callable[[dict], tuple[str | None, dict]]  # params -> (JSON text or None, info)
 StreamCall = Callable[[dict], Iterator[str | dict]]  # params -> text pieces, then one info dict
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+log = logging.getLogger(__name__)
+_unpriced: set[str] = set()  # served models PRICE lacks, already warned about
 
 
 def load_env(path: Path = ENV_FILE) -> None:
@@ -82,9 +85,17 @@ def cost(model: str, info: dict, batch: bool = False) -> float:
         (info.get("served_by"), info["input_tokens"], info["output_tokens"])]
     usd = 0.0
     for served, tin, tout in attempts:
-        pin, pout = PRICE.get(served, PRICE[model])
+        pin, pout = PRICE[model] if not served else PRICE.get(served) or _dearest(served)
         usd += tin * pin + tout * pout
     return usd / 1e6 * (0.5 if batch else 1)
+
+
+def _dearest(served: str) -> tuple[float, float]:
+    """PRICE's highest input and output prices, so a cost is never below what was paid."""
+    if served not in _unpriced:
+        _unpriced.add(served)
+        log.warning("no price for %s in PRICE; counting it at the dearest row", served)
+    return max(p for p, _ in PRICE.values()), max(p for _, p in PRICE.values())
 
 
 def schema_of(model_cls) -> dict:

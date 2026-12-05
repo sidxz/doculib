@@ -102,7 +102,7 @@ def test_changed_text_is_embedded_again_and_vanished_passages_pruned(tmp_path):
     assert {h["paper_id"] for h in search(client, dense, sparse, "isoniazid", "personal", 50)} == {"PMID111"}
 
 
-POINTS = [(0.5, "P1:1-1"), (0.25, "P9:1-1"), (0.25, "P2:1-1"), (0.2, "P3:1-1")]
+POINTS = [(0.5, "P9:1-1"), (0.25, "P8:1-1"), (0.25, "P2:1-1"), (0.2, "P3:1-1")]
 
 
 class Stub:
@@ -121,7 +121,7 @@ class Stub:
 def test_ties_at_the_cut_are_broken_by_passage_id():
     client = Stub(POINTS)
     assert [h["passage_id"] for h in search(client, dense, sparse, "q", limit=2)] == [
-        "P1:1-1", "P2:1-1"]
+        "P9:1-1", "P2:1-1"]
     assert client.kwargs["limit"] == 2 + SEARCH_MARGIN
     assert [p.limit for p in client.kwargs["prefetch"]] == [100, 100]  # the depth answers rest on
     search(client, dense, sparse, "q", limit=120)
@@ -131,3 +131,4 @@ def test_ties_at_the_cut_are_broken_by_passage_id():
 def test_results_come_back_in_a_fixed_order():
     a = search(Stub(POINTS), dense, sparse, "q", limit=4)
     assert a == search(Stub(POINTS[::-1]), dense, sparse, "q", limit=4)
+    assert [h["passage_id"] for h in a] == ["P9:1-1", "P2:1-1", "P8:1-1", "P3:1-1"]

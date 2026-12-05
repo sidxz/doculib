@@ -7,7 +7,7 @@ from conftest import REC, corpus
 
 from doculib.config import JEV_MODEL
 from doculib.db import connect
-from doculib.meta import DESIGN_QUESTION, ICiteError, classify_designs, fetch_citations
+from doculib.meta import DESIGN_QUESTION, ICiteError, classify_designs, cost_of, fetch_citations
 from doculib.rank import DESIGNS
 
 
@@ -155,3 +155,9 @@ def test_a_dead_key_stops_the_run(tmp_path, jev_env):
     res = classify_designs(connect(db), http, root=papers, max_usd=1.0, batch=2)
     assert len(calls) == 2 and meta_rows(db) == []
     assert res == {"done": 0, "failed": 2, "spent_usd": 0.0, "remaining": 3}
+
+
+@pytest.mark.parametrize("c,usd", [(float("nan"), 0.0), (float("inf"), 0.0), (-0.5, 0.0),
+                                   (True, 0.0), (0.25, 0.25)])
+def test_only_a_finite_non_negative_number_is_a_cost(c, usd):
+    assert cost_of({"usage": {"cost": c}}) == usd

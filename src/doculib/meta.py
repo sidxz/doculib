@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -87,9 +88,10 @@ def design_of(raw: dict) -> tuple[str, float]:
 
 
 def cost_of(raw: dict) -> float:
-    """The reply's `usage.cost`, or 0.0 when it carries none."""
+    """The reply's `usage.cost`, or 0.0 when it carries no finite, non-negative number."""
     c = usage.get("cost") if isinstance(usage := raw.get("usage"), dict) else None
-    return float(c) if isinstance(c, int | float) else 0.0
+    ok = isinstance(c, int | float) and not isinstance(c, bool) and math.isfinite(c) and c >= 0
+    return float(c) if ok else 0.0
 
 
 def state_of(pid: str, title: str, root: Path) -> str:
