@@ -33,6 +33,7 @@ PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50)}  # $/
 CLAUDE_WORKERS = 16
 JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"
 JEV_WORKERS = 32
+ICITE, ICITE_BATCH = "https://icite.od.nih.gov/api/pubs", 200
 # (threshold, Jev prompt sha, served model) set by the experiment; None drops nothing
 DROP: tuple[float, str, str] | None = None
 MAX_SPEND_USD = 60.0  # the experiment's outside spend; submit refuses past it

@@ -1,0 +1,128 @@
+import json
+
+import httpx
+import pytest
+from conftest import REC
+
+from doculib.config import JEV_MODEL
+from doculib.db import connect, rebuild
+from doculib.folders import build_paper
+from doculib.meta import DESIGN_QUESTION, classify_designs, fetch_citations
+from doculib.rank import DESIGNS
+
+
+def corpus(tmp_path, *recs):
+    """(papers root, db path) holding one abstract-only paper per record."""
+    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    for r in recs:
+        build_paper(r, None, None, papers)
+    rebuild(db, papers)
+    return papers, db
+
+
+def fake(replies: list, status: int = 200):
+    """An httpx client answering every request with the next reply (the last one repeats)."""
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(status, json=replies[min(len(calls), len(replies)) - 1])
+
+    return httpx.Client(transport=httpx.MockTransport(handle)), calls
+
+
+def meta_rows(db):
+    return connect(db).execute("SELECT * FROM paper_meta ORDER BY pmid").fetchall()
+
+
+@pytest.fixture
+def jev_env(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("doculib.jev.time.sleep", lambda s: None)
+
+
+def design_reply(choice="in_vitro", p=0.91, cost=0.00002):
+    return {"model": "m", "usage": {"cost": cost}, "answers": {"design": {
+        "type": "choice", "choice": choice, "probabilities": {choice: p}}}}
+
+
+def test_citations_are_stored_and_unknown_pmids_stay_null(tiny_corpus):
+    _, db = tiny_corpus
+    con = connect(db)
+    http, calls = fake([{"data": []}, {"data": [{"pmid": 111, "citation_count": 258}]}])
+    assert fetch_citations(con, http, pause=0) == 0 and meta_rows(db) == []  # citations NULL
+    assert fetch_citations(con, http, pause=0) == 1
+    assert meta_rows(db) == [(111, None, None, 258)]
+    url = str(calls[-1].url)
+    assert "pmids=111" in url and "fl=pmid,citation_count" in url
+    assert fetch_citations(con, http, pause=0) == 0 and len(calls) == 2
+
+
+def test_an_unexpected_icite_reply_raises_and_stores_nothing(tiny_corpus):
+    _, db = tiny_corpus
+    http, _ = fake([{"data": [{"pmid": 111, "citation_count": None}]}])
+    with pytest.raises(ValueError):
+        fetch_citations(connect(db), http, pause=0)
+    assert meta_rows(db) == []
+
+
+def test_citations_never_overwrite_a_design(tiny_corpus):
+    _, db = tiny_corpus
+    con = connect(db)
+    con.execute("INSERT INTO paper_meta VALUES (111, 'animal', 0.8, NULL)")
+    con.commit()
+    http, _ = fake([{"data": [{"pmid": 111, "citation_count": 258}]}])
+    fetch_citations(con, http, pause=0)
+    assert meta_rows(db) == [(111, "animal", 0.8, 258)]
+
+
+def test_design_question_offers_exactly_the_ranked_designs():
+    assert set(DESIGN_QUESTION["design"]["criteria"]) == set(DESIGNS)
+
+
+def test_a_silent_paper_gets_jevs_design(tiny_corpus, jev_env):
+    papers, db = tiny_corpus
+    con = connect(db)
+    con.execute("INSERT INTO paper_meta VALUES (111, NULL, NULL, 7)")
+    http, calls = fake([design_reply()])
+    res = classify_designs(con, http, root=papers, max_usd=1.0)
+    assert res == {"done": 1, "failed": 0, "spent_usd": 0.00002, "remaining": 0}
+    assert meta_rows(db) == [(111, "in_vitro", 0.91, 7)]
+    body = json.loads(calls[0].content)
+    assert body["state"] == "TITLE: A title.\nABSTRACT: BACKGROUND: One. Two. RESULTS: Three."
+    assert (body["model"], body["questions"]) == (JEV_MODEL, DESIGN_QUESTION)
+    assert calls[0].headers["Authorization"] == "Bearer test-key"
+    assert classify_designs(con, http, root=papers, max_usd=1.0)["done"] == 0 and len(calls) == 1
+
+
+def test_a_paper_pubmed_already_labels_is_never_sent(tmp_path, jev_env):
+    papers, db = corpus(tmp_path, {**REC, "pub_types": ["Review"]})
+    http, calls = fake([design_reply()])
+    res = classify_designs(connect(db), http, root=papers, max_usd=1.0)
+    assert calls == [] and res["remaining"] == 0 and meta_rows(db) == []
+
+
+def test_the_spend_cap_stops_between_batches(tmp_path, jev_env):
+    papers, db = corpus(tmp_path, *({**REC, "pmid": pmid, "year": year}
+                                    for pmid, year in ((111, 2020), (222, 2022), (333, 2021))))
+    http, calls = fake([design_reply(cost=0.01)])
+    res = classify_designs(connect(db), http, root=papers, max_usd=0.015, batch=1)
+    assert len(calls) == 2 and res["remaining"] == 1
+    assert [r[0] for r in meta_rows(db)] == [222, 333]  # the oldest paper is the one left
+
+
+@pytest.mark.parametrize("answer", [{"type": "refusal"},
+                                    {"type": "choice", "choice": "mouse", "probabilities": {}}])
+def test_a_refused_design_is_stored_as_other(tiny_corpus, jev_env, answer):
+    papers, db = tiny_corpus
+    http, _ = fake([{"model": "m", "usage": {"cost": 0.00001}, "answers": {"design": answer}}])
+    assert classify_designs(connect(db), http, root=papers, max_usd=1.0)["done"] == 1
+    assert meta_rows(db) == [(111, "other", 0.0, None)]
+
+
+def test_a_dead_key_stops_the_run(tmp_path, jev_env):
+    papers, db = corpus(tmp_path, *({**REC, "pmid": pmid} for pmid in (111, 222, 333)))
+    http, calls = fake([{"error": "no key"}], status=401)
+    res = classify_designs(connect(db), http, root=papers, max_usd=1.0, batch=2)
+    assert len(calls) == 2 and meta_rows(db) == []
+    assert res == {"done": 0, "failed": 2, "spent_usd": 0.0, "remaining": 3}
