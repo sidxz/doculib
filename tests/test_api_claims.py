@@ -1,12 +1,26 @@
 import json
 import sqlite3
 import threading
+from functools import partial
 
+import httpx
 import pytest
-from conftest import REC, FakeClaude, answer, corpus, hits_on, verdict_calls
+from conftest import (
+    CLAIM,
+    REC,
+    VERDICT,
+    FakeClaude,
+    answer,
+    corpus,
+    hits_on,
+    jev_reply,
+    verdict_calls,
+)
 from fastapi.testclient import TestClient
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import api
+from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
@@ -17,6 +31,22 @@ def lines(c: TestClient, body: dict) -> list[dict]:
     r = c.post("/claims/support/stream", json=body)
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
     return [json.loads(x) for x in r.text.splitlines()]
+
+
+def jev_answering(**choices) -> httpx.Client:
+    """A Jev that keeps every passage and gives `choices` (question -> option) for the rest."""
+    reply = jev_reply(0.9)
+    for q, choice in choices.items():
+        reply["answers"][q]["choice"] = choice
+    return httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply)))
+
+
+def refusing_verdicts(claims_app, db, claim=CLAIM, **jev):
+    """claims_app with the claim already typed as `claim` and every verdict refused."""
+    con = open_decisions(db)
+    parse_claim(con, FakeClaude(partial(answer, claim=claim)), ASK["claim"])
+    con.close()
+    return claims_app(call=FakeClaude(answer, refusal="bio"), http=jev_answering(**jev))
 
 
 @pytest.fixture
@@ -126,7 +156,7 @@ def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
 def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, opened,
                                                                         caplog):
     def search(q, edition, limit):
-        raise Exception("boom")  # noqa: TRY002 - any failure outside the four mapped classes
+        raise Exception("boom")  # noqa: TRY002 - any failure outside the mapped classes
 
     events = lines(TestClient(claims_app(search_fn=search)), ASK)
     assert [e["event"] for e in events] == ["claim", "error"]
@@ -166,3 +196,48 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
     stored = check.execute("SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
     check.close()
     assert stored == len(verdict_calls(fake)) >= 2
+
+
+def test_a_verdict_claude_did_not_give_carries_its_item_whatever_jev_guessed(claims_app,
+                                                                             tiny_corpus):
+    events = lines(TestClient(refusing_verdicts(claims_app, tiny_corpus[1], stance="neutral")),
+                   ASK)
+    [verdict] = [e for e in events if e["event"] == "verdict"]
+    assert verdict["bucket"] == "neutral"
+    assert (verdict["item"]["provisional"], verdict["item"]["decided_by"]) == (True, "jev")
+    assert [i["passage_id"] for i in events[-1]["response"]["provisional"]] == [
+        verdict["passage_id"]]
+
+
+def test_a_neutral_verdict_claude_gave_carries_no_item(claims_app):
+    neutral = FakeClaude(partial(answer, verdict=VERDICT | {"label": "neutral"}))
+    [verdict] = [e for e in lines(TestClient(claims_app(call=neutral)), ASK)
+                 if e["event"] == "verdict"]
+    assert (verdict["bucket"], verdict["item"]) == ("neutral", None)
+
+
+@pytest.mark.parametrize("organism,shown", [(None, "not_stated"), (CLAIM.organism, "no")])
+def test_jevs_organism_answer_shows_only_when_the_claim_names_one(claims_app, tiny_corpus,
+                                                                  organism, shown):
+    claim = CLAIM.model_copy(update={"organism": organism})
+    c = TestClient(refusing_verdicts(claims_app, tiny_corpus[1], claim, same_organism="no"))
+    [item] = c.post("/claims/support", json=ASK).json()["provisional"]
+    assert (item["decided_by"], item["organism_match"]) == ("jev", shown)
+    [verdict] = [e for e in lines(c, ASK) if e["event"] == "verdict"]
+    assert verdict["item"]["organism_match"] == shown
+
+
+@pytest.mark.parametrize("down", [
+    ResponseHandlingException(httpx.ConnectError("connection refused")),
+    UnexpectedResponse(500, "Internal Server Error", b"", httpx.Headers())])
+def test_a_search_index_that_does_not_answer_is_a_503_that_says_what_to_start(claims_app, down):
+    def search(q, edition, limit):
+        raise down
+
+    detail = "the search index is not reachable; start the doculib-qdrant container"
+    c = TestClient(claims_app(search_fn=search))
+    r = c.post("/claims/support", json=ASK)
+    assert (r.status_code, r.json()["detail"]) == (503, detail)
+    assert lines(c, ASK)[-1] == {"event": "error", "status": 503, "detail": detail}
+    r = c.get("/search", params={"q": "DnaN"})
+    assert (r.status_code, r.json()["detail"]) == (503, detail)

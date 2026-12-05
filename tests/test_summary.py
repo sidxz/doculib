@@ -86,6 +86,13 @@ def test_the_same_request_is_answered_from_the_cache(con):
     assert again.calls == []
 
 
+def test_a_claim_spelled_with_other_whitespace_is_answered_from_the_cache(con):
+    fake = answering()
+    run(con, fake, REQ | {"claim": "  Is DnaN a target in\nnon-replicating M. tuberculosis? "})
+    assert run(con, fake) == [("delta", "Supported by [1]."), DONE]
+    assert len(fake.calls) == 1 and REQ["claim"] in fake.calls[0]["messages"][0]["content"]
+
+
 def test_a_refused_summary_is_an_error_and_is_not_cached(con):
     fake = FakeStream(INFO | {"refusal": "bio", "stop_reason": "refusal"})
     assert run(con, fake) == [("error", "refused (bio)")]

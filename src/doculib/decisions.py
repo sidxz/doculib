@@ -72,7 +72,10 @@ def costs(con: sqlite3.Connection, keys: list[Key], since: str) -> dict:
     """What the stored rows for `keys` cost: those stored at or after `since`, and all of them."""
     # ponytail: a time window, so two simultaneous asks of one claim both count its spend, and a
     # failed call that stored nothing is not counted; meter the calls themselves if the figure is
-    # ever billed to someone.
+    # ever billed to someone. An ask repeated while an abandoned one is still finishing pays again
+    # for the verdicts in flight (at most CLAUDE_WORKERS of them), and that second payment is not
+    # recorded, as the first stored answer stands; a registry of in-flight verdict keys that a
+    # second ask waits on is the upgrade.
     rows = [r for k in keys if (r := get(con, k)) is not None]
     new = [r for r in rows if r["created_at"] >= since]
     return {"usd": round(sum(r["cost_usd"] or 0 for r in new), 6),

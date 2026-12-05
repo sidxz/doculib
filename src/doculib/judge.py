@@ -106,6 +106,8 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
                     reason=None, provisional=True, decided_by="none", verdict=None)
     r = route_parts(jd.stance, jd.same_entity, jd.same_organism, jd.meets_conditions,
                     organism_named=organism_named)
+    if not organism_named:  # as verdict.check does for Claude; the cached reply keeps Jev's answer
+        base["jev"]["same_organism"] = "not_stated"
     return Item(**base, evidence=[], evidence_text=[], bucket=r.bucket, flagged=r.flagged,
                 reason=r.reason, provisional=True, decided_by="jev", verdict=None)
 

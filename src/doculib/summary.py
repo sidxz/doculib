@@ -59,6 +59,11 @@ class SummaryRequest(BaseModel):
     claim: str = Field(min_length=3, max_length=590)
     sources: list[Source] = Field(min_length=1, max_length=120)
 
+    @field_validator("claim", mode="before")
+    @classmethod
+    def _one_spelling(cls, claim: object) -> object:  # one cache key however it was typed
+        return " ".join(claim.split()) if isinstance(claim, str) else claim
+
     @field_validator("sources")
     @classmethod
     def _one_number_each(cls, sources: list[Source]) -> list[Source]:

@@ -17,6 +17,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib.claims import ClaimError
 from doculib.config import DB, PAPERS
@@ -31,7 +32,8 @@ from doculib.summary import SummaryRequest, summarize
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
 LISTS = ("supports", "refutes", "near_misses", "provisional")
-FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError)
+INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
+FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError, *INDEX_DOWN)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
 log = logging.getLogger(__name__)
@@ -79,6 +81,8 @@ def failure(e: Exception) -> tuple[int, str]:
         if str(e).startswith("refused"):
             return 422, f"Claude declined to read the claim: {e}; rephrase it"
         return 502, f"Claude could not type the claim: {e}; try again"
+    if isinstance(e, INDEX_DOWN):
+        return 503, "the search index is not reachable; start the doculib-qdrant container"
     if isinstance(e, RuntimeError):
         return 503, str(e)  # llm.require: names the missing key and the file it goes in
     return 502, f"a model service failed ({type(e).__name__}: {e}); try again"
@@ -109,7 +113,7 @@ def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
                         "items": [evidence(i, req.include_context, root) for i in x["items"]]})
                 elif name == "verdict":
                     yield _line(event="verdict", bucket=x.bucket, passage_id=x.passage_id,
-                                item=None if x.bucket == "neutral"
+                                item=None if x.bucket == "neutral" and not x.provisional
                                 else evidence(x, req.include_context, root))
                 elif name == "done":
                     yield _line(event="done", response=support_body(x, req, root))
@@ -193,7 +197,10 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         t0 = time.perf_counter()
         fn = searcher()
         t1 = time.perf_counter()
-        hits = fn(q, edition, limit)
+        try:
+            hits = fn(q, edition, limit)
+        except INDEX_DOWN as e:
+            raise HTTPException(*failure(e)) from e
         t2 = time.perf_counter()
         results = [{"passage_id": c.passage_id, "score": c.score, "section": c.section,
                     "kind": c.kind, "lines": [c.first, c.last], "text": c.lines, "paper": c.paper}
