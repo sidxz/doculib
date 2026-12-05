@@ -55,3 +55,11 @@ def test_the_page_summarizes_by_itself_shows_the_label_and_offers_luna_at_high_e
     assert '<p id="summary-label" hidden></p>' in html and 'ev.event === "label"' in html
     assert 'const HIGH_EFFORT = ["gpt-6-luna"];' in html and 'effort: effortOf("summary")' in html
     assert "found: Object.fromEntries" in html
+
+
+def test_the_page_shows_progress_a_skeleton_and_the_session_cost():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<progress id="progress-bar"' in html and "setProgress(judged, toJudge)" in html
+    assert 'className: "skeleton"' in html and "summarizing && !summaryText" in html
+    assert "Session cost ${usd(sessionUsd)}" in html and "Jev filtered and dropped" in html
+    assert 'id="gate"' not in html and "hand-checked" not in html

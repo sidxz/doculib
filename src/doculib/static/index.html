@@ -65,6 +65,18 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 .go:disabled, .plain:disabled { opacity: .55; cursor: default; }
 #status { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.progress { display: flex; align-items: center; gap: .6rem; color: var(--muted);
+  font-size: .875rem; font-variant-numeric: tabular-nums; }
+.progress progress {
+  appearance: none; width: 12rem; height: .375rem; border: 0; border-radius: 999px;
+  background: var(--chip); overflow: hidden;
+}
+.progress progress::-webkit-progress-bar { background: var(--chip); border-radius: 999px; }
+.progress progress::-webkit-progress-value { background: var(--ink); border-radius: 999px; }
+.progress progress::-moz-progress-bar { background: var(--ink); border-radius: 999px; }
+@media (prefers-reduced-motion: no-preference) {
+  .progress progress::-webkit-progress-value { transition: width .25s ease-out; }
+}
 .help { margin: .5rem 0 0; color: var(--muted); font-size: .8125rem; }
 
 #reading { margin: 2rem 0 0; }
@@ -123,6 +135,16 @@ select, .plain {
 }
 .cite-n:hover { text-decoration: underline; }
 #summary-note { margin: 0; color: var(--muted); font-size: .8125rem; }
+.skeleton span {
+  display: block; height: .85rem; margin: .6rem 0; border-radius: 4px; background: var(--chip);
+}
+.skeleton .bone-label { width: 8rem; height: 1.25rem; margin-top: 0; }
+.skeleton span:nth-last-child(2) { width: 94%; }
+.skeleton span:last-child { width: 62%; }
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton span { animation: bone 1.1s ease-in-out infinite alternate; }
+}
+@keyframes bone { to { opacity: .45; } }
 #summary-note.bad { color: var(--refutes); font-weight: 600; }
 
 #panel { --side: var(--supports); }
@@ -208,6 +230,10 @@ mark {
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
       <p id="status"></p>
+      <div id="progress" class="progress" hidden>
+        <progress id="progress-bar" max="1" value="0" aria-label="Passages judged"></progress>
+        <span id="progress-text"></span>
+      </div>
       <p id="announce" class="sr-only" role="status"></p>
     </div>
     <p id="claim-help" class="help">Enter searches; Shift+Enter starts a new line. A new claim
@@ -220,7 +246,6 @@ mark {
   </section>
 
   <p id="error" class="error" role="alert" hidden></p>
-  <p id="gate" class="notice" hidden></p>
 
   <section id="results" hidden aria-label="Evidence">
     <section id="summary" hidden aria-labelledby="summary-h">
@@ -299,14 +324,21 @@ const SORTS = {
 
 const $ = (id) => document.getElementById(id);
 const form = $("ask"), claimBox = $("claim"), goButton = $("go"), statusLine = $("status");
-const reading = $("reading"), errorLine = $("error"), gateLine = $("gate");
+const reading = $("reading"), errorLine = $("error");
 const announcer = $("announce");
 const results = $("results"), panel = $("panel"), foot = $("foot"), sortBox = $("sort");
 const summarizeButton = $("summarize"), summaryBox = $("summary");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const modelBoxes = [...document.querySelectorAll("#settings select")];
 const SAVED_MODELS = "doculib.models";
-const HIGH_EFFORT = ["gpt-6-luna"];  // summary models also offered at high effort
+const HIGH_EFFORT = ["gpt-6-luna"];
+const SESSION_COST = "doculib.sessionUsd";
+let sessionUsd = 0;
+try {
+  sessionUsd = Number(sessionStorage.getItem(SESSION_COST)) || 0;
+} catch {
+  sessionUsd = 0;
+}  // summary models also offered at high effort
 
 // The state; render() redraws the page from it.
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
@@ -332,7 +364,8 @@ function reset() {
   summaryText = "";
   summaryLabel = summaryNote = null;
   summarizing = false;
-  errorLine.hidden = gateLine.hidden = foot.hidden = true;
+  errorLine.hidden = foot.hidden = true;
+  setProgress(null);
   announcer.textContent = "";
 }
 
@@ -464,6 +497,7 @@ async function ask(claim) {
   if (!ended) showError(DROPPED);
   running = false;
   setStatus("");
+  setProgress(null);
   render();
   if (answer && BUCKETS.some((k) => lists[k].length)) summarize();  // always: no click needed
 }
@@ -478,17 +512,19 @@ const ON_EVENT = {
     toJudge = ev.to_judge;
     for (const item of ev.items) lists[tabFor(item, false)].push(item);
     showResults = true;
-    setStatus(`verdicts 0 of ${toJudge}`);
+    setStatus("");
+    setProgress(0, toJudge);
     announce(`judging ${plural(toJudge, "passage", "passages")}`);
     pickTab();
   },
   verdict(ev) {
     judged += 1;
     placeVerdict(ev);
-    setStatus(`verdicts ${judged} of ${toJudge}`);
+    setProgress(judged, toJudge);
   },
   done(ev) {
     answer = ev.response;
+    spend(answer.cost.usd);
     typedClaim = answer.typed_claim;
     lists = {
       supports: answer.supports, refutes: answer.refutes, near_misses: answer.near_misses,
@@ -535,8 +571,17 @@ function selectTab(tab) {
   render();
 }
 
-function setStatus(text) {  // the visible counter; not a live region
+function setStatus(text) {  // the visible phase; not a live region
   statusLine.textContent = text;
+}
+
+function setProgress(done, total) {  // the verdicts as a bar; null hides it
+  const box = $("progress");
+  box.hidden = done == null || !total;
+  if (box.hidden) return;
+  $("progress-bar").max = total;
+  $("progress-bar").value = done;
+  $("progress-text").textContent = `Judging ${done} of ${plural(total, "passage", "passages")}`;
 }
 
 function announce(text) {  // the phases only, for screen readers
@@ -769,18 +814,13 @@ function paperLines(item) {
 function renderFoot() {
   if (!answer) return;
   const c = answer.counts, t = answer.timing_ms, cost = answer.cost;
-  foot.textContent = `this ask ${usd(cost.usd)} · ${usd(cost.usd_if_uncached)} with nothing cached`
-    + ` · ${(t.total / 1000).toFixed(1)} s · ${c.retrieved} retrieved, ${c.dropped} dropped,`
-    + ` ${c.neutral} neutral, ${c.refused} refused`
+  foot.textContent = `Session cost ${usd(sessionUsd)} · this question ${usd(cost.usd)}`
+    + ` (${usd(cost.usd_if_uncached)} with nothing cached) · ${(t.total / 1000).toFixed(1)} s`
+    + ` · ${c.retrieved} retrieved · Jev filtered and dropped`
+    + ` ${plural(c.dropped, "passage", "passages")} · ${c.neutral} neutral, ${c.refused} refused`
     + (answer.models ? ` · claim read by ${answer.models.claim}` : "")
     + ` · judged by ${answer.model_version}`;
   foot.hidden = false;
-  const g = answer.gate;
-  gateLine.hidden = !g || g.validated !== false || !(g.dropped > 0);
-  if (!gateLine.hidden) {
-    gateLine.textContent = `${plural(g.dropped, "passage was", "passages were")} dropped by the Jev`
-      + ` gate at ${g.threshold}. That threshold has not been hand-checked yet.`;
-  }
 }
 
 // ---- the summary
@@ -839,7 +879,10 @@ async function summarize() {
       await readLines(response, (ev) => {
         if (ev.event === "delta") summaryText += ev.text;
         else if (ev.event === "label") summaryLabel = ev.label;
-        else if (ev.event === "done") summaryNote = { text: summaryCost(ev), bad: false };
+        else if (ev.event === "done") {
+          summaryNote = { text: summaryCost(ev), bad: false };
+          spend(ev.cost_usd);
+        }
         else {
           summaryText = "";  // a summary that failed part-way shows only why
           summaryLabel = null;
@@ -867,8 +910,23 @@ async function summarize() {
   render();
 }
 
+function spend(usd) {  // the session's running cost: asks and summaries since the tab opened
+  sessionUsd += usd || 0;
+  try {
+    sessionStorage.setItem(SESSION_COST, String(sessionUsd));
+  } catch (err) {
+    console.error(err);  // still counted for this page
+  }
+}
+
 function summaryCost(ev) {
   return `summary ${usd(ev.cost_usd)}` + (ev.cached ? ", from the cache" : "");
+}
+
+function skeleton(withLabel) {  // the summary's shape while it is written; the note says why
+  return el("div", { className: "skeleton", "aria-hidden": "true" },
+    withLabel ? el("span", { className: "bone-label" }) : null,
+    el("span"), el("span"), el("span"), el("span"));
 }
 
 function renderSummary() {
@@ -880,7 +938,8 @@ function renderSummary() {
   label.dataset.lean = /yes/i.test(summaryLabel) ? "yes" : /no/i.test(summaryLabel) ? "no"
     : "unsure";
   const paragraphs = summaryText.split(/\n\s*\n/).filter((s) => s.trim());
-  $("summary-text").replaceChildren(...paragraphs.map((t) => el("p", {}, citeLinks(t))));
+  $("summary-text").replaceChildren(...(summarizing && !summaryText
+    ? [skeleton(!summaryLabel)] : paragraphs.map((t) => el("p", {}, citeLinks(t)))));
   const note = $("summary-note");  // a live region: written only when it changes
   if (note.textContent !== summaryNote.text) note.textContent = summaryNote.text;
   note.className = summaryNote.bad ? "bad" : "";
