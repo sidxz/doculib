@@ -8,7 +8,6 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -25,7 +24,7 @@ from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, judge, judge_events
-from doculib.llm import Call, StreamCall, anthropic_client, call_claude, load_env, stream_claude
+from doculib.llm import Call, StreamCall, load_env, make_call, make_stream_call
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
 from doculib.summary import SummaryRequest, summarize
 
@@ -169,12 +168,12 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         return con
 
     def judging() -> dict:
-        """judge's keyword arguments; the real Claude and Jev clients are built once, if needed."""
+        """judge's keyword arguments; the real model and Jev clients are built once, if needed."""
         with lock:
             if "call" not in real:
                 if call is None or http is None:
                     load_env()
-                real["call"] = call or partial(call_claude, anthropic_client())
+                real["call"] = call or make_call()
                 real["http"] = http or httpx.Client(timeout=30)
         return {"search_fn": searcher(), "db_path": db_path, "root": root,
                 "call": real["call"], "http": real["http"]}
@@ -185,7 +184,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
             if "stream_call" not in real:
                 if stream_call is None:
                     load_env()
-                real["stream_call"] = stream_call or partial(stream_claude, anthropic_client())
+                real["stream_call"] = stream_call or make_stream_call()
         return real["stream_call"]
 
     @app.get("/", include_in_schema=False)

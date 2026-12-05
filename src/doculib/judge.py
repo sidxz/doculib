@@ -9,7 +9,6 @@ from collections.abc import Generator
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -18,7 +17,7 @@ from doculib.claims import Claim, claim_key, claim_sha, parse_claim, search_quer
 from doculib.config import CANDIDATES, DB, DROP, DROP_VALIDATED, JUDGE_MODEL, PAPERS
 from doculib.decisions import costs, get, open_decisions
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
-from doculib.llm import Call, anthropic_client, call_claude, load_env
+from doculib.llm import Call, load_env, make_call
 from doculib.rank import weight
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
@@ -196,7 +195,7 @@ def main(argv: list[str] | None = None) -> None:
     load_env()
     with httpx.Client(timeout=30) as http:
         j = judge(a.claim, a.edition, con=open_decisions(), search_fn=real_search(), http=http,
-                  call=partial(call_claude, anthropic_client()), model=a.model)
+                  call=make_call(), model=a.model)
     if a.json:
         print(json.dumps(j.to_json(), indent=1))
         return

@@ -2,6 +2,7 @@ import json
 import sqlite3
 import threading
 from functools import partial
+from types import SimpleNamespace as NS
 
 import httpx
 import pytest
@@ -22,6 +23,8 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from doculib import api
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
+from doculib.judge import judge
+from doculib.llm import make_call
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 LISTS = ("supports", "refutes", "near_misses", "provisional")
@@ -88,6 +91,33 @@ def test_the_answer_names_the_model_of_each_step(claims_app):
     assert r["model_version"] == "claude-opus-5-5"
     assert r["models"] == {"claim": "claude-opus-5-5", "judge": "claude-opus-5-5",
                            "summary": "claude-opus-5-5"}
+
+
+def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
+    luna, asked = "gpt-6-luna", []
+    monkeypatch.setattr("doculib.judge.parse_claim", partial(parse_claim, model=luna))
+    monkeypatch.setattr("doculib.api.judge", partial(judge, model=luna))
+    monkeypatch.setattr("doculib.api.CLAIM_MODEL", luna)
+    monkeypatch.setattr("doculib.api.SUMMARY_MODEL", luna)
+
+    def create(**kw):  # OpenAI's Responses API: the claim typed, every passage supporting
+        asked.append(kw["model"])
+        out = (CLAIM.model_dump_json() if kw["text"]["format"]["name"] == "Claim"
+               else json.dumps(VERDICT))
+        return NS(model=kw["model"], status="completed", incomplete_details=None, error=None,
+                  output=[NS(type="message", content=[NS(type="output_text", text=out)])],
+                  usage=NS(input_tokens=100, output_tokens=50))
+
+    def no_anthropic():
+        raise AssertionError("an Anthropic client was built")
+
+    call = make_call(anthropic=no_anthropic, openai=lambda: NS(responses=NS(create=create)))
+    r = TestClient(claims_app(call=call)).post("/claims/support", json=ASK)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["counts"]["supports"] == 1 and body["counts"]["claude_failed"] == 0
+    assert body["models"] == {"claim": luna, "judge": luna, "summary": luna}
+    assert asked == [luna, luna]  # the claim, then the one verdict
 
 
 def test_include_context_returns_the_passage(claims_app):

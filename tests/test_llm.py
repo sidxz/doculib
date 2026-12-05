@@ -1,0 +1,178 @@
+import copy
+from contextlib import nullcontext
+from types import SimpleNamespace as NS
+
+import httpx2
+import openai
+import pytest
+
+from doculib.claims import Claim
+from doculib.llm import (
+    call_openai,
+    make_call,
+    openai_request,
+    params,
+    read_response,
+    schema_of,
+    stream_openai,
+    strict_schema,
+)
+from doculib.summary import PROBE, summary_params
+from doculib.verdict import Verdict
+
+LUNA = "gpt-6-luna"
+
+
+def text(t: str) -> NS:
+    return NS(type="output_text", text=t)
+
+
+REFUSAL = NS(type="refusal", refusal="I can't help with that.")
+
+
+def response(*parts, status="completed", reason=None, error=None, usage=(1300, 900)) -> NS:
+    """A Responses API reply: a reasoning item, then one message holding `parts`."""
+    return NS(model=LUNA, status=status, output=[NS(type="reasoning"),
+                                                 NS(type="message", content=list(parts))],
+              incomplete_details=NS(reason=reason) if reason else None,
+              error=NS(code=error) if error else None,
+              usage=NS(input_tokens=usage[0], output_tokens=usage[1]))
+
+
+def openai_answering(reply) -> NS:
+    """A fake OpenAI client: responses.create records its arguments and returns or raises reply."""
+    seen = []
+
+    def create(**kw):
+        seen.append(kw)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply(kw) if callable(reply) else reply
+
+    return NS(responses=NS(create=create), seen=seen)
+
+
+def bad_request(code: str) -> openai.BadRequestError:
+    req = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    return openai.BadRequestError(f"Error code: 400 ({code})", body={"code": code, "message": "x"},
+                                  response=httpx2.Response(400, request=req))
+
+
+def objects(node):
+    """Every object schema under node, $defs included."""
+    if isinstance(node, list):
+        for x in node:
+            yield from objects(x)
+    elif isinstance(node, dict):
+        if node.get("type") == "object":
+            yield node
+        for x in node.values():
+            yield from objects(x)
+
+
+def test_strict_schema_closes_every_object():
+    for model in (Verdict, Claim):
+        schema = schema_of(model)
+        before = copy.deepcopy(schema)
+        strict = strict_schema(schema)
+        found = list(objects(strict))
+        assert len(found) == (2 if model is Claim else 1)  # Claim's Entity sits under $defs
+        for o in found:
+            assert o["additionalProperties"] is False
+            assert sorted(o["required"]) == sorted(o["properties"])
+        assert schema == before
+
+
+def test_a_request_is_translated():
+    schema = schema_of(Verdict)
+    r = openai_request(params(LUNA, "SYS", "USER", schema))
+    assert (r["model"], r["instructions"], r["input"]) == (LUNA, "SYS", "USER")
+    assert (r["max_output_tokens"], r["reasoning"]) == (16000, {"effort": "medium"})
+    f = r["text"]["format"]
+    assert (f["type"], f["strict"], f["name"]) == ("json_schema", True, "Verdict")
+    assert f["schema"] == strict_schema(schema)
+    assert not {"thinking", "system", "messages", "output_config"} & set(r)
+    summary = openai_request(summary_params(PROBE) | {"model": LUNA})
+    assert "text" not in summary and summary["reasoning"] == {"effort": "medium"}
+
+
+def test_an_answer_is_read():
+    assert read_response(response(text('{"a": 1}'))) == ('{"a": 1}', {
+        "input_tokens": 1300, "output_tokens": 900, "served_by": LUNA, "stop_reason": "end_turn",
+        "refusal": None, "attempts": []})
+
+
+def test_a_refusal_part_is_a_refusal():
+    t, info = read_response(response(REFUSAL))
+    assert (t, info["refusal"], info["stop_reason"]) == (None, "openai:refusal", "refusal")
+
+
+def test_a_content_filter_is_a_refusal():
+    t, info = read_response(response(text('{"a"'), status="incomplete", reason="content_filter"))
+    assert (t, info["refusal"], info["stop_reason"]) == (None, "openai:content_filter", "refusal")
+
+
+def test_a_cut_off_is_not_an_answer():
+    t, info = read_response(response(text('{"a"'), status="incomplete", reason="max_output_tokens"))
+    assert (t, info["refusal"], info["stop_reason"]) == (None, None, "max_tokens")
+    assert (info["input_tokens"], info["output_tokens"]) == (1300, 900)  # billed, so priced
+
+
+def test_a_policy_rejection_is_a_refusal():
+    p = params(LUNA, "SYS", "USER", schema_of(Verdict))
+    t, info = call_openai(openai_answering(bad_request("invalid_prompt")), p)
+    assert (t, info["refusal"], info["stop_reason"]) == (None, "openai:policy", "refusal")
+    assert (info["input_tokens"], info["output_tokens"]) == (0, 0)
+    with pytest.raises(openai.BadRequestError):  # a schema OpenAI rejects is an error
+        call_openai(openai_answering(bad_request("invalid_json_schema")), p)
+    # the same policy, reported on a response that failed rather than as a 400
+    t, info = read_response(response(status="failed", error="bio_policy"))
+    assert (t, info["refusal"]) == (None, "openai:policy")
+    # and a summary turned away as it opens ends on that refusal
+    def refused(**kw):
+        raise bad_request("bio_policy")
+
+    [info] = stream_openai(NS(responses=NS(stream=refused)), summary_params(PROBE) | {"model": LUNA})
+    assert info["refusal"] == "openai:policy"
+
+
+def test_a_stream_yields_text_then_info():
+    events = [NS(type="response.created"), NS(type="response.output_text.delta", delta="Hel"),
+              NS(type="response.output_text.delta", delta="lo"),
+              NS(type="response.completed", response=response(text("Hello")))]
+    seen = []
+    client = NS(responses=NS(stream=lambda **kw: seen.append(kw) or nullcontext(events)))
+    p = summary_params(PROBE) | {"model": LUNA}
+    out = list(stream_openai(client, p))
+    assert out[:2] == ["Hel", "lo"] and seen == [openai_request(p)]
+    assert out[2] == {"input_tokens": 1300, "output_tokens": 900, "served_by": LUNA,
+                      "stop_reason": "end_turn", "refusal": None, "attempts": []}
+    cut = response(text("Hel"), status="incomplete", reason="max_output_tokens")
+    events[-1] = NS(type="response.incomplete", response=cut)
+    assert list(stream_openai(client, p))[-1]["stop_reason"] == "max_tokens"  # a cut-off ends too
+
+
+def never():
+    raise AssertionError("the other provider's client was built")
+
+
+def test_the_router_never_builds_the_other_client(monkeypatch):
+    fake, built = openai_answering(response(text('{"a": 1}'))), []
+    call = make_call(anthropic=never, openai=lambda: built.append(1) or fake)
+    assert call(params(LUNA, "SYS", "USER", schema_of(Verdict)))[0] == '{"a": 1}'
+    assert call(params(LUNA, "SYS", "USER2", schema_of(Verdict)))[0] == '{"a": 1}'
+    assert [kw["input"] for kw in fake.seen] == ["USER", "USER2"] and built == [1]  # built once
+
+    # no factory given: the module's own, looked up when first needed
+    monkeypatch.setattr("doculib.llm.anthropic_client", never)
+    monkeypatch.setattr("doculib.llm.openai_client", lambda: fake)
+    assert make_call()(params(LUNA, "SYS", "USER3", schema_of(Verdict)))[0] == '{"a": 1}'
+    monkeypatch.undo()
+
+    seen = []
+    m = NS(stop_reason="end_turn", content=[NS(type="text", text='{"b": 2}')], stop_details=None,
+           model="claude-opus-5-5", usage=NS(input_tokens=10, output_tokens=5))
+    claude = NS(beta=NS(messages=NS(create=lambda **kw: seen.append(kw) or m)))
+    call = make_call(anthropic=lambda: claude, openai=never)
+    assert call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict)))[0] == '{"b": 2}'
+    assert seen[0]["fallbacks"] == "default"  # call_claude's Opus path
