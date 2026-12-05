@@ -1,11 +1,21 @@
 """Shared test data: one abstract-only paper, a search hit on it, a fake Claude and a fake Jev."""
 
 import json
+import os
+import tempfile
+import uuid
 from functools import partial
 from pathlib import Path
 
 import httpx
 import pytest
+
+# before any doculib import, as config reads the model settings at import: the suite runs on the
+# default models whatever the real env file or the shell names, and never reads that file
+os.environ["DOCULIB_ENV"] = str(Path(tempfile.gettempdir()) / f"doculib-no-env-{uuid.uuid4().hex}")
+os.environ.pop("DOCULIB_CLAIM_MODEL", None)
+os.environ.pop("DOCULIB_JUDGE_MODEL", None)
+os.environ.pop("DOCULIB_SUMMARY_MODEL", None)
 
 from doculib.api import create_app
 from doculib.claims import Claim, Entity

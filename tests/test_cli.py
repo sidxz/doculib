@@ -176,7 +176,7 @@ def test_search_and_paper_print_what_the_api_returns(app, capsys):
 def test_a_refused_claim_exits_1_with_the_reason(app, capsys):
     assert run(app(call=FakeClaude(answer, refusal="bio")), "support", ASK) == 1
     out, err = capsys.readouterr()
-    assert out == "" and "Claude declined to read the claim" in err
+    assert out == "" and "The model declined to read the claim" in err
     assert run(app(), "support", "ab") == 1
     assert "at least 3 characters" in capsys.readouterr().err
 

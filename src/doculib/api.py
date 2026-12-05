@@ -80,8 +80,8 @@ def failure(e: Exception) -> tuple[int, str]:
     """The status and a reason a person can act on, for each of FAILURES."""
     if isinstance(e, ClaimError):
         if str(e).startswith("refused"):
-            return 422, f"Claude declined to read the claim: {e}; rephrase it"
-        return 502, f"Claude could not type the claim: {e}; try again"
+            return 422, f"The model declined to read the claim: {e}; rephrase it"
+        return 502, f"The model could not type the claim: {e}; try again"
     if isinstance(e, INDEX_DOWN):
         return 503, "the search index is not reachable; start the doculib-qdrant container"
     if isinstance(e, RuntimeError):
