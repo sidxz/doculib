@@ -1,24 +1,14 @@
 import threading
-from functools import partial
+import time
 
 import httpx
 import pytest
-from conftest import (
-    REC,
-    FakeClaude,
-    answer,
-    corpus,
-    hits_on,
-    jev_reply,
-    slow_after_first_verdict,
-    verdict_calls,
-)
+from conftest import HIT, FakeClaude, answer, jev_reply, verdict_calls
 
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
 from doculib.jev import JEV_PROMPT_SHA
 from doculib.judge import Item, judge, judge_events, ranked
-from doculib.verdict import claude_iter
 
 TEXT = "Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay?"
 CAL = (0.5, JEV_PROMPT_SHA, "typesafe/jev-1.13-20260917")
@@ -39,9 +29,9 @@ def world(tiny_corpus, monkeypatch):
 
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
-    def run(edition="personal", fn=judge, pmids=(111,), **kw):
-        return fn(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: hits_on(*pmids),
-                  http=http, call=w["fake"], db_path=db, root=papers, **kw)
+    def run(edition="personal", fn=judge, **kw):
+        return fn(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: [HIT], http=http,
+                  call=w["fake"], db_path=db, root=papers, **kw)
 
     w["run"] = run
     return w
@@ -156,15 +146,20 @@ def test_an_item_nobody_could_judge_says_so(world):
     assert (item.decided_by, item.bucket) == ("none", "undecided")
 
 
-def test_closing_the_events_keeps_every_verdict_already_asked(world, tmp_path, monkeypatch):
-    corpus(tmp_path, *(REC | {"pmid": n} for n in (111, 222, 333)))  # the world's, two papers more
-    monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
+def test_closing_the_events_keeps_every_verdict_already_asked(three_passages):
+    _, db, run = three_passages
     in_flight = threading.Event()
-    world["fake"] = FakeClaude(slow_after_first_verdict(in_flight))
-    events = world["run"](fn=judge_events, drop=None, pmids=(111, 222, 333))
+
+    def slow(p):  # the second verdict is still being asked when the events are closed
+        if len(verdict_calls(fake)) == 2:
+            in_flight.set()
+            time.sleep(0.2)                               # close() waits for it, so no Event
+        return answer(p)
+
+    fake, con = FakeClaude(slow), open_decisions(db)
+    events = run(fake, con)
     assert next(name for name, _ in events if name == "verdict")
-    assert in_flight.wait(5)                              # the second verdict is being asked
+    assert in_flight.wait(5)
     events.close()
-    stored = world["con"].execute(
-        "SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
-    assert stored == len(verdict_calls(world["fake"])) >= 2
+    stored = con.execute("SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
+    assert stored == len(verdict_calls(fake)) >= 2

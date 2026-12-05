@@ -1,25 +1,13 @@
 import json
 import sqlite3
 import threading
-from functools import partial
 
 import pytest
-from conftest import (
-    REC,
-    FakeClaude,
-    answer,
-    corpus,
-    hits_on,
-    keeping_jev,
-    slow_after_first_verdict,
-    verdict_calls,
-)
+from conftest import REC, FakeClaude, answer, corpus, hits_on, verdict_calls
 from fastapi.testclient import TestClient
 
 from doculib import api
 from doculib.decisions import open_decisions
-from doculib.judge import judge_events
-from doculib.verdict import claude_iter
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 LISTS = ("supports", "refutes", "near_misses", "provisional")
@@ -29,6 +17,19 @@ def lines(c: TestClient, body: dict) -> list[dict]:
     r = c.post("/claims/support/stream", json=body)
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
     return [json.loads(x) for x in r.text.splitlines()]
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """(keyword arguments, connection) for each connection a claims endpoint opens."""
+    seen = []
+
+    def spy(*a, **kw):
+        seen.append((kw, open_decisions(*a, **kw)))
+        return seen[-1][1]
+
+    monkeypatch.setattr("doculib.api.open_decisions", spy)
+    return seen
 
 
 def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
@@ -65,17 +66,10 @@ def test_a_second_ask_costs_nothing_and_answers_the_same(claims_app):
     assert second["id"] != first["id"]
 
 
-def test_the_stream_ends_with_the_same_answer(claims_app, monkeypatch):
-    opened = []
-
-    def spy(*a, **kw):
-        opened.append(kw)
-        return open_decisions(*a, **kw)
-
-    monkeypatch.setattr("doculib.api.open_decisions", spy)
+def test_the_stream_ends_with_the_same_answer(claims_app, opened):
     c = TestClient(claims_app())
     events = lines(c, ASK)
-    assert opened == [{"check_same_thread": False}]
+    assert [kw for kw, _ in opened] == [{"check_same_thread": False}]
     assert [e["event"] for e in events] == ["claim", "provisional", "verdict", "done"]
     assert events[2]["item"]["evidence"] == "Two."
     assert (events[2]["bucket"], events[2]["passage_id"]) == ("supports", "PMID111:2-4")
@@ -128,21 +122,44 @@ def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
     assert len(r["supports"]) == 1 and r["counts"]["supports"] == 2
 
 
-def test_closing_the_lines_keeps_what_was_paid_for_and_closes_the_connection(tmp_path,
-                                                                            monkeypatch):
-    papers, db = corpus(tmp_path, *(REC | {"pmid": n} for n in (111, 222, 333)))
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
-    in_flight = threading.Event()
-    fake = FakeClaude(slow_after_first_verdict(in_flight))
-    con = open_decisions(db, check_same_thread=False)
-    events = judge_events(ASK["claim"], "personal", con=con,
-                          search_fn=lambda q, e, n: hits_on(111, 222, 333), http=keeping_jev(),
-                          call=fake, db_path=db, root=papers)
-    out = api.support_lines(events, con, api.SupportRequest(**ASK), papers)
+
+def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, opened,
+                                                                        caplog):
+    def search(q, edition, limit):
+        raise Exception("boom")  # noqa: TRY002 - any failure outside the four mapped classes
+
+    events = lines(TestClient(claims_app(search_fn=search)), ASK)
+    assert [e["event"] for e in events] == ["claim", "error"]
+    assert events[-1] == {"event": "error", "status": 500,
+                          "detail": "internal error; see the server log"}
+    assert "boom" not in json.dumps(events) and "boom" in caplog.text
+    [(_, con)] = opened
+    with pytest.raises(sqlite3.ProgrammingError):
+        con.execute("SELECT 1")
+
+
+def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(three_passages):
+    papers, db, run = three_passages
+    in_flight, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def held(p):  # the second verdict is asked, then held until the test lets it go
+        if len(verdict_calls(fake)) == 2:
+            in_flight.set()
+            release.wait(5)
+            finished.set()
+        return answer(p)
+
+    fake, con = FakeClaude(held), open_decisions(db, check_same_thread=False)
+    out = api.support_lines(run(fake, con), con, api.SupportRequest(**ASK), papers)
     assert next(x for x in map(json.loads, out) if x["event"] == "verdict")
-    assert in_flight.wait(5)                              # the second verdict is being asked
+    assert in_flight.wait(5)
     out.close()
+    assert not finished.is_set()                          # close() did not wait for the call
+    [cleanup] = [t for t in threading.enumerate() if t.name == api.CLEANUP]
+    assert not cleanup.daemon                             # what was paid for outlives a shutdown
+    release.set()
+    cleanup.join(5)
+    assert not cleanup.is_alive()
     with pytest.raises(sqlite3.ProgrammingError):
         con.execute("SELECT 1")
     check = open_decisions(db)

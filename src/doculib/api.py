@@ -1,12 +1,13 @@
 """GET /search, GET /papers/{id}, and POST /claims/support as JSON or as a stream of events."""
 
 import json
+import logging
 import re
 import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Generator, Iterator
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
@@ -22,7 +23,7 @@ from doculib.config import DB, PAPERS
 from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
-from doculib.judge import Item, Judgement, judge, judge_events
+from doculib.judge import Events, Item, Judgement, judge, judge_events
 from doculib.llm import Call, anthropic_client, call_claude, load_env
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
 
@@ -30,6 +31,8 @@ Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
 LISTS = ("supports", "refutes", "near_misses", "provisional")
 FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError)
+CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
+log = logging.getLogger(__name__)
 
 
 class SupportRequest(BaseModel):
@@ -83,31 +86,43 @@ def _line(**event) -> str:
     return json.dumps(event) + "\n"
 
 
-def support_lines(events: Generator[tuple[str, object], None, None], con: sqlite3.Connection,
-                  req: SupportRequest, root: Path) -> Iterator[str]:
+def _release(events: Events, con: sqlite3.Connection) -> None:
+    """Close the events (which waits for the Claude calls in flight and stores them), then con."""
+    try:
+        events.close()
+    finally:
+        con.close()
+
+
+def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
+                  root: Path) -> Iterator[str]:
     """judge_events as NDJSON lines; a failure is the last line, an `error` event."""
     try:
-        for name, x in events:
-            if name == "claim":
-                yield _line(event="claim", typed_claim=x.model_dump())
-            elif name == "provisional":
-                yield _line(event="provisional", **x | {
-                    "items": [evidence(i, req.include_context, root) for i in x["items"]]})
-            elif name == "verdict":
-                yield _line(event="verdict", bucket=x.bucket, passage_id=x.passage_id,
-                            item=None if x.bucket == "neutral"
-                            else evidence(x, req.include_context, root))
-            else:
-                yield _line(event="done", response=support_body(x, req, root))
-    except FAILURES as e:
-        status, detail = failure(e)
-        yield _line(event="error", status=status, detail=detail)
-    finally:  # also when the reader goes away: Starlette drops this generator, GC closes it
-        # ponytail: on a disconnect the in-flight Claude calls are awaited on whichever thread
-        # drops the generator (up to one call's latency, the event loop's thread if unlucky); a
-        # dedicated worker thread feeding a queue is the upgrade if that ever blocks the server.
-        events.close()
-        con.close()
+        try:
+            for name, x in events:
+                if name == "claim":
+                    yield _line(event="claim", typed_claim=x.model_dump())
+                elif name == "provisional":
+                    yield _line(event="provisional", **x | {
+                        "items": [evidence(i, req.include_context, root) for i in x["items"]]})
+                elif name == "verdict":
+                    yield _line(event="verdict", bucket=x.bucket, passage_id=x.passage_id,
+                                item=None if x.bucket == "neutral"
+                                else evidence(x, req.include_context, root))
+                elif name == "done":
+                    yield _line(event="done", response=support_body(x, req, root))
+        except FAILURES as e:
+            status, detail = failure(e)
+            yield _line(event="error", status=status, detail=detail)
+        except Exception:  # the headers are sent: end on the contract's last line regardless,
+            log.exception("claims stream")  # and keep what broke in the server log, not the body
+            yield _line(event="error", status=500, detail="internal error; see the server log")
+    except GeneratorExit:  # the reader went away; Starlette drops us, possibly on the event loop
+        # ponytail: one thread per abandoned request, no cap; it waits for the Claude calls in
+        # flight and stores them. A bounded pool is the upgrade if abandoned requests pile up.
+        threading.Thread(target=_release, args=(events, con), name=CLEANUP, daemon=False).start()
+        raise
+    _release(events, con)
 
 
 def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS,
@@ -125,7 +140,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         con.row_factory = sqlite3.Row
         return con
 
-    def judging(con: sqlite3.Connection) -> dict:
+    def judging() -> dict:
         """judge's keyword arguments; the real Claude and Jev clients are built once, if needed."""
         with lock:
             if not real:
@@ -133,7 +148,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                     load_env()
                 real["call"] = call or partial(call_claude, anthropic_client())
                 real["http"] = http or httpx.Client(timeout=30)
-        return {"con": con, "search_fn": searcher(), "db_path": db_path, "root": root, **real}
+        return {"search_fn": searcher(), "db_path": db_path, "root": root, **real}
 
     @app.get("/search")
     def search_endpoint(q: Annotated[str, Query(min_length=1)], edition: Edition = "personal",
@@ -168,9 +183,10 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
 
     @app.post("/claims/support")
     def support_endpoint(req: SupportRequest) -> dict:
+        kw = judging()  # before the connection, so nothing leaks when building fails
         con = open_decisions(db_path, check_same_thread=False)
         try:
-            j = judge(req.claim, req.edition, **judging(con))
+            j = judge(req.claim, req.edition, con=con, **kw)
         except FAILURES as e:
             raise HTTPException(*failure(e)) from e
         finally:
@@ -179,9 +195,10 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
 
     @app.post("/claims/support/stream")
     def support_stream(req: SupportRequest) -> StreamingResponse:
-        # the body is produced on several worker threads in turn, and closed on whichever drops it
+        kw = judging()
+        # used by several threads in turn: the pool workers that step the body, then maybe CLEANUP
         con = open_decisions(db_path, check_same_thread=False)
-        events = judge_events(req.claim, req.edition, **judging(con))
+        events = judge_events(req.claim, req.edition, con=con, **kw)
         return StreamingResponse(support_lines(events, con, req, root),
                                  media_type="application/x-ndjson")
 

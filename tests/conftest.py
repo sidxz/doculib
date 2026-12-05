@@ -1,9 +1,7 @@
 """Shared test data: one abstract-only paper, a search hit on it, a fake Claude and a fake Jev."""
 
-import itertools
 import json
-import threading
-import time
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -13,6 +11,8 @@ from doculib.api import create_app
 from doculib.claims import Claim, Entity
 from doculib.db import rebuild
 from doculib.folders import build_paper
+from doculib.judge import judge_events
+from doculib.verdict import claude_iter
 
 REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
        "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.", "journal": "J Test", "date": "2021-07-15",
@@ -78,19 +78,6 @@ def answer(p):
     return CLAIM.model_dump_json() if _schema(p) == "Claim" else json.dumps(VERDICT)
 
 
-def slow_after_first_verdict(started: threading.Event):
-    """`answer`, but each verdict after the first sets `started` and takes 0.2 s."""
-    verdicts = itertools.count()
-
-    def slow(p):
-        if _schema(p) == "Verdict" and next(verdicts):
-            started.set()
-            time.sleep(0.2)
-        return answer(p)
-
-    return slow
-
-
 def verdict_calls(fake: FakeClaude) -> list[dict]:
     return [p for p in fake.calls if _schema(p) == "Verdict"]
 
@@ -119,3 +106,19 @@ def claims_app(tiny_corpus, monkeypatch):
                              "call": FakeClaude(answer), "http": keeping_jev()} | kw)
 
     return make
+
+
+@pytest.fixture
+def three_passages(tmp_path, monkeypatch):
+    """(papers, db, events): events(call, con) is judge_events over three supporting passages,
+    with Claude asked one passage at a time."""
+    papers, db = corpus(tmp_path, *(REC | {"pmid": n} for n in (111, 222, 333)))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
+
+    def events(call, con):
+        return judge_events("Is DnaN a target?", "personal", con=con,
+                            search_fn=lambda q, e, n: hits_on(111, 222, 333), http=keeping_jev(),
+                            call=call, db_path=db, root=papers)
+
+    return papers, db, events

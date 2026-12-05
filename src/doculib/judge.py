@@ -5,7 +5,7 @@ import itertools
 import json
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -30,6 +30,8 @@ from doculib.verdict import (
     route_parts,
     verdict_key,
 )
+
+Events = Generator[tuple[str, object], None, None]  # closing one early keeps what was paid for
 
 
 @dataclass
@@ -109,7 +111,7 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
 def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
                  http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
                  drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
-                 db_path: Path = DB, root: Path = PAPERS) -> Iterator[tuple[str, object]]:
+                 db_path: Path = DB, root: Path = PAPERS) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
     verdict lands; ("done", Judgement)."""
     since = datetime.now(UTC).isoformat()  # decisions.put_many's format
