@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Iterator
 from urllib.parse import quote
@@ -15,10 +16,15 @@ LISTS = {"supports": "Supporting", "refutes": "Refuting", "near_misses": "Near m
          "provisional": "Unjudged"}
 SIDES = ("supports", "refutes", "near_misses")  # the summary's sources, in the page's order
 MAX_SOURCES = 40
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # Unicode's Cc, less tab and newline
 
 
 class Failed(Exception):
     """A reason the command could not answer; it goes to stderr and the exit code is 1."""
+
+
+class Unexpected(Exception):
+    """A reply no doculib server sends: the address points at something else."""
 
 
 def joined(*parts: object, sep: str = " ") -> str:
@@ -33,8 +39,13 @@ def usd(x: float) -> str:
     return f"${x:.4f}"
 
 
+def clean(text: str) -> str:
+    """Server text made safe for a terminal: no control characters but newline and tab."""
+    return CONTROL.sub("", text)
+
+
 def say(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
+    print(clean(text), file=sys.stderr, flush=True)
 
 
 def detail(r: httpx.Response) -> str:
@@ -53,7 +64,13 @@ def get(client: httpx.Client, path: str, **params) -> dict:
     r = client.get(path, params=params)
     if r.status_code != 200:
         raise Failed(detail(r))
-    return r.json()
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise Unexpected
+    return body
 
 
 def events(client: httpx.Client, path: str, body: dict) -> Iterator[dict]:
@@ -62,13 +79,19 @@ def events(client: httpx.Client, path: str, body: dict) -> Iterator[dict]:
         if r.status_code != 200:
             r.read()
             raise Failed(detail(r))
+        unreadable = False  # a line that is not JSON is a cut only if it is the last
         for line in r.iter_lines():
+            if unreadable:
+                raise Unexpected
             if not line.strip():
                 continue
             try:
                 ev = json.loads(line)
             except ValueError:
-                raise Failed(DROPPED) from None  # a line cut short
+                unreadable = True
+                continue
+            if not isinstance(ev, dict) or "event" not in ev:
+                raise Unexpected
             if ev["event"] == "error":
                 raise Failed(ev["detail"])
             yield ev
@@ -131,11 +154,7 @@ def foot(answer: dict) -> list[str]:
     return [line, notice]
 
 
-def support(a: argparse.Namespace, client: httpx.Client) -> None:
-    answer = ask(client, a, a.context)
-    if a.json:
-        print(json.dumps(answer))
-        return
+def answer_text(answer: dict) -> str:
     out = []
     for key, label in LISTS.items():
         items, total = answer[key], answer["counts"][key]
@@ -143,7 +162,13 @@ def support(a: argparse.Namespace, client: httpx.Client) -> None:
             continue  # as the page hides an empty Unjudged tab
         count = total if len(items) == total else f"{len(items)} of {total}"
         out += [f"{label} ({count})", *(x for i in items for x in item_lines(i)), ""]
-    print("\n".join(out + foot(answer)))
+    return "\n".join(out + foot(answer))
+
+
+def support(a: argparse.Namespace, client: httpx.Client) -> None:
+    # the passages cost nothing more and give each evidence sentence its own line
+    answer = ask(client, a, include_context=a.context or not a.json)
+    print(json.dumps(answer) if a.json else clean(answer_text(answer)))
 
 
 def cut(s: str | None, n: int) -> str | None:
@@ -185,14 +210,20 @@ def summarize(a: argparse.Namespace, client: httpx.Client) -> None:
     if not pairs:
         raise Failed("no passage supports, refutes or nearly meets the claim; nothing to summarize")
     body = {"claim": answer["claim"], "sources": [s for s, _ in pairs]}
-    for ev in events(client, "/claims/summarize", body):
-        if ev["event"] == "delta":
-            print(ev["text"], end="", flush=True)
-    print("\n")  # ev is now `done`: events ends there or raises
+    wrote = False
+    try:
+        for ev in events(client, "/claims/summarize", body):
+            if ev["event"] == "delta" and ev["text"]:
+                print(clean(ev["text"]), end="", flush=True)
+                wrote = True
+    finally:
+        if wrote:
+            print()  # ends the summary's line, also before a failure goes to stderr
+    print()  # ev is now `done`: events ends there or raises
     for s, item in pairs:
         p = item["paper"]
-        print(joined(f"[{s['n']}]", p["id"], p["year"] and f"({p['year']})", p["title"],
-                     p["is_retracted"] and "[RETRACTED]"))
+        print(clean(joined(f"[{s['n']}]", p["id"], p["year"] and f"({p['year']})", p["title"],
+                           p["is_retracted"] and "[RETRACTED]")))
     print(f"\nevidence {usd(answer['cost']['usd'])} · summary {usd(ev['cost_usd'])}")
 
 
@@ -202,10 +233,10 @@ def search(a: argparse.Namespace, client: httpx.Client) -> None:
         print(json.dumps(body))
         return
     for h in body["results"]:
-        print(joined(f"{h['score']:.3f}", h["passage_id"], h["section"], h["paper"]["title"],
-                     sep="  "))
+        print(clean(joined(f"{h['score']:.3f}", h["passage_id"], h["section"],
+                           h["paper"]["title"], sep="  ")))
         if h["text"]:
-            print(f"    {h['text'][0]}")
+            print(clean(f"    {h['text'][0]}"))
 
 
 def paper(a: argparse.Namespace, client: httpx.Client) -> None:
@@ -214,16 +245,15 @@ def paper(a: argparse.Namespace, client: httpx.Client) -> None:
         print(json.dumps(body))
         return
     m = body["meta"]
-    print(joined(m["id"], m["title"], sep="  "))
-    print(joined(m["journal"], m["year"], m["design"],
-                 m["citations"] is not None and plural(m["citations"], "citation", "citations"),
-                 m["doi"] and f"doi:{m['doi']}", m["is_retracted"] and "RETRACTED", sep=" · "))
-    print()
-    for n, line in enumerate(body["lines"], 1):
-        print(f"{n:>5}  {line}")
+    facts = joined(m["journal"], m["year"], m["design"],
+                   m["citations"] is not None and plural(m["citations"], "citation", "citations"),
+                   m["doi"] and f"doi:{m['doi']}", m["is_retracted"] and "RETRACTED", sep=" · ")
+    lines = [joined(m["id"], m["title"], sep="  "), facts, ""]
+    lines += [f"{n:>5}  {line}" for n, line in enumerate(body["lines"], 1)]
+    print(clean("\n".join(lines)))
 
 
-def serve(a: argparse.Namespace, client: httpx.Client) -> None:
+def serve(a: argparse.Namespace, client: None) -> None:
     import uvicorn  # only here: every other command must start without loading the server
 
     uvicorn.run("doculib.api:app", host=a.host, port=a.port)
@@ -251,11 +281,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--edition", **edition)
     p.add_argument("--limit", type=int, default=25, help="the most items per list (default 25)")
     p.add_argument("--json", **as_json)
-    p.add_argument("--context", action="store_true", help="return each whole passage too")
+    p.add_argument("--context", action="store_true", help="with --json: include each whole passage")
     p = command("summarize", summarize, "A cited summary of a claim's evidence.")
     p.add_argument("claim")
     p.add_argument("--edition", **edition)
-    p.add_argument("--limit", type=int, default=25, help="the most items per list (default 25)")
+    p.add_argument("--limit", type=int, default=200,  # the page's: the same sources, one cached summary
+                   help="the most items per list (default 200, as the page asks)")
     p = command("search", search, "Passages that match a query.")
     p.add_argument("query")
     p.add_argument("--edition", **edition)
@@ -272,10 +303,19 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
     a = parser().parse_args(argv)
     url = a.url or os.environ.get("DOCULIB_URL") or DEFAULT_URL
     try:
-        a.run(a, client or httpx.Client(base_url=url, timeout=None))
+        if a.command != "serve":
+            client = client or httpx.Client(base_url=url, timeout=None)
+        a.run(a, client)
+        sys.stdout.flush()  # here, so a closed pipe is caught below and not at shutdown
     except Failed as e:
         say(str(e))
         return 1
+    except Unexpected:
+        say(f"{url} did not answer as a doculib server does")
+        return 1
+    except (httpx.UnsupportedProtocol, httpx.InvalidURL):
+        say(f'"{url}" is not a usable server address; it should look like {DEFAULT_URL}')
+        return 2
     except httpx.ConnectError:
         say(f'no doculib server at {url}; start one with "doculib serve"')
         return 2
