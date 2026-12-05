@@ -10,6 +10,7 @@ from doculib.claims import Claim
 from doculib.llm import (
     ModelError,
     call_openai,
+    cost,
     make_call,
     openai_request,
     params,
@@ -39,7 +40,7 @@ def response(*parts, status="completed", reason=None, error=None, usage=(1300, 9
     """A Responses API reply: a reasoning item, then one message holding `parts`."""
     return NS(model=LUNA, status=status, output=[NS(type="reasoning"), message(*parts)],
               incomplete_details=NS(reason=reason) if reason else None,
-              error=NS(code=error) if error else None,
+              error=NS(code=error, message="An error occurred.") if error else None,
               usage=NS(input_tokens=usage[0], output_tokens=usage[1]))
 
 
@@ -121,6 +122,29 @@ def test_a_cut_off_is_not_an_answer():
     t, info = read_response(response(text('{"a"'), status="incomplete", reason="max_output_tokens"))
     assert (t, info["refusal"], info["stop_reason"]) == (None, None, "max_tokens")
     assert (info["input_tokens"], info["output_tokens"]) == (1300, 900)  # billed, so priced
+
+
+def test_a_failed_response_is_logged_and_not_an_answer(caplog):
+    t, info = read_response(response(text("Partial"), status="failed", error="server_error"))
+    assert (t, info["refusal"], info["stop_reason"]) == (None, None, "failed")
+    assert "gpt-6-luna" in caplog.text and "failed: server_error" in caplog.text
+    caplog.clear()
+    read_response(response(text('{"a"'), status="incomplete", reason="max_output_tokens"))
+    assert caplog.text == ""  # a cut-off is an outcome, not a failure
+
+
+def test_a_dated_model_name_is_priced_as_the_model_asked(caplog):
+    p, r = params(LUNA, "SYS", "USER", schema_of(Verdict)), response(text('{"a": 1}'))
+    r.model = "gpt-6-luna-2026-11-30"
+    _, info = call_openai(openai_answering(r), p)
+    assert info["served_by"] == LUNA
+    assert cost(LUNA, info) == pytest.approx((1300 * 0.10 + 900 * 0.50) / 1e6)
+    assert "no price" not in caplog.text
+    client = NS(responses=NS(stream=lambda **kw: nullcontext(
+        [NS(type="response.completed", response=r)])))
+    assert list(stream_openai(client, p))[-1]["served_by"] == LUNA
+    r.model = "gpt-6-luna-pro"  # another model, priced as itself (or dearest), never as luna
+    assert call_openai(openai_answering(r), p)[1]["served_by"] == "gpt-6-luna-pro"
 
 
 def test_a_policy_rejection_is_a_refusal():

@@ -100,12 +100,19 @@ def test_a_refused_summary_is_an_error_and_is_not_cached(con):
     assert len(fake.calls) == 2
 
 
-def test_an_empty_answer_is_an_error_and_a_cut_off_one_is_kept(con):
+def test_an_empty_answer_is_an_error(con):
     [(name, _)] = run(con, FakeStream(INFO))
     assert name == "error"
-    cut = run(con, FakeStream("Supported", INFO | {"stop_reason": "max_tokens"}))
-    assert cut[-1][0] == "done"
-    assert run(con, FakeStream()) == [("delta", "Supported"), DONE]
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "failed"])  # a cut-off; a failed OpenAI
+def test_an_unfinished_answer_is_an_error_and_is_not_stored(con, stop_reason):  # response
+    fake = FakeStream("Supported ", "by", INFO | {"stop_reason": stop_reason})
+    assert run(con, fake) == [("delta", "Supported "), ("delta", "by"),
+                              ("error", f"no summary (stop_reason {stop_reason}); try again")]
+    assert con.execute("SELECT count(*) FROM decisions WHERE stage = 'summary'").fetchone()[0] == 0
+    run(con, fake)
+    assert len(fake.calls) == 2  # asked again
 
 
 def test_a_retracted_source_is_marked_in_the_prompt(con):

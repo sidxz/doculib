@@ -129,12 +129,12 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
     if info["refusal"]:  # not stored, so it can be asked again
         yield "error", f"refused ({info['refusal']})"
         return
-    if not text:
+    if not text or info["stop_reason"] != "end_turn":  # both providers' word for finished
         yield "error", f"no summary (stop_reason {info['stop_reason']}); try again"
         return
-    # ponytail: only a complete answer is stored; a stream that fails or whose reader leaves
-    # part-way keeps nothing, though the part written is billed. Storing and resuming partial
-    # text is the upgrade.
+    # ponytail: only a finished answer is stored; a stream that fails, is cut off or whose
+    # reader leaves part-way keeps nothing, though the part written is billed. Storing and
+    # resuming partial text is the upgrade.
     usd = cost(SUMMARY_MODEL, info)
     put(con, key, {"text": text, "usage": {k: info[k] for k in
                                            ("input_tokens", "output_tokens", "served_by")}},

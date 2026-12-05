@@ -137,6 +137,9 @@ def read_response(r) -> tuple[str | None, dict]:
     if refusal:
         return None, info | {"stop_reason": "refusal", "refusal": refusal}
     if r.status != "completed":  # cut off at max_output_tokens, or failed: billed, no answer
+        if reason != "max_output_tokens":
+            log.error("OpenAI ended a %s response %s: %s", r.model, r.status,
+                      f"{r.error.code}: {r.error.message}" if r.error else reason)
         return None, info | {"stop_reason": "max_tokens" if reason == "max_output_tokens"
                              else r.status}
     return "".join(c.text for c in parts if c.type == "output_text") or None, info
@@ -152,6 +155,15 @@ def _rejected(p: dict, e) -> dict:
             "stop_reason": "refusal", "refusal": "openai:policy", "attempts": []}
 
 
+def _as_asked(p: dict, info: dict) -> dict:
+    """info naming the model asked for when a dated snapshot of it answered (gpt-6-luna-2026-11-30),
+    so it is priced as that model; any other name (gpt-6-luna-pro) is kept and priced as is."""
+    date = info["served_by"].removeprefix(p["model"] + "-")
+    if date != info["served_by"] and date.replace("-", "").isdigit():
+        info["served_by"] = p["model"]
+    return info
+
+
 def call_openai(client, p: dict) -> tuple[str | None, dict]:
     """The `Call` for a gpt- model. OpenAI has no refusal fallback."""
     import openai
@@ -160,7 +172,8 @@ def call_openai(client, p: dict) -> tuple[str | None, dict]:
         r = client.responses.create(**openai_request(p))
     except openai.APIError as e:
         return None, _rejected(p, e)
-    return read_response(r)
+    text, info = read_response(r)
+    return text, _as_asked(p, info)
 
 
 def stream_openai(client, p: dict) -> Iterator[str | dict]:
@@ -182,7 +195,7 @@ def stream_openai(client, p: dict) -> Iterator[str | dict]:
     except openai.APIError as e:
         yield _rejected(p, e)
         return
-    yield read_response(final)[1]
+    yield _as_asked(p, read_response(final)[1])
 
 
 def _clients(anthropic, openai) -> Callable[[str], object]:
