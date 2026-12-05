@@ -58,7 +58,7 @@ def test_support_prints_the_evidence_and_what_it_cost(app, capsys):
     lines = out.splitlines()
     assert "Supporting (1)" in lines and "    > Two." in lines
     assert "- PMID111 (2021) [own_data, strong] A title." in lines
-    assert any(line.startswith("this ask $") and line.endswith(" · judged by claude-opus-5-5")
+    assert any(line.startswith("this ask $") and line.endswith(" · judged by gpt-6-luna")
                for line in lines)
     assert ("1 passage was dropped by the Jev gate at 0.67. That threshold has not been"
             " hand-checked yet.") in lines

@@ -116,8 +116,12 @@ def test_a_question_reports_what_it_cost(world):
     assert first["by_stage"]["jev"]["calls"] == 1
     second = world["run"](drop=None).cost
     assert second["usd"] == 0 and second["usd_if_uncached"] == first["usd"]
+    model = first["by_stage"]["judge"]["model"]
+    assert first["by_stage"]["judge"]["served"] == {
+        model: {"usd": first["by_stage"]["judge"]["usd"], "calls": 1}}
     assert second["by_stage"]["judge"] == {
-        "usd": 0, "usd_if_uncached": first["by_stage"]["judge"]["usd"], "calls": 0, "cached": 1}
+        "model": model, "usd": 0, "usd_if_uncached": first["by_stage"]["judge"]["usd"],
+        "calls": 0, "cached": 1, "served": {}}
     assert (second["by_stage"]["jev"]["calls"], second["by_stage"]["jev"]["cached"]) == (0, 1)
 
 
@@ -133,9 +137,12 @@ def test_the_ask_counts_a_failed_verdict_in_its_cost(world):
     world["fake"] = cut_off_verdicts
     j = world["run"](drop=None)
     assert j.counts["claude_failed"] == 1
-    assert j.cost["by_stage"]["judge"] == {"usd": pytest.approx(0.0104), "usd_if_uncached": 0,
-                                           "calls": 1, "cached": 0}
-    assert j.cost["usd"] == pytest.approx(0.0014 + 0.00004 + 0.0104)  # claim, Jev, the verdict
+    judged = j.cost["by_stage"]["judge"]
+    assert {k: judged[k] for k in ("usd", "usd_if_uncached", "calls", "cached")} == {
+        "usd": pytest.approx(0.00026), "usd_if_uncached": 0, "calls": 1, "cached": 0}
+    assert judged["served"] == {judged["model"]: {"usd": pytest.approx(0.00026), "calls": 1}}
+    # claim (Opus), Jev, the verdict (luna: 100 in, 500 out)
+    assert j.cost["usd"] == pytest.approx(0.0014 + 0.00004 + 0.00026)
 
 
 def test_the_answer_says_whether_the_gate_was_validated(world):

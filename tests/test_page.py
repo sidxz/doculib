@@ -29,7 +29,8 @@ def test_the_page_fetches_nothing_from_another_host():
 def test_the_page_names_the_judge_not_claude():
     html = PAGE.read_text(encoding="utf-8")
     render_foot = html[html.index("function renderFoot"):]
-    assert "judged by" in render_foot[:render_foot.index("\n}\n")]
+    assert "servedAs(model, s.model)" in render_foot[:render_foot.index("\n}\n")]
+    assert '["judge", "Judges passages"]' in html
     assert not re.search(r"Claude's note|as Claude rates it|each read by\s+Claude"
                          r"|Claude has not given|Claude marked no evidence", html)
 
@@ -61,5 +62,19 @@ def test_the_page_shows_progress_a_skeleton_and_the_session_cost():
     html = PAGE.read_text(encoding="utf-8")
     assert '<progress id="progress-bar"' in html and "setProgress(judged, toJudge)" in html
     assert 'className: "skeleton"' in html and "summarizing && !summaryText" in html
-    assert "Session cost ${usd(sessionUsd)}" in html and "Jev filtered and dropped" in html
+    assert '<div id="foot" class="foot" hidden></div>' in html
+    assert '"Cumulative Session Cost"' in html and '["Dropped by Jev", c.dropped]' in html
     assert 'id="gate"' not in html and "hand-checked" not in html
+
+
+def test_the_page_maps_supporting_and_refuting_papers_by_year():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<section id="years" hidden aria-labelledby="years-h">' in html
+    assert "renderYears();" in html and 'el("th", { scope: "row" }' in html
+    assert "color-mix(in oklab, ${color}" in html  # each side's own theme colour, both modes
+
+
+def test_a_passage_shows_whole_and_the_reviewers_note_in_bold():
+    html = PAGE.read_text(encoding="utf-8")
+    assert "const whole = !shortPassages.has(item.passage_id);" in html
+    assert '"DocuLib Reviewer\'s Note:"), " ",\n        el("strong", {}, item.note))' in html

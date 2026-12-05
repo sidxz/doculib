@@ -87,8 +87,8 @@ def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
 
 def test_the_answer_names_the_model_of_each_step(claims_app):
     r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
-    assert r["model_version"] == "claude-opus-5-5"
-    assert r["models"] == {"claim": "claude-opus-5-5", "judge": "claude-opus-5-5",
+    assert r["model_version"] == "gpt-6-luna"
+    assert r["models"] == {"claim": "claude-opus-5-5", "judge": "gpt-6-luna",
                            "summary": "claude-opus-5-5"}
 
 
@@ -111,11 +111,23 @@ def test_a_model_doculib_cannot_run_is_refused_before_any_call(claims_app, field
     assert r.status_code == 422 and "cannot run gpt-9-mega" in r.text and fake.calls == []
 
 
+def test_a_model_its_step_does_not_offer_is_refused(claims_app):
+    fake = FakeClaude(answer)
+    r = TestClient(claims_app(call=fake)).post("/claims/support",
+                                                json=ASK | {"judge_model": "gpt-6.2-astra"})
+    assert r.status_code == 422 and "cannot run gpt-6.2-astra for the judge" in r.text
+    assert fake.calls == []
+
+
 def test_the_models_a_page_may_choose_are_listed(claims_app):
     r = TestClient(claims_app()).get("/models").json()
-    assert {m["id"] for m in r["models"]} == {"claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna"}
+    assert {m["id"] for m in r["models"]} == {"claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna",
+                                              "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"}
+    assert r["steps"]["judge"][-2:] == ["gpt-6.2-sol", "gpt-6.1-terra"]
+    assert r["steps"]["summary"][-2:] == ["gpt-6.2-astra", "gpt-6.2-sol"]
+    assert "gpt-6.2-astra" not in r["steps"]["judge"] + r["steps"]["claim"]
     assert {"id": "gpt-6-luna", "usd_per_million": {"input": 0.10, "output": 0.50}} in r["models"]
-    assert r["defaults"] == {"claim": "claude-opus-5-5", "judge": "claude-opus-5-5",
+    assert r["defaults"] == {"claim": "claude-opus-5-5", "judge": "gpt-6-luna",
                              "summary": "claude-opus-5-5"}
 
 

@@ -90,17 +90,26 @@ def record(con: sqlite3.Connection,
 
 
 def costs(con: sqlite3.Connection, keys: list[Key], since: str) -> dict:
-    """What this ask paid: every call recorded for `keys` at or after `since`, answered or not;
-    and what the stored answers for `keys` cost in all."""
+    """What this ask paid: every call recorded for `keys` at or after `since`, answered or not,
+    in all and by the model that served it (a fallback included); and what the stored answers
+    for `keys` cost in all. `model` is the model asked, None when there are no keys."""
     # ponytail: a time window, so two simultaneous asks of one claim both count its spend; meter
     # each ask's own calls if the figure is ever billed to someone. An ask repeated while an
     # abandoned one is still finishing pays again for the verdicts in flight (at most
     # CLAUDE_WORKERS of them), and the first stored answer stands; a registry of in-flight
     # verdict keys that a second ask waits on is the upgrade.
-    paid = [con.execute(f"SELECT total(cost_usd), count(*) FROM calls WHERE {_WHERE}"
-                        " AND created_at >= ?", (*astuple(k), since)).fetchone() for k in keys]
+    served: dict[str, list] = {}  # served model -> [usd, calls]
+    for k in keys:
+        for model, usd, n in con.execute(
+                f"SELECT served_by, total(cost_usd), count(*) FROM calls WHERE {_WHERE}"
+                " AND created_at >= ? GROUP BY served_by", (*astuple(k), since)):
+            s = served.setdefault(model or k.model, [0.0, 0])
+            s[0] += usd
+            s[1] += n
     rows = [r for k in keys if (r := get(con, k)) is not None]
-    return {"usd": round(sum(usd for usd, _ in paid), 6),
+    return {"model": keys[0].model if keys else None,
+            "usd": round(sum(usd for usd, _ in served.values()), 6),
             "usd_if_uncached": round(sum(r["cost_usd"] or 0 for r in rows), 6),
-            "calls": sum(n for _, n in paid),
-            "cached": sum(r["created_at"] < since for r in rows)}
+            "calls": sum(n for _, n in served.values()),
+            "cached": sum(r["created_at"] < since for r in rows),
+            "served": {m: {"usd": round(usd, 6), "calls": n} for m, (usd, n) in served.items()}}

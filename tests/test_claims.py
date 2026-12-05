@@ -22,12 +22,13 @@ TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicatin
 
 def test_the_opus_claim_prompt_sha_is_unchanged():
     # the shas Opus's answers are stored under in the workstation's data/corpus.sqlite
-    # changed on 2026-12-05: organism is the species studied, and the claim's own assertion is
-    # no longer a condition. Claims typed before it keep the old sha and are typed again.
-    assert claim_prompt_sha("claude-opus-5-5") == "4b872f153809a415"
-    assert verdict.prompt_sha("claude-opus-5-5") == "cad1555345f43489"
-    # changed on 2026-12-05 by the answer label: summaries stored before it are written again once
-    assert summary.PROMPT_SHA == "eee8da932a99095a"
+    # all three changed on 2026-12-05 when the examples taken from the evaluation claims were
+    # replaced by the rules they stood for, each with its reason. Claims, verdicts and summaries
+    # stored before it keep the old shas and are asked again; the experiment's reference
+    # verdicts belong to cad1555345f43489.
+    assert claim_prompt_sha("claude-opus-5-5") == "d987219a38373227"
+    assert verdict.prompt_sha("claude-opus-5-5") == "ede802fed06e431e"
+    assert summary.PROMPT_SHA == "e5320d86f6ff17a2"
 
 
 def test_a_question_is_parsed_once_then_served_from_the_cache(tmp_path):
@@ -118,7 +119,8 @@ def test_a_rescue_by_opus_4_8_is_priced_as_opus_4_8():
 
 def test_an_unpriced_model_costs_the_dearest_row_and_is_warned_of_once(caplog):
     info = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-unpriced-test"}
-    assert cost("claude-haiku-5-5", info) == cost("claude-haiku-5-5", info) == pytest.approx(0.0075)
+    dearest = 0.012  # gpt-6.2-astra's $8 / $40 per 1M
+    assert cost("claude-haiku-5-5", info) == cost("claude-haiku-5-5", info) == pytest.approx(dearest)
     warned = [r for r in caplog.records if r.name == "doculib.llm" and r.levelname == "WARNING"]
     assert len(warned) == 1 and "claude-unpriced-test" in warned[0].getMessage()
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>doculib: evidence for a claim</title>
+<title>DocuLib Evidence API</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -28,7 +28,7 @@ body {
   margin: 0; background: var(--paper); color: var(--ink);
   font: 15px/1.5 var(--sans); overflow-wrap: break-word;
 }
-main { max-width: 46rem; margin: 0 auto; padding: 2rem 1rem 5rem; }
+main { max-width: 64rem; margin: 0 auto; padding: 2rem 1rem 5rem; }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 button, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -38,10 +38,13 @@ button, select, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 
-.masthead h1 { font: 650 1.05rem/1.2 var(--sans); margin: 0; }
-.masthead p { margin: .15rem 0 1.5rem; color: var(--muted); }
-.settings { margin: -1rem 0 1.5rem; }
-.settings summary { display: inline-block; list-style: none; }
+.masthead { position: relative; }
+.masthead h1 { font: 650 1.05rem/2.15rem var(--sans); margin: 0; padding-right: 7rem; }
+.masthead hr { border: 0; border-top: 1px solid var(--rule); margin: .75rem 0; }
+.settings { margin: 0 0 1.5rem; }
+.settings summary {  /* top right, level with the title; the settings open below the rule */
+  position: absolute; top: 0; right: 0; list-style: none;
+}
 .settings summary::-webkit-details-marker { display: none; }
 .settings .grid {
   display: grid; grid-template-columns: max-content minmax(0, 30rem); gap: .4rem .75rem;
@@ -147,6 +150,37 @@ select, .plain {
 @keyframes bone { to { opacity: .45; } }
 #summary-note.bad { color: var(--refutes); font-weight: 600; }
 
+#years {
+  position: relative; margin: 0 0 1.5rem; padding: .9rem 1rem; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 4px;
+}
+#years h2 { font: 600 .9375rem var(--sans); margin: 0 0 .5rem; }
+.years-scroll { overflow-x: auto; }
+#years-table {
+  width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 2px;
+  font-variant-numeric: tabular-nums;
+}
+#years-table tr > :first-child { width: 6rem; }
+#years-table th { font-weight: 400; white-space: nowrap; }
+#years-table thead th {
+  overflow: visible; padding: 0 0 .15rem; text-align: center; color: var(--muted);
+  font-size: .6875rem;
+}
+#years-table tbody th { padding-right: .4rem; text-align: left; color: var(--soft); font-size: .8125rem; }
+#years-table td { height: 1.5rem; border-radius: 2px; }
+#years-table td:hover { outline: 2px solid var(--ink); outline-offset: -2px; }
+.key, .swatch {
+  display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; vertical-align: -1px;
+}
+.key { margin-right: .4rem; }
+.swatch { margin: 0 .2rem 0 .5rem; }
+#years-legend { margin: .4rem 0 0; color: var(--muted); font-size: .75rem; }
+#years-tip {
+  position: absolute; z-index: 1; transform: translate(-50%, calc(-100% - 6px));
+  pointer-events: none; padding: .2rem .45rem; border-radius: 4px; white-space: nowrap;
+  background: var(--ink); color: var(--paper); font-size: .75rem;
+}
+
 #panel { --side: var(--supports); }
 #panel[data-side="refutes"] { --side: var(--refutes); }
 #panel[data-side="near_misses"] { --side: var(--near); }
@@ -198,15 +232,27 @@ mark {
 .empty { color: var(--muted); }
 .foot {
   margin: 2.5rem 0 0; color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums;
+  overflow-x: auto;
 }
+.foot table { border-collapse: collapse; margin: 0 0 1.25rem; }
+.foot caption { text-align: left; font-weight: 600; color: var(--soft); padding: 0 0 .3rem; }
+.foot th, .foot td {
+  padding: .2rem .9rem .2rem 0; text-align: right; white-space: nowrap;
+  border-bottom: 1px solid var(--rule);
+}
+.foot th { font-weight: 400; }
+.foot thead th { font-weight: 600; }
+.foot th[scope="row"], .foot td.model, .foot thead th:first-child, .foot thead th:nth-child(2) {
+  text-align: left;
+}
+.foot tfoot tr:first-child > * { border-top: 2px solid var(--rule); font-weight: 600; }
 </style>
 </head>
 <body>
 <main>
   <header class="masthead">
-    <h1>doculib</h1>
-    <p>Passages in the tuberculosis literature that support or refute a claim, each read by
-      a language model.</p>
+    <h1>DocuLib Evidence API</h1>
+    <hr>
     <details class="settings" id="settings">
       <summary class="plain">Settings</summary>
       <p class="help">Which model does each step. Saved in this browser; a claim asked again
@@ -216,8 +262,7 @@ mark {
       <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
       <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
       <label for="fresh">Skip the cache</label>
-      <span><input type="checkbox" id="fresh"> <span class="help">asks every step again at full price;
-        the new answers replace the stored ones. Off whenever the page loads.</span></span>
+      <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
       </div>
     </details>
   </header>
@@ -254,6 +299,12 @@ mark {
       <div id="summary-text"></div>
       <p id="summary-note" role="status"></p>
     </section>
+    <section id="years" hidden aria-labelledby="years-h">
+      <h2 id="years-h">Evidence by year</h2>
+      <div class="years-scroll"><table id="years-table" aria-describedby="years-legend"></table></div>
+      <p id="years-legend"></p>
+      <div id="years-tip" hidden></div>
+    </section>
     <div class="bar">
       <div role="tablist" aria-label="Evidence by side" id="tabs">
         <button type="button" role="tab" id="tab-supports" data-tab="supports" aria-controls="panel"
@@ -278,7 +329,7 @@ mark {
       </div>
     </div>
     <div id="panel" role="tabpanel" aria-labelledby="tab-supports" tabindex="0"></div>
-    <p id="foot" class="foot" hidden></p>
+    <div id="foot" class="foot" hidden></div>
   </section>
 </main>
 
@@ -344,10 +395,11 @@ try {
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
 let running = false, sortBy = "suggested";
 const openPapers = new Set();     // "<tab> <paper id>" groups showing every passage
-const wholePassages = new Set();  // passage ids showing the whole passage
+const shortPassages = new Set();  // passage ids showing the evidence only; the rest show all
 let numbered = [];                // numbered[n - 1] = {side, item}: the summary's sources
 let summaryText = "", summaryLabel = null, summaryNote = null, summarizing = false;
 let summaryAbort = null;
+let summaryRuns = [];             // {model, asked, usd, cached, ms}: each summary of this answer
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
@@ -358,11 +410,12 @@ function reset() {
   current = "supports";
   userPickedTab = showResults = false;
   openPapers.clear();
-  wholePassages.clear();
+  shortPassages.clear();
   numbered = [];
   if (summaryAbort) summaryAbort.abort();
   summaryText = "";
   summaryLabel = summaryNote = null;
+  summaryRuns = [];
   summarizing = false;
   errorLine.hidden = foot.hidden = true;
   setProgress(null);
@@ -611,6 +664,7 @@ function render() {
   renderTabs();
   keepFocus(panel, panelNodes);
   renderSummary();
+  renderYears();
   renderFoot();
 }
 
@@ -701,7 +755,7 @@ function paperNode(tab, [best, ...rest]) {
 
 // The one place an item becomes a node; `first` adds what belongs to the paper.
 function resultNode(item, first) {
-  const whole = wholePassages.has(item.passage_id);
+  const whole = !shortPassages.has(item.passage_id);
   return el("div", {
     className: "result" + (item.provisional ? " provisional" : ""),
     id: item.n ? `src-${item.n}` : null, tabindex: item.n ? "-1" : null,
@@ -713,8 +767,8 @@ function resultNode(item, first) {
     item.reason ? el("p", { className: "reason" }, "Near miss: " + item.reason) : null,
     flagNode(item),
     item.note
-      ? el("p", { className: "note" }, el("span", { className: "who" }, "The judge's note:"), " ",
-        item.note)
+      ? el("p", { className: "note" }, el("span", { className: "who" }, "DocuLib Reviewer's Note:"), " ",
+        el("strong", {}, item.note))
       : null,
     item.section ? el("p", { className: "where" }, "Section: " + item.section) : null,
     first ? paperLines(item) : null,
@@ -779,7 +833,7 @@ function passageToggle(item, whole) {
   return el("button", {
     type: "button", className: "toggle", "aria-expanded": String(whole),
     "data-key": "passage " + item.passage_id,
-    onclick: () => { toggleIn(wholePassages, item.passage_id); render(); },
+    onclick: () => { toggleIn(shortPassages, item.passage_id); render(); },
   }, label);
 }
 
@@ -811,17 +865,138 @@ function paperLines(item) {
   ];
 }
 
+const STEPS = [["claim", "Reads the claim"], ["search", "Searches the index"],
+  ["jev", "Jev filters"], ["judge", "Judges passages"]];
+const secs = (ms) => (ms == null ? "" : `${(ms / 1000).toFixed(1)} s`);
+// the model that answered, and the one asked for when a fallback answered in its place
+const servedAs = (served, asked) => (!asked || served === asked || served.startsWith(asked + "-")
+  ? served : `${served} (fallback for ${asked})`);
+
+function tableRow(cells, head = false) {  // the first cell names the row; the second the model
+  return el("tr", {}, cells.map((x, i) => (head ? el("th", { scope: "col" }, String(x))
+    : i === 0 ? el("th", { scope: "row" }, String(x))
+      : el("td", { className: i === 1 ? "model" : null }, String(x)))));
+}
+
+// What this question cost, by step and by the model that answered (a fallback named as one),
+// its summaries included; then what happened to its passages.
 function renderFoot() {
   if (!answer) return;
-  const c = answer.counts, t = answer.timing_ms, cost = answer.cost;
-  foot.textContent = `Session cost ${usd(sessionUsd)} · this question ${usd(cost.usd)}`
-    + ` (${usd(cost.usd_if_uncached)} with nothing cached) · ${(t.total / 1000).toFixed(1)} s`
-    + ` · ${c.retrieved} retrieved · Jev filtered and dropped`
-    + ` ${plural(c.dropped, "passage", "passages")} · ${c.neutral} neutral, ${c.refused} refused`
-    + (answer.models ? ` · claim read by ${answer.models.claim}` : "")
-    + ` · judged by ${answer.model_version}`;
+  const t = answer.timing_ms, by = answer.cost.by_stage || {}, c = answer.counts;
+  const rows = [];
+  let calls = 0;
+  for (const [step, name] of STEPS) {
+    const s = by[step];
+    if (!s) {  // the search runs on this server's own index: time, no bill
+      rows.push(tableRow([name, "local index", "", "", secs(t[step]), "\u2014"]));
+      continue;
+    }
+    const served = Object.entries(s.served || {});
+    if (!served.length) served.push([s.model || "", { usd: 0, calls: 0 }]);  // all from the cache
+    served.forEach(([model, x], i) => {
+      calls += x.calls;
+      rows.push(tableRow([i ? "" : name, servedAs(model, s.model), x.calls, i ? "" : s.cached,
+        i ? "" : secs(t[step]), usd(x.usd)]));
+    });
+  }
+  summaryRuns.forEach((r, i) => {
+    calls += r.cached ? 0 : 1;
+    rows.push(tableRow([i ? "" : "Writes the summary", servedAs(r.model, r.asked),
+      r.cached ? 0 : 1, r.cached ? 1 : 0, secs(r.ms), usd(r.usd)]));
+  });
+  if (summarizing) {
+    rows.push(tableRow([summaryRuns.length ? "" : "Writes the summary",
+      chosen("summary") || answer.models.summary, "", "", "", "writing"]));
+  }
+  const summaryUsd = summaryRuns.reduce((a, r) => a + r.usd, 0);
+  const summaryMs = summaryRuns.reduce((a, r) => a + r.ms, 0);
+  const cost = el("table", {}, el("caption", {}, "Cost and time"),
+    el("thead", {}, tableRow(["Step", "Model", "Calls", "From cache", "Time", "Cost"], true)),
+    el("tbody", {}, rows),
+    el("tfoot", {},
+      tableRow(["This question", "", calls, "", secs(t.total + summaryMs),
+        usd(answer.cost.usd + summaryUsd)]),
+      tableRow(["Its evidence with nothing cached", "", "", "", "",
+        usd(answer.cost.usd_if_uncached)]),
+      tableRow(["Cumulative Session Cost", "", "", "", "", usd(sessionUsd)])));
+  const stats = [["Retrieved", c.retrieved], ["Dropped by Jev", c.dropped],
+    ["Sent to the judge", c.retrieved - c.dropped], ["Supports", c.supports],
+    ["Refutes", c.refutes], ["Near misses", c.near_misses], ["Neutral", c.neutral],
+    ["Refused", c.refused], ["Not judged", c.claude_failed], ["Jev failed", c.jev_failed]];
+  const passages = el("table", {}, el("caption", {}, "Passages"),
+    el("thead", {}, tableRow(stats.map(([k]) => k), true)),
+    el("tbody", {}, el("tr", {}, stats.map(([, v]) => el("td", {}, String(v))))));
+  foot.replaceChildren(cost, passages);
   foot.hidden = false;
 }
+
+// ---- evidence by year: the papers on each side in each year of publication, as a heat map
+
+const YEAR_SIDES = [["supports", "Supports", "supporting"], ["refutes", "Refutes", "refuting"]];
+// one hue per side, light to dark by count (bright to dim on a dark surface); grey is none
+const yearShade = (color, n, max) => (n
+  ? `background: color-mix(in oklab, ${color} ${Math.round(25 + 75 * n / max)}%, var(--surface))`
+  : "background: var(--chip)");
+
+function renderYears() {
+  const box = $("years");
+  const tally = {};  // side -> year -> {papers: Set, passages}
+  const undated = new Set();
+  let lo = Infinity, hi = -Infinity;
+  for (const [side] of YEAR_SIDES) {
+    tally[side] = new Map();
+    for (const item of answer ? lists[side] : []) {  // judged items only: the final lists
+      const y = item.paper.year;
+      if (!y) { undated.add(item.paper.id); continue; }
+      lo = Math.min(lo, y);
+      hi = Math.max(hi, y);
+      if (!tally[side].has(y)) tally[side].set(y, { papers: new Set(), passages: 0 });
+      tally[side].get(y).papers.add(item.paper.id);
+      tally[side].get(y).passages += 1;
+    }
+  }
+  box.hidden = lo > hi;
+  if (box.hidden) return;
+  const years = Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+  const max = Math.max(...YEAR_SIDES.flatMap(([side]) =>
+    [...tally[side].values()].map((t) => t.papers.size)));
+  // label the ends and every fifth year, the rest for screen readers only
+  const labelled = (y, i) => years.length <= 12 || i === 0 || i === years.length - 1
+    || (y % 5 === 0 && i > 1 && i < years.length - 2);
+  const head = el("tr", {}, el("td"), years.map((y, i) => el("th", { scope: "col" },
+    labelled(y, i) ? String(y) : el("span", { className: "sr-only" }, String(y)))));
+  const rows = YEAR_SIDES.map(([side, name, adjective]) => el("tr", {},
+    el("th", { scope: "row" }, el("span", { className: "key", style: `background: var(--${side})` }),
+      name),
+    years.map((y) => {
+      const t = tally[side].get(y), n = t ? t.papers.size : 0;
+      const tip = `${y}: ${plural(n, adjective + " paper", adjective + " papers")}`
+        + (t && t.passages > n ? `, ${t.passages} passages` : "");
+      return el("td", { style: yearShade(`var(--${side})`, n, max), "data-tip": tip },
+        el("span", { className: "sr-only" }, String(n)));
+    })));
+  const table = $("years-table");
+  table.style.minWidth = `calc(6rem + ${years.length * 12}px)`;
+  table.replaceChildren(el("thead", {}, head), el("tbody", {}, rows));
+  const steps = [...new Set([1, Math.ceil(max / 2), max])];
+  $("years-legend").replaceChildren("Papers that year: ",
+    el("span", { className: "swatch", style: yearShade("", 0, max) }), "none",
+    ...steps.flatMap((n) => [el("span", { className: "swatch", style: yearShade("var(--ink)", n, max) }),
+      String(n)]),
+    undated.size ? ` · ${plural(undated.size, "undated paper", "undated papers")} not shown` : "");
+}
+
+// one tooltip for every cell, placed above the cell the pointer is on
+$("years-table").addEventListener("pointerover", (e) => {
+  const cell = e.target.closest("td[data-tip]"), tip = $("years-tip");
+  tip.hidden = !cell;
+  if (!cell) return;
+  tip.textContent = cell.dataset.tip;
+  const at = $("years").getBoundingClientRect(), r = cell.getBoundingClientRect();
+  tip.style.left = `${r.left - at.left + r.width / 2}px`;
+  tip.style.top = `${r.top - at.top}px`;
+});
+$("years-table").addEventListener("pointerleave", () => { $("years-tip").hidden = true; });
 
 // ---- the summary
 
@@ -858,6 +1033,7 @@ async function summarize() {
   const sources = numberSources();
   if (!sources.length) return;
   const abort = summaryAbort = new AbortController();
+  const asked = chosen("summary") || answer.models.summary, t0 = performance.now();
   summaryText = "";
   summaryNote = { text: "writing the summary", bad: false };
   summarizing = true;
@@ -881,6 +1057,8 @@ async function summarize() {
         else if (ev.event === "label") summaryLabel = ev.label;
         else if (ev.event === "done") {
           summaryNote = { text: summaryCost(ev), bad: false };
+          summaryRuns.push({ model: ev.model, asked, usd: ev.cost_usd || 0, cached: ev.cached,
+            ms: performance.now() - t0 });
           spend(ev.cost_usd);
         }
         else {
@@ -998,12 +1176,13 @@ async function loadModels() {
   try {
     const response = await fetch("/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
-    const { models, defaults } = await response.json();
+    const { models, defaults, steps } = await response.json();
     for (const box of modelBoxes) {
       const step = box.dataset.step;
       const price = (m) => ` · $${m.usd_per_million.input} / $${m.usd_per_million.output}`
         + " per 1M tokens";
-      box.replaceChildren(...models.flatMap((m) => [
+      const offered = (m) => !steps || steps[step].includes(m.id);
+      box.replaceChildren(...models.filter(offered).flatMap((m) => [
         el("option", { value: m.id },
           `${m.id}${m.id === defaults[step] ? " (server default)" : ""}${price(m)}`),
         ...(step === "summary" && HIGH_EFFORT.includes(m.id)

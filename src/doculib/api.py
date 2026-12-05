@@ -19,14 +19,23 @@ from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib.claims import ClaimError
-from doculib.config import CLAIM_MODEL, DB, EFFORT, JUDGE_MODEL, PAPERS, PRICE, SUMMARY_MODEL
+from doculib.config import (
+    CLAIM_MODEL,
+    DB,
+    EFFORT,
+    JUDGE_MODEL,
+    PAPERS,
+    PRICE,
+    STEP_MODELS,
+    SUMMARY_MODEL,
+)
 from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
-from doculib.summary import Model, SummaryRequest, summarize
+from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
@@ -44,8 +53,8 @@ class SupportRequest(BaseModel):
     edition: Edition = "personal"
     limit: int = Field(25, ge=1, le=200)
     include_context: bool = False
-    claim_model: Model | None = None  # the server's setting when absent
-    judge_model: Model | None = None
+    claim_model: step_model("claim") | None = None  # the server's setting when absent
+    judge_model: step_model("judge") | None = None
     fresh: bool = False  # skip the cache: ask every step again, store the answers in its place
 
     def models(self) -> dict:
@@ -244,6 +253,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         """The models a request may choose, their price, and the server's settings."""
         return {"models": [{"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m]))}
                            for m in EFFORT],
+                "steps": STEP_MODELS,
                 "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL}}
 
     @app.post("/claims/support")

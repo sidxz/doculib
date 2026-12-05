@@ -224,6 +224,9 @@ def test_a_summary_request_chooses_its_model_and_keeps_its_cache_key(con):
             == SummaryRequest(**REQ, model="gpt-6-luna").model_dump_json())
     with pytest.raises(ValueError, match="cannot run gpt-9-mega"):
         SummaryRequest(**REQ, model="gpt-9-mega")
+    with pytest.raises(ValueError, match="cannot run gpt-6.1-terra for the summary"):
+        SummaryRequest(**REQ, model="gpt-6.1-terra")
+    assert SummaryRequest(**REQ, model="gpt-6.2-astra").model == "gpt-6.2-astra"
 
 
 def test_a_fresh_summary_is_written_again_and_replaces_the_stored_one(con):

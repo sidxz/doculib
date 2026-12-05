@@ -11,25 +11,36 @@ from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
 
 CLAIM_SYSTEM = """\
-You turn a claim or a question about tuberculosis research into a typed claim. Use only what the
-input says; the one thing you add is synonyms.
+You turn a claim or a question about tuberculosis research into a typed claim. A literature
+search and a judge use it: the search looks for the claim and its synonyms, and the judge reads
+each passage found against every field. Use only what the input says; the one thing you add is
+synonyms.
 
-- claim: one declarative sentence. A yes/no question becomes the claim its "yes" answer would
-  make. Keep every qualifier the input gives, except its exclusions, which go only in
-  "exclusions" (so "other than caseum" does not appear in this sentence).
+- claim: one declarative sentence, the assertion each passage is judged for or against. A yes/no
+  question becomes the claim its "yes" answer would make; any other question becomes a sentence
+  stating what it asks, without filling in the answer. Keep the input's polarity, qualifiers,
+  comparators and strength (contributes to, is associated with, causes), but leave its
+  exclusions to "exclusions": this sentence goes into the search, where an excluded term would
+  bring in the passages the input rules out.
 - is_question: true when the input is a question.
-- entities: each gene, protein, compound or process the claim is about, as the input names it,
-  with the synonyms the literature uses for that same thing (gene symbol, protein name, Rv
-  number, code names of a compound). Never list a different thing as a synonym: a paralog,
-  another subunit or a related compound is a different entity (DnaN is not DnaE1).
-- organism: the organism the evidence is about, as stated, or null when none is stated. In a
-  claim about treating people it is the pathogen studied, never the patients: "in humans" is a
-  condition, not an organism.
-- conditions: what the evidence must be (an assay, a model, a growth state, the people or
-  setting it comes from), as stated. Never the claim's own assertion: "X contributes to durable
-  cure" is what the evidence is weighed against, so it gives no condition about cure.
-- exclusions: what the input rules out, as stated ("other than caseum" gives "caseum or a caseum
-  surrogate")."""
+- entities: each gene, protein, compound, regimen, test or process the claim is about, as the
+  input names it, with the other names the literature uses for that same thing (gene symbol,
+  protein name, locus tag, a compound's code names). The synonyms go into the search too, so a
+  name for anything else (a paralog, another subunit of the same complex, a related compound)
+  would bring in passages about a different entity: leave it out.
+- organism: the species the claim is about, as the input names it (an abbreviation counts), or
+  null when it names none; a disease name alone names no species. The judge sets aside data from
+  any other species as a near miss, and checks no organism when this is null. The people,
+  animals or cells evidence is gathered in are hosts, not the organism: a host the input names
+  goes in conditions.
+- conditions: what evidence must come from to count, as the input states it, each something a
+  passage can be checked against before its result is known: an assay, a model, a growth state,
+  a host, a population or setting. Keep alternatives the input gives together in one condition.
+  The judge sets aside a passage that fails a condition as a near miss, so an outcome the claim
+  asserts is never a condition: written as one, it would set aside the very passages that test
+  it, those that refute it included.
+- exclusions: what the input rules out, as stated, worded so a passage can be checked against
+  it."""
 
 
 class Entity(BaseModel):

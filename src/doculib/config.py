@@ -50,29 +50,39 @@ def provider(model: str) -> Literal["anthropic", "openai"]:
 
 
 CLAIM_MODEL = setting("DOCULIB_CLAIM_MODEL", "claude-opus-5-5")
-JUDGE_MODEL = setting("DOCULIB_JUDGE_MODEL", "claude-opus-5-5")
+JUDGE_MODEL = setting("DOCULIB_JUDGE_MODEL", "gpt-6-luna")
 SUMMARY_MODEL, SUMMARY_EFFORT = setting("DOCULIB_SUMMARY_MODEL", "claude-opus-5-5"), "medium"
 REFERENCE_MODEL = "claude-opus-5-5"
 CANDIDATE_MODEL = "claude-haiku-5-5"
-EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium", "gpt-6-luna": "medium"}
+EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium", "gpt-6-luna": "medium",
+          "gpt-6.1-terra": "medium", "gpt-6.2-sol": "medium", "gpt-6.2-astra": "medium"}
 PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50),
          "claude-opus-5": (5.0, 25.0), "claude-opus-4-8": (5.0, 25.0),
-         "gpt-6-luna": (0.10, 0.50)}  # $/1M in, out; batch halves
-def runnable(model: str) -> str:
-    """The model, if doculib can run it: a provider and an effort row; else ValueError."""
+         "gpt-6-luna": (0.10, 0.50), "gpt-6.1-terra": (1.0, 5.0), "gpt-6.2-sol": (2.0, 10.0),
+         "gpt-6.2-astra": (8.0, 40.0)}  # $/1M in, out, under 272K input; batch halves
+# the models each step may use, in the order the page lists them
+_EVERY_STEP = ("claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna")
+STEP_MODELS = {"claim": _EVERY_STEP, "judge": (*_EVERY_STEP, "gpt-6.2-sol", "gpt-6.1-terra"),
+               "summary": (*_EVERY_STEP, "gpt-6.2-astra", "gpt-6.2-sol")}
+def runnable(model: str, step: str | None = None) -> str:
+    """The model, if doculib can run it (a provider and an effort row) and `step`, when given,
+    may use it; else ValueError."""
+    may = STEP_MODELS[step] if step else tuple(EFFORT)
     try:
         provider(model)
-        if model not in EFFORT:
+        if model not in EFFORT or model not in may:
             raise ValueError
     except ValueError:
-        raise ValueError(f"doculib cannot run {model}; it runs {', '.join(EFFORT)}") from None
+        where = f" for the {step}" if step else ""
+        raise ValueError(f"doculib cannot run {model}{where}; it runs {', '.join(may)}") from None
     return model
 
 
-for _name, _model in (("DOCULIB_CLAIM_MODEL", CLAIM_MODEL), ("DOCULIB_JUDGE_MODEL", JUDGE_MODEL),
-                      ("DOCULIB_SUMMARY_MODEL", SUMMARY_MODEL)):
+for _name, _model, _step in (("DOCULIB_CLAIM_MODEL", CLAIM_MODEL, "claim"),
+                             ("DOCULIB_JUDGE_MODEL", JUDGE_MODEL, "judge"),
+                             ("DOCULIB_SUMMARY_MODEL", SUMMARY_MODEL, "summary")):
     try:
-        runnable(_model)
+        runnable(_model, _step)
     except ValueError as e:
         raise ValueError(f"{_name}={_model}: {e}") from None
 CLAUDE_WORKERS = 16
