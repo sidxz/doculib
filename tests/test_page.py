@@ -32,3 +32,12 @@ def test_the_page_names_the_judge_not_claude():
     assert "judged by" in render_foot[:render_foot.index("\n}\n")]
     assert not re.search(r"Claude's note|as Claude rates it|each read by\s+Claude"
                          r"|Claude has not given|Claude marked no evidence", html)
+
+
+def test_the_page_lets_a_person_choose_each_steps_model():
+    html = PAGE.read_text(encoding="utf-8")
+    for step in ("claim", "judge", "summary"):
+        assert f'id="{step}-model" data-step="{step}"' in html
+    assert 'fetch("/models")' in html
+    assert 'claim_model: chosen("claim"), judge_model: chosen("judge")' in html
+    assert 'model: chosen("summary")' in html

@@ -58,15 +58,23 @@ EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium", "gpt-6-luna":
 PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50),
          "claude-opus-5": (5.0, 25.0), "claude-opus-4-8": (5.0, 25.0),
          "gpt-6-luna": (0.10, 0.50)}  # $/1M in, out; batch halves
+def runnable(model: str) -> str:
+    """The model, if doculib can run it: a provider and an effort row; else ValueError."""
+    try:
+        provider(model)
+        if model not in EFFORT:
+            raise ValueError
+    except ValueError:
+        raise ValueError(f"doculib cannot run {model}; it runs {', '.join(EFFORT)}") from None
+    return model
+
+
 for _name, _model in (("DOCULIB_CLAIM_MODEL", CLAIM_MODEL), ("DOCULIB_JUDGE_MODEL", JUDGE_MODEL),
                       ("DOCULIB_SUMMARY_MODEL", SUMMARY_MODEL)):
     try:
-        provider(_model)
-        if _model not in EFFORT:
-            raise ValueError
-    except ValueError:
-        raise ValueError(f"{_name}={_model} names a model doculib cannot run; it runs"
-                         f" {', '.join(EFFORT)}") from None
+        runnable(_model)
+    except ValueError as e:
+        raise ValueError(f"{_name}={_model}: {e}") from None
 CLAUDE_WORKERS = 16
 JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"
 JEV_WORKERS = 32

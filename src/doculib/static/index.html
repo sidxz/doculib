@@ -40,6 +40,10 @@ button, select, textarea { font: inherit; color: inherit; }
 
 .masthead h1 { font: 650 1.05rem/1.2 var(--sans); margin: 0; }
 .masthead p { margin: .15rem 0 1.5rem; color: var(--muted); }
+.settings { margin: -1rem 0 1.5rem; }
+.settings[open] { display: grid; grid-template-columns: max-content minmax(0, 22rem); gap: .4rem .75rem; align-items: center; }
+.settings summary { justify-self: start; list-style: none; }
+.settings .help { grid-column: 1 / -1; margin: .25rem 0; }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
@@ -173,6 +177,14 @@ mark {
     <h1>doculib</h1>
     <p>Passages in the tuberculosis literature that support or refute a claim, each read by
       a language model.</p>
+    <details class="settings" id="settings">
+      <summary class="plain">Settings</summary>
+      <p class="help">Which model does each step. Saved in this browser; a claim asked again
+        with another model is read afresh, at that model's price.</p>
+      <label for="claim-model">Reads the claim</label> <select id="claim-model" data-step="claim"></select>
+      <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
+      <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
+    </details>
   </header>
 
   <form id="ask">
@@ -278,6 +290,8 @@ const announcer = $("announce");
 const results = $("results"), panel = $("panel"), foot = $("foot"), sortBox = $("sort");
 const summarizeButton = $("summarize"), summaryBox = $("summary");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
+const modelBoxes = [...document.querySelectorAll("#settings select")];
+const SAVED_MODELS = "doculib.models";
 
 // The state; render() redraws the page from it.
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
@@ -410,7 +424,8 @@ async function ask(claim) {
   try {
     const response = await fetch("/claims/support/stream", {
       method: "POST", headers: JSON_HEADERS,
-      body: JSON.stringify({ claim, include_context: true, limit: 200 }),
+      body: JSON.stringify({ claim, include_context: true, limit: 200,
+        claim_model: chosen("claim"), judge_model: chosen("judge") }),
     });
     if (!response.ok) {
       ended = true;
@@ -740,6 +755,7 @@ function renderFoot() {
   foot.textContent = `this ask ${usd(cost.usd)} · ${usd(cost.usd_if_uncached)} with nothing cached`
     + ` · ${(t.total / 1000).toFixed(1)} s · ${c.retrieved} retrieved, ${c.dropped} dropped,`
     + ` ${c.neutral} neutral, ${c.refused} refused`
+    + (answer.models ? ` · claim read by ${answer.models.claim}` : "")
     + ` · judged by ${answer.model_version}`;
   foot.hidden = false;
   const g = answer.gate;
@@ -792,7 +808,7 @@ async function summarize() {
   try {
     const response = await fetch("/claims/summarize", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
-      body: JSON.stringify({ claim: answer.claim, sources }),
+      body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary") }),
     });
     if (!response.ok) {
       const detail = await replyDetail(response);
@@ -872,6 +888,48 @@ function jumpTo(n) {
 }
 
 // ---- wiring
+
+// ---- settings: which model does each step
+
+function chosen(step) {  // null leaves the step to the server's setting
+  const box = modelBoxes.find((b) => b.dataset.step === step);
+  return box && box.value ? box.value : null;
+}
+
+async function loadModels() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(SAVED_MODELS)) || {};
+  } catch {
+    saved = {};
+  }
+  try {
+    const response = await fetch("/models");
+    if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
+    const { models, defaults } = await response.json();
+    for (const box of modelBoxes) {
+      const step = box.dataset.step;
+      box.replaceChildren(...models.map((m) => el("option", { value: m.id },
+        `${m.id}${m.id === defaults[step] ? " (server default)" : ""}`
+        + ` · $${m.usd_per_million.input} / $${m.usd_per_million.output} per 1M tokens`)));
+      box.value = models.some((m) => m.id === saved[step]) ? saved[step] : defaults[step];
+    }
+  } catch (err) {
+    console.error(err);  // the server's settings apply; there is nothing to choose
+    $("settings").hidden = true;
+  }
+}
+
+$("settings").addEventListener("change", () => {
+  try {
+    localStorage.setItem(SAVED_MODELS, JSON.stringify(
+      Object.fromEntries(modelBoxes.map((b) => [b.dataset.step, b.value]))));
+  } catch (err) {
+    console.error(err);  // not saved, still used for this page
+  }
+});
+
+loadModels();
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();

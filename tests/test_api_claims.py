@@ -23,7 +23,6 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from doculib import api
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
-from doculib.judge import judge, judge_events
 from doculib.llm import ModelError, make_call
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
@@ -93,10 +92,36 @@ def test_the_answer_names_the_model_of_each_step(claims_app):
                            "summary": "claude-opus-5-5"}
 
 
+def test_a_request_chooses_its_claim_and_judge_models(claims_app):
+    fake = FakeClaude(answer)
+    r = TestClient(claims_app(call=fake)).post(
+        "/claims/support", json=ASK | {"claim_model": "claude-haiku-5-5", "judge_model": "gpt-6-luna"})
+    assert r.status_code == 200
+    assert [p["model"] for p in fake.calls if p not in verdict_calls(fake)] == ["claude-haiku-5-5"]
+    assert {p["model"] for p in verdict_calls(fake)} == {"gpt-6-luna"}
+    assert r.json()["model_version"] == "gpt-6-luna"
+    assert r.json()["models"] == {"claim": "claude-haiku-5-5", "judge": "gpt-6-luna",
+                                  "summary": "claude-opus-5-5"}
+
+
+@pytest.mark.parametrize("field", ["claim_model", "judge_model"])
+def test_a_model_doculib_cannot_run_is_refused_before_any_call(claims_app, field):
+    fake = FakeClaude(answer)
+    r = TestClient(claims_app(call=fake)).post("/claims/support", json=ASK | {field: "gpt-9-mega"})
+    assert r.status_code == 422 and "cannot run gpt-9-mega" in r.text and fake.calls == []
+
+
+def test_the_models_a_page_may_choose_are_listed(claims_app):
+    r = TestClient(claims_app()).get("/models").json()
+    assert {m["id"] for m in r["models"]} == {"claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna"}
+    assert {"id": "gpt-6-luna", "usd_per_million": {"input": 0.10, "output": 0.50}} in r["models"]
+    assert r["defaults"] == {"claim": "claude-opus-5-5", "judge": "claude-opus-5-5",
+                             "summary": "claude-opus-5-5"}
+
+
 def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
     luna, asked = "gpt-6-luna", []
-    monkeypatch.setattr("doculib.judge.parse_claim", partial(parse_claim, model=luna))
-    monkeypatch.setattr("doculib.api.judge", partial(judge, model=luna))
+    monkeypatch.setattr("doculib.api.JUDGE_MODEL", luna)
     monkeypatch.setattr("doculib.api.CLAIM_MODEL", luna)
     monkeypatch.setattr("doculib.api.SUMMARY_MODEL", luna)
 
@@ -188,8 +213,7 @@ def test_a_missing_key_is_a_503(claims_app, monkeypatch):
                                            ("claude-opus-5-5", "ANTHROPIC_API_KEY")])
 def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(claims_app, monkeypatch,
                                                                        model, key):
-    monkeypatch.setattr("doculib.api.judge", partial(judge, model=model))
-    monkeypatch.setattr("doculib.api.judge_events", partial(judge_events, model=model))
+    monkeypatch.setattr("doculib.api.JUDGE_MODEL", model)
     monkeypatch.delenv(key)
     monkeypatch.setattr("anthropic.lib.credentials.default_credentials",
                         lambda **kw: None)  # and no `ant auth login` profile either

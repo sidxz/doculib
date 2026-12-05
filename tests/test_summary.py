@@ -211,3 +211,16 @@ def test_any_other_failure_ends_on_the_fixed_500_line_and_closes_the_connection(
     assert kw == {"check_same_thread": False}
     with pytest.raises(sqlite3.ProgrammingError):
         c.execute("SELECT 1")
+
+
+def test_a_summary_request_chooses_its_model_and_keeps_its_cache_key(con):
+    fake = answering()
+    events = run(con, fake, REQ | {"model": "gpt-6-luna"})
+    assert fake.calls[0]["model"] == "gpt-6-luna" and events[-1][0] == "done"
+    assert con.execute("SELECT model FROM decisions WHERE stage = 'summary'").fetchall() == [
+        ("gpt-6-luna",)]
+    # the model is not part of the request's sha: summaries cached before it could be chosen
+    assert (SummaryRequest(**REQ).model_dump_json()
+            == SummaryRequest(**REQ, model="gpt-6-luna").model_dump_json())
+    with pytest.raises(ValueError, match="cannot run gpt-9-mega"):
+        SummaryRequest(**REQ, model="gpt-9-mega")

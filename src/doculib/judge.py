@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 
 from doculib.claims import Claim, claim_key, claim_sha, parse_claim, search_query
-from doculib.config import CANDIDATES, DB, DROP, DROP_VALIDATED, JUDGE_MODEL, PAPERS
+from doculib.config import CANDIDATES, CLAIM_MODEL, DB, DROP, DROP_VALIDATED, JUDGE_MODEL, PAPERS
 from doculib.decisions import costs, get, open_decisions
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
 from doculib.llm import Call, load_env, make_call
@@ -113,13 +113,14 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
 
 def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
                  http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
+                 claim_model: str = CLAIM_MODEL,
                  drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
                  db_path: Path = DB, root: Path = PAPERS) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
     verdict lands; ("done", Judgement)."""
     since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
-    claim = parse_claim(con, call, text)
+    claim = parse_claim(con, call, text, claim_model)
     t.append(time.perf_counter())
     yield "claim", claim
     cands = candidates(search_fn(search_query(claim), edition, limit), edition, db_path, root)
@@ -164,7 +165,7 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
     ms = [round((b - a) * 1000) for a, b in itertools.pairwise(t)]
     timing = dict(zip(("claim", "search", "jev", "judge"), ms)) | {
         "total": round((t[-1] - t[0]) * 1000)}
-    by_stage = {"claim": costs(con, [claim_key(text)], since),
+    by_stage = {"claim": costs(con, [claim_key(text, claim_model)], since),
                 "jev": costs(con, [jev_key(cs, c) for c in cands], since),
                 "judge": costs(con, [verdict_key(model, cs, c) for c in kept], since)}
     cost = {k: round(sum(s[k] for s in by_stage.values()), 6) for k in ("usd", "usd_if_uncached")}
@@ -176,12 +177,13 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
 
 def judge(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
           http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
+          claim_model: str = CLAIM_MODEL,
           drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
           db_path: Path = DB, root: Path = PAPERS) -> Judgement:
     """The Judgement that ends judge_events."""
     *_, (_, judgement) = judge_events(text, edition, con=con, search_fn=search_fn, http=http,
-                                      call=call, model=model, drop=drop, limit=limit,
-                                      db_path=db_path, root=root)
+                                      call=call, model=model, claim_model=claim_model, drop=drop,
+                                      limit=limit, db_path=db_path, root=root)
     return judgement
 
 

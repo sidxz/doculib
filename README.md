@@ -53,6 +53,12 @@ today `claude-opus-5-5`, `claude-haiku-5-5` and `gpt-6-luna`; any other name sto
 at start, naming the setting. Once any setting names a `gpt-` model, put `OPENAI_API_KEY` in the
 env file too.
 
+These settings are the server's defaults. The page's Settings panel picks the model of each
+step for that browser, and a request can do the same: `claim_model` and `judge_model` in the
+body of `POST /claims/support` (and its `/stream`), `model` in `POST /claims/summarize`.
+`GET /models` lists the names a request may use, their prices and the server's defaults; any
+other name is a 422.
+
 Every paid model call is recorded in the `calls` table whatever came back, so an answer's
 `cost.usd` also counts the calls that were refused, cut off or failed.
 

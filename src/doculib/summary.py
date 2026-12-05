@@ -5,11 +5,11 @@ import re
 import sqlite3
 import time
 from collections.abc import Generator
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
-from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL
+from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL, runnable
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import StreamCall, cost
 
@@ -39,6 +39,7 @@ FIELDS = {"reason": "near miss because", "title": "title", "authors": "authors",
           "journal": "journal", "year": "year", "design": "design",
           "evidence_kind": "evidence kind"}
 _TAG = re.compile(r"<(\s*/?\s*)(source|claim)", re.IGNORECASE)
+Model = Annotated[str, AfterValidator(runnable)]  # a model doculib can run; else a 422
 
 
 class Source(BaseModel):
@@ -58,6 +59,9 @@ class Source(BaseModel):
 class SummaryRequest(BaseModel):
     claim: str = Field(min_length=3, max_length=590)
     sources: list[Source] = Field(min_length=1, max_length=120)
+    # the model to write it, if not the server's; outside the request's sha, so a summary cached
+    # before models could be chosen keeps its key
+    model: Model | None = Field(None, exclude=True)
 
     @field_validator("claim", mode="before")
     @classmethod
@@ -89,7 +93,7 @@ def user_text(req: SummaryRequest) -> str:
 
 
 def summary_params(req: SummaryRequest) -> dict:
-    return {"model": SUMMARY_MODEL, "max_tokens": 16000, "system": SUMMARY_SYSTEM,
+    return {"model": req.model or SUMMARY_MODEL, "max_tokens": 16000, "system": SUMMARY_SYSTEM,
             "messages": [{"role": "user", "content": user_text(req)}],
             "thinking": {"type": "adaptive"}, "output_config": {"effort": SUMMARY_EFFORT}}
 
@@ -100,9 +104,10 @@ PROBE = SummaryRequest(claim="<claim>", sources=[Source(
     design="d", evidence_kind="e", reason="r", retracted=True)])
 
 
-def prompt_sha() -> str:
+def prompt_sha(model: str = SUMMARY_MODEL) -> str:
     """Over everything a request sends except the request's own content."""
-    return sha(json.dumps(summary_params(PROBE), sort_keys=True))
+    return sha(json.dumps(summary_params(PROBE.model_copy(update={"model": model})),
+                          sort_keys=True))
 
 
 PROMPT_SHA = prompt_sha()
@@ -111,7 +116,8 @@ PROMPT_SHA = prompt_sha()
 def summarize(con: sqlite3.Connection, stream_call: StreamCall,
               req: SummaryRequest) -> Generator[tuple[str, object], None, None]:
     """("delta", text) as Claude writes, then ("done", cost) or ("error", why); cached on req."""
-    key = Key("summary", SUMMARY_MODEL, PROMPT_SHA, sha(req.model_dump_json()))
+    model = req.model or SUMMARY_MODEL
+    key = Key("summary", model, prompt_sha(model), sha(req.model_dump_json()))
     if (hit := get(con, key)) is not None:
         yield "delta", hit["response"]["text"]
         yield "done", {"cost_usd": 0.0, "cached": True,
@@ -126,7 +132,7 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
             pieces.append(x)
             yield "delta", x
     text = "".join(pieces)
-    latency, usd = time.perf_counter() - t0, cost(SUMMARY_MODEL, info)
+    latency, usd = time.perf_counter() - t0, cost(model, info)
     finished = text and info["stop_reason"] == "end_turn"  # both providers' word for finished
     outcome = ("refused" if info["refusal"] else "answer" if finished
                else "cut_off" if info["stop_reason"] == "max_tokens" else "error")

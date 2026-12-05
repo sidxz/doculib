@@ -19,14 +19,14 @@ from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib.claims import ClaimError
-from doculib.config import CLAIM_MODEL, DB, PAPERS, SUMMARY_MODEL
+from doculib.config import CLAIM_MODEL, DB, EFFORT, JUDGE_MODEL, PAPERS, PRICE, SUMMARY_MODEL
 from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
-from doculib.summary import SummaryRequest, summarize
+from doculib.summary import Model, SummaryRequest, summarize
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
@@ -43,6 +43,13 @@ class SupportRequest(BaseModel):
     edition: Edition = "personal"
     limit: int = Field(25, ge=1, le=200)
     include_context: bool = False
+    claim_model: Model | None = None  # the server's setting when absent
+    judge_model: Model | None = None
+
+    def models(self) -> dict:
+        """judge's keyword arguments for the models this request chose."""
+        return {"claim_model": self.claim_model or CLAIM_MODEL,
+                "model": self.judge_model or JUDGE_MODEL}
 
 
 def evidence(item: Item, include_context: bool, root: Path) -> dict:
@@ -66,7 +73,8 @@ def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
     """The answer to POST /claims/support: each list cut to the limit, the counts before the cut."""
     return {"id": uuid.uuid4().hex, "object": "claim_evidence", "claim": req.claim,
             "typed_claim": j.claim.model_dump(), "edition": req.edition, "model_version": j.model,
-            "models": {"claim": CLAIM_MODEL, "judge": j.model, "summary": SUMMARY_MODEL},
+            "models": {"claim": req.models()["claim_model"], "judge": j.model,
+                       "summary": SUMMARY_MODEL},
             "gate": j.gate,
             "counts": {"retrieved": j.counts["candidates"]}
             | {k: v for k, v in j.counts.items() if k != "candidates"},
@@ -225,12 +233,19 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         return {"meta": paper_dict(r), "blocks": read_blocks(paper_id, root),
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
 
+    @app.get("/models")
+    def models_endpoint() -> dict:
+        """The models a request may choose, their price, and the server's settings."""
+        return {"models": [{"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m]))}
+                           for m in EFFORT],
+                "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL}}
+
     @app.post("/claims/support")
     def support_endpoint(req: SupportRequest) -> dict:
         kw = judging()  # before the connection, so nothing leaks when building fails
         con = open_decisions(db_path, check_same_thread=False)
         try:
-            j = judge(req.claim, req.edition, con=con, **kw)
+            j = judge(req.claim, req.edition, con=con, **kw, **req.models())
         except FAILURES as e:
             raise HTTPException(*failure(e)) from e
         finally:
@@ -242,7 +257,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         kw = judging()
         # used by several threads in turn: the pool workers that step the body, then maybe CLEANUP
         con = open_decisions(db_path, check_same_thread=False)
-        events = judge_events(req.claim, req.edition, con=con, **kw)
+        events = judge_events(req.claim, req.edition, con=con, **kw, **req.models())
         return StreamingResponse(support_lines(events, con, req, root),
                                  media_type="application/x-ndjson")
 
