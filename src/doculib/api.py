@@ -1,4 +1,4 @@
-"""GET /search, GET /papers/{id}, and POST /claims/support as JSON or as a stream of events."""
+"""GET /search, GET /papers/{id}, POST /claims/support (JSON or events), POST /claims/summarize."""
 
 import json
 import logging
@@ -24,8 +24,9 @@ from doculib.db import connect
 from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, judge, judge_events
-from doculib.llm import Call, anthropic_client, call_claude, load_env
+from doculib.llm import Call, StreamCall, anthropic_client, call_claude, load_env, stream_claude
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
+from doculib.summary import SummaryRequest, summarize
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
@@ -125,9 +126,30 @@ def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
     _release(events, con)
 
 
+def summary_lines(events: Iterator[tuple[str, object]], con: sqlite3.Connection) -> Iterator[str]:
+    """summarize's events as NDJSON lines; it ends on `done` or on an `error` line."""
+    try:
+        for name, x in events:
+            if name == "delta":
+                yield _line(event="delta", text=x)
+            elif name == "done":
+                yield _line(event="done", **x)
+            else:
+                yield _line(event="error", status=422 if x.startswith("refused") else 502,
+                            detail=x)
+    except FAILURES as e:
+        status, detail = failure(e)
+        yield _line(event="error", status=status, detail=detail)
+    except Exception:  # as in support_lines: the contract's last line, the cause in the log
+        log.exception("summary stream")
+        yield _line(event="error", status=500, detail="internal error; see the server log")
+    finally:
+        con.close()
+
+
 def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS,
                call: Call | None = None, http: httpx.Client | None = None,
-               stream_call=None) -> FastAPI:
+               stream_call: StreamCall | None = None) -> FastAPI:
     app = FastAPI(title="doculib")
     real: dict = {}
     lock = threading.Lock()
@@ -143,12 +165,22 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
     def judging() -> dict:
         """judge's keyword arguments; the real Claude and Jev clients are built once, if needed."""
         with lock:
-            if not real:
+            if "call" not in real:
                 if call is None or http is None:
                     load_env()
                 real["call"] = call or partial(call_claude, anthropic_client())
                 real["http"] = http or httpx.Client(timeout=30)
-        return {"search_fn": searcher(), "db_path": db_path, "root": root, **real}
+        return {"search_fn": searcher(), "db_path": db_path, "root": root,
+                "call": real["call"], "http": real["http"]}
+
+    def streaming() -> StreamCall:
+        """The summary's stream_call; the real one is built once, if needed."""
+        with lock:
+            if "stream_call" not in real:
+                if stream_call is None:
+                    load_env()
+                real["stream_call"] = stream_call or partial(stream_claude, anthropic_client())
+        return real["stream_call"]
 
     @app.get("/search")
     def search_endpoint(q: Annotated[str, Query(min_length=1)], edition: Edition = "personal",
@@ -200,6 +232,13 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         con = open_decisions(db_path, check_same_thread=False)
         events = judge_events(req.claim, req.edition, con=con, **kw)
         return StreamingResponse(support_lines(events, con, req, root),
+                                 media_type="application/x-ndjson")
+
+    @app.post("/claims/summarize")
+    def summarize_endpoint(req: SummaryRequest) -> StreamingResponse:
+        stream = streaming()  # before the connection, so nothing leaks when building fails
+        con = open_decisions(db_path, check_same_thread=False)  # stepped by the pool's threads
+        return StreamingResponse(summary_lines(summarize(con, stream, req), con),
                                  media_type="application/x-ndjson")
 
     return app

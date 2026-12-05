@@ -1,12 +1,13 @@
-"""Credentials, Claude request parameters, one real-time call, and reading a reply."""
+"""Credentials, Claude request parameters, one real-time or streamed call, and reading a reply."""
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from doculib.config import EFFORT, ENV_FILE, PRICE
 
 Call = Callable[[dict], tuple[str | None, dict]]  # params -> (JSON text or None, info)
+StreamCall = Callable[[dict], Iterator[str | dict]]  # params -> text pieces, then one info dict
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
@@ -65,6 +66,15 @@ def call_claude(client, p: dict) -> tuple[str | None, dict]:
     else:
         m = client.messages.create(**p)
     return read_message(m)
+
+
+def stream_claude(client, p: dict) -> Iterator[str | dict]:
+    """The real `StreamCall`, with the refusal fallback; a rescue continues on the same stream."""
+    # ponytail: after a mid-stream fallback the declined model's partial text stays in the stream
+    # (and in what the caller keeps); yielding a reset at the fallback block is the upgrade.
+    with client.beta.messages.stream(**p, betas=[FALLBACK_BETA], fallbacks="default") as s:
+        yield from s.text_stream
+        yield read_message(s.get_final_message())[1]
 
 
 def cost(model: str, info: dict, batch: bool = False) -> float:
