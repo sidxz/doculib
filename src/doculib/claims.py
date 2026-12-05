@@ -22,8 +22,12 @@ input says; the one thing you add is synonyms.
   with the synonyms the literature uses for that same thing (gene symbol, protein name, Rv
   number, code names of a compound). Never list a different thing as a synonym: a paralog,
   another subunit or a related compound is a different entity (DnaN is not DnaE1).
-- organism: the organism the claim is about, as stated, or null when none is stated.
-- conditions: what the evidence must be (an assay, a model, a growth state), as stated.
+- organism: the organism the evidence is about, as stated, or null when none is stated. In a
+  claim about treating people it is the pathogen studied, never the patients: "in humans" is a
+  condition, not an organism.
+- conditions: what the evidence must be (an assay, a model, a growth state, the people or
+  setting it comes from), as stated. Never the claim's own assertion: "X contributes to durable
+  cure" is what the evidence is weighed against, so it gives no condition about cure.
 - exclusions: what the input rules out, as stated ("other than caseum" gives "caseum or a caseum
   surrogate")."""
 

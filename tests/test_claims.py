@@ -22,7 +22,9 @@ TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicatin
 
 def test_the_opus_claim_prompt_sha_is_unchanged():
     # the shas Opus's answers are stored under in the workstation's data/corpus.sqlite
-    assert claim_prompt_sha("claude-opus-5-5") == "3baefbc4e0570842"
+    # changed on 2026-12-05: organism is the species studied, and the claim's own assertion is
+    # no longer a condition. Claims typed before it keep the old sha and are typed again.
+    assert claim_prompt_sha("claude-opus-5-5") == "4b872f153809a415"
     assert verdict.prompt_sha("claude-opus-5-5") == "cad1555345f43489"
     # changed on 2026-12-05 by the answer label: summaries stored before it are written again once
     assert summary.PROMPT_SHA == "eee8da932a99095a"
