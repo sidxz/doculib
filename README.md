@@ -28,4 +28,16 @@ The search endpoint:
 uv run uvicorn doculib.api:app --port 8100
 ```
 
+The judge, from the command line (`--json` for the whole result, `--edition public`,
+`--model claude-haiku-5-5`):
+
+```bash
+uv run python -m doculib.judge "Has an inhibitor of DnaN shown activity against non-replicating M. tuberculosis?"
+```
+
+It reads `OPENROUTER_API_KEY` (for Jev) and `ANTHROPIC_API_KEY` from `~/.config/doculib/env`
+(`KEY=value` lines; `chmod 600`), or from the environment. For Claude, `ant auth login` works in
+place of a key. Every decision is cached in the `decisions` table of `data/corpus.sqlite`, so
+asking again costs nothing.
+
 `data/` holds everything fetched and built, and is not in git.
