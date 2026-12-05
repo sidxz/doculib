@@ -125,7 +125,9 @@ def evidence_text(checked: Checked, cand: Candidate) -> list[str]:
 
 
 def route_parts(label: str, entity: str, organism: str, condition: str,
-                passage_entity: str = "", passage_organism: str = "") -> Routed:
+                passage_entity: str = "", passage_organism: str = "", *,
+                organism_named: bool = True) -> Routed:
+    """A claim that names no organism checks none, so an unstated organism flags nothing."""
     if label == "neutral":
         return Routed("neutral", False, None)
     reasons = []
@@ -137,12 +139,13 @@ def route_parts(label: str, entity: str, organism: str, condition: str,
         reasons.append("condition not met or excluded")
     if reasons:
         return Routed("near_misses", False, "; ".join(reasons))
-    return Routed(label, "not_stated" in (entity, organism, condition), None)
+    unstated = "not_stated" in (entity, condition) or (organism_named and organism == "not_stated")
+    return Routed(label, unstated, None)
 
 
-def route(v: Verdict) -> Routed:
+def route(v: Verdict, *, organism_named: bool = True) -> Routed:
     return route_parts(v.label, v.entity_match, v.organism_match, v.condition_match,
-                       v.passage_entity, v.passage_organism)
+                       v.passage_entity, v.passage_organism, organism_named=organism_named)
 
 
 def answer_record(checked: Checked, info: dict) -> dict:

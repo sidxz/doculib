@@ -1,9 +1,10 @@
 import threading
 import time
+from functools import partial
 
 import httpx
 import pytest
-from conftest import HIT, FakeClaude, answer, jev_reply, verdict_calls
+from conftest import CLAIM, HIT, VERDICT, FakeClaude, answer, jev_reply, verdict_calls
 
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
@@ -20,12 +21,12 @@ def world(tiny_corpus, monkeypatch):
     papers, db = tiny_corpus
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr("doculib.jev.time.sleep", lambda s: None)
-    reply = jev_reply(0.01)
-    w = {"con": open_decisions(db), "jev_calls": [], "status": 200, "fake": FakeClaude(answer)}
+    w = {"con": open_decisions(db), "jev_calls": [], "status": 200, "fake": FakeClaude(answer),
+         "reply": jev_reply(0.01)}
 
     def jev(request):
         w["jev_calls"].append(request)
-        return httpx.Response(w["status"], json=reply)
+        return httpx.Response(w["status"], json=w["reply"])
 
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
@@ -163,3 +164,25 @@ def test_closing_the_events_keeps_every_verdict_already_asked(three_passages):
     events.close()
     stored = con.execute("SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
     assert stored == len(verdict_calls(fake)) >= 2
+
+
+@pytest.mark.parametrize("organism,flagged", [(None, False), (CLAIM.organism, True)])
+def test_an_unstated_organism_flags_claudes_item_only_when_the_claim_names_one(
+        world, organism, flagged):
+    claim = CLAIM.model_copy(update={"organism": organism})
+    world["fake"] = FakeClaude(partial(answer, claim=claim,
+                                       verdict=VERDICT | {"organism_match": "not_stated"}))
+    item = world["run"](drop=None).supports[0]
+    assert (item.decided_by, item.flagged) == ("claude", flagged)
+
+
+@pytest.mark.parametrize("organism,flagged", [(None, False), (CLAIM.organism, True)])
+def test_an_unstated_organism_flags_jevs_item_only_when_the_claim_names_one(
+        world, organism, flagged):
+    claim = CLAIM.model_copy(update={"organism": organism})
+    parse_claim(world["con"], FakeClaude(partial(answer, claim=claim)), TEXT)
+    world["fake"] = FakeClaude(answer, refusal="bio")
+    for q, choice in (("same_organism", "not_stated"), ("meets_conditions", "yes")):
+        world["reply"]["answers"][q]["choice"] = choice
+    item = world["run"](drop=None).provisional[0]
+    assert (item.decided_by, item.bucket, item.flagged) == ("jev", "refutes", flagged)

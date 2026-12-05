@@ -58,6 +58,21 @@ def test_route_follows_the_three_checks(label, checks, want):
     assert (r.bucket, r.flagged, r.reason) == want
 
 
+@pytest.mark.parametrize("checks,named,want", [
+    (("yes", "not_stated", "yes"), {"organism_named": False}, ("supports", False, None)),
+    (("yes", "not_stated", "yes"), {"organism_named": True}, ("supports", True, None)),
+    (("yes", "not_stated", "yes"), {}, ("supports", True, None)),
+    (("not_stated", "not_stated", "yes"), {"organism_named": False}, ("supports", True, None)),
+    (("yes", "no", "yes"), {"organism_named": False},
+     ("near_misses", False, "different organism (M. smegmatis)")),
+])
+def test_an_unstated_organism_flags_only_when_the_claim_names_one(checks, named, want):
+    v = Verdict(**VERDICT | {"label": "supports", "entity_match": checks[0],
+                             "organism_match": checks[1], "condition_match": checks[2]})
+    r = route(v, **named)
+    assert (r.bucket, r.flagged, r.reason) == want
+
+
 def test_a_claim_with_no_organism_makes_the_organism_check_not_stated(cand):
     no_organism = CLAIM.model_copy(update={"organism": None})
     ch = check(json.dumps(VERDICT | {"organism_match": "no"}), no_organism, cand)

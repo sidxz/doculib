@@ -73,9 +73,9 @@ def _schema(p: dict) -> str:
     return p["output_config"]["format"]["schema"]["title"]
 
 
-def answer(p):
-    """CLAIM to the claim typer, VERDICT to the judge."""
-    return CLAIM.model_dump_json() if _schema(p) == "Claim" else json.dumps(VERDICT)
+def answer(p, claim=CLAIM, verdict=VERDICT):
+    """`claim` to the claim typer, `verdict` to the judge."""
+    return claim.model_dump_json() if _schema(p) == "Claim" else json.dumps(verdict)
 
 
 def verdict_calls(fake: FakeClaude) -> list[dict]:

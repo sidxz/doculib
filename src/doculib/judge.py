@@ -88,7 +88,8 @@ def ranked(items: list[Item]) -> list[Item]:
                                         i.passage_id))
 
 
-def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None) -> Item:
+def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None,
+          organism_named: bool) -> Item:
     strength = result.verdict.strength if isinstance(result, Checked) else None
     base = {"passage_id": c.passage_id, "paper": c.paper, "section": c.section, "kind": c.kind,
             "lines": [c.first, c.last], "text": c.lines, "score": c.score,
@@ -96,14 +97,15 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
             "weight": weight(strength, c.paper["design"], c.paper["citations"],
                              c.paper["is_retracted"])}
     if isinstance(result, Checked):
-        r = route(result.verdict)
+        r = route(result.verdict, organism_named=organism_named)
         return Item(**base, evidence=result.evidence, evidence_text=evidence_text(result, c),
                     bucket=r.bucket, flagged=r.flagged or not result.evidence, reason=r.reason,
                     provisional=False, decided_by="claude", verdict=result.verdict.model_dump())
     if jd is None:
         return Item(**base, evidence=[], evidence_text=[], bucket="undecided", flagged=True,
                     reason=None, provisional=True, decided_by="none", verdict=None)
-    r = route_parts(jd.stance, jd.same_entity, jd.same_organism, jd.meets_conditions)
+    r = route_parts(jd.stance, jd.same_entity, jd.same_organism, jd.meets_conditions,
+                    organism_named=organism_named)
     return Item(**base, evidence=[], evidence_text=[], bucket=r.bucket, flagged=r.flagged,
                 reason=r.reason, provisional=True, decided_by="jev", verdict=None)
 
@@ -127,7 +129,8 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
     kept = [c for c in cands  # a verdict already paid for is never dropped: the answer must not
             if not dropped(jev[c.passage_id], drop)  # change when Jev is asked a second time
             or get(con, verdict_key(model, cs, c)) is not None]
-    guesses = [_item(c, jev[c.passage_id], None) for c in kept]
+    named = claim.organism is not None
+    guesses = [_item(c, jev[c.passage_id], None, named) for c in kept]
     yield "provisional", {"retrieved": len(cands), "dropped": len(cands) - len(kept),
                           "to_judge": len(kept),
                           "items": ranked([i for i in guesses if i.bucket != "neutral"])}
@@ -135,7 +138,7 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
     with closing(claude_iter(con, call, claim, kept, model)) as stream:  # paid calls kept on close
         for c, result in stream:
             results.append(result)
-            items.append(_item(c, jev[c.passage_id], result))
+            items.append(_item(c, jev[c.passage_id], result, named))
             yield "verdict", items[-1]
     t.append(time.perf_counter())
 
