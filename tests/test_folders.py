@@ -5,13 +5,14 @@ import pytest
 
 from doculib.folders import (
     build_paper,
+    build_pdf_paper,
     paper_dir,
     read_blocks,
     read_lines,
     read_meta,
     split_sentences,
 )
-from doculib.jats import parse_jats
+from doculib.jats import Block, parse_jats
 
 REC = {"pmid": 111, "pmcid": "PMC999", "doi": "10.1/x", "title": "A title.",
        "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.", "journal": "J Test", "date": "2021-07-15",
@@ -92,3 +93,34 @@ def test_a_caption_label_stays_on_the_caption_first_line(tmp_path):
     pid = build_paper(REC, PMC, BLOCKS, tmp_path)
     fig = next(b for b in read_blocks(pid, tmp_path) if b["label"] == "Figure 1")
     assert read_lines(pid, fig["first"], fig["last"], tmp_path) == ["Figure 1. Kill curve.", "CFU over time."]
+
+
+PDF_REC = REC | {"pmcid": None}  # a paywalled paper: no PMC copy
+
+
+def test_a_pdf_paper_is_full_text_personal_only_and_keeps_its_pmid_id(tmp_path):
+    blocks = [Block("para", ("Results",), "Griselimycin binds DnaN. It kills cells.")]
+    pid = build_pdf_paper(PDF_REC, blocks,
+                          {"pdf_sha256": "ab", "added_at": "t", "was_abstract": True}, tmp_path)
+    m = read_meta(pid, tmp_path)
+    assert pid == "PMID111" and m["source"] == "pdf" and m["has_fulltext"] is True
+    assert m["editions"] == ["personal"] and m["license_code"] is None
+    assert m["pdf_sha256"] == "ab" and m["was_abstract"] is True and m["authors"] == ["Kling A"]
+    kinds = [b["kind"] for b in read_blocks(pid, tmp_path)]
+    assert kinds[0] == "title" and kinds[1] == "abstract" and kinds[-1] == "para"
+    assert read_lines(pid, 1, m["n_lines"], tmp_path)[-2:] == ["Griselimycin binds DnaN.",
+                                                                "It kills cells."]
+
+
+def test_an_abstract_rebuild_never_overwrites_a_pdf_paper(tmp_path):
+    build_pdf_paper(PDF_REC, [Block("para", (), "Body text here.")], {}, tmp_path)
+    before = (tmp_path / "PMID111" / "content.lines").read_text()
+    assert build_paper(PDF_REC, None, None, tmp_path) == "PMID111"
+    assert (tmp_path / "PMID111" / "content.lines").read_text() == before
+    assert read_meta("PMID111", tmp_path)["source"] == "pdf"
+
+
+def test_a_pmc_copy_still_replaces_a_pdf_paper(tmp_path):
+    build_pdf_paper(PDF_REC, [Block("para", (), "Body text here.")], {}, tmp_path)
+    build_paper(REC, PMC, BLOCKS, tmp_path)
+    assert not (tmp_path / "PMID111").exists() and (tmp_path / "PMC999").exists()

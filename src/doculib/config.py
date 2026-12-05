@@ -6,6 +6,7 @@ from typing import Literal
 
 ROOT = Path(os.environ.get("DOCULIB_DATA", "data"))
 RAW, PAPERS, DB = ROOT / "raw", ROOT / "papers", ROOT / "corpus.sqlite"
+INBOX = ROOT / "inbox"  # the user's PDFs and their PubMed records, kept apart from the folders
 TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
 PMC_FILTER = "pubmed pmc[sb]"                       # has full text in PMC
 OA_FILTER = "pubmed pmc open access[filter]"        # PMC open-access subset

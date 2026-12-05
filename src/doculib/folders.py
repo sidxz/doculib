@@ -56,44 +56,26 @@ def _abstract_blocks(abstract: str) -> list[Block]:
     return [Block("abstract", ("Abstract",), x) for x in abstract.split("\n") if x.strip()]
 
 
-def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
-                root: Path = PAPERS) -> str:
-    """Write the paper's folder (meta.json last) and return its id."""
-    full = pmc_meta is not None and blocks is not None
-    if full:
-        pid, source = record["pmcid"], "pmc"
-        blocks = list(blocks)
-        if not any(b.kind == "title" for b in blocks):
-            blocks.insert(0, Block("title", (), record["title"]))
-        if not any(b.kind == "abstract" for b in blocks):
-            blocks[1:1] = _abstract_blocks(record["abstract"])
-    else:
-        pid, source, pmc_meta = f"PMID{record['pmid']}", "pubmed", {}
-        blocks = [Block("title", (), record["title"]), *_abstract_blocks(record["abstract"])]
+def _with_front(record: dict, blocks: list[Block]) -> list[Block]:
+    """`blocks` with the record's title and abstract in front where they lack them."""
+    blocks = list(blocks)
+    if not any(b.kind == "title" for b in blocks):
+        blocks.insert(0, Block("title", (), record["title"]))
+    if not any(b.kind == "abstract" for b in blocks):
+        blocks[1:1] = _abstract_blocks(record["abstract"])
+    return blocks
 
+
+def _write(meta: dict, blocks: list[Block], root: Path) -> str:
+    """The folder for meta["id"]: content.lines, sections.json, then meta.json (with n_lines)."""
     lines, sections = [], []
     for b in blocks:
         if new := _lines(b):
             sections.append({"kind": b.kind, "section": list(b.section), "label": b.label,
                              "first": len(lines) + 1, "last": len(lines) + len(new)})
             lines += new
-
-    is_manuscript = bool(pmc_meta.get("is_manuscript"))
-    license_code = pmc_meta.get("license_code")
-    meta = {
-        "id": pid, "pmid": record["pmid"], "pmcid": record["pmcid"], "doi": record["doi"],
-        "title": record["title"], "authors": record["authors"], "journal": record["journal"],
-        "date": record["date"], "year": record["year"], "pub_types": record["pub_types"],
-        "mesh": record["mesh"], "source": source, "has_fulltext": full,
-        "license_code": license_code, "is_manuscript": is_manuscript,
-        "is_retracted": bool(pmc_meta.get("is_retracted"))
-        or "Retracted Publication" in record["pub_types"],
-        "version": pmc_meta.get("version"),
-        "editions": editions_for(license_code, source, is_manuscript),
-        "n_lines": len(lines),
-    }
-
-    d = paper_dir(pid, root)
+    meta = meta | {"n_lines": len(lines)}
+    d = paper_dir(meta["id"], root)
     d.mkdir(parents=True, exist_ok=True)
     (d / "meta.json").unlink(missing_ok=True)  # incomplete until the new one lands
     (d / "content.lines").write_text("".join(x + "\n" for x in lines), encoding="utf-8")
@@ -101,10 +83,53 @@ def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
     tmp = d / "meta.json.tmp"
     tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     tmp.replace(d / "meta.json")
+    return meta["id"]
+
+
+def _record_meta(record: dict) -> dict:
+    return {k: record[k] for k in ("pmid", "pmcid", "doi", "title", "authors", "journal", "date",
+                                   "year", "pub_types", "mesh")}
+
+
+def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
+                root: Path = PAPERS) -> str:
+    """Write the paper's folder (meta.json last) and return its id. An abstract-only build
+    leaves a folder read from the user's PDF as it is."""
+    full = pmc_meta is not None and blocks is not None
+    if full:
+        pid, source = record["pmcid"], "pmc"
+        blocks = _with_front(record, blocks)
+    else:
+        pid, source, pmc_meta = f"PMID{record['pmid']}", "pubmed", {}
+        if (paper_dir(pid, root) / "meta.json").exists() and read_meta(pid, root)["source"] == "pdf":
+            return pid
+        blocks = [Block("title", (), record["title"]), *_abstract_blocks(record["abstract"])]
+
+    is_manuscript = bool(pmc_meta.get("is_manuscript"))
+    license_code = pmc_meta.get("license_code")
+    _write({
+        "id": pid, **_record_meta(record), "source": source, "has_fulltext": full,
+        "license_code": license_code, "is_manuscript": is_manuscript,
+        "is_retracted": bool(pmc_meta.get("is_retracted"))
+        or "Retracted Publication" in record["pub_types"],
+        "version": pmc_meta.get("version"),
+        "editions": editions_for(license_code, source, is_manuscript),
+    }, blocks, root)
 
     if full and (old := paper_dir(f"PMID{record['pmid']}", root)).exists():
-        shutil.rmtree(old)  # this record was abstract-only on an earlier run
+        shutil.rmtree(old)  # this record was abstract-only, or read from a PDF, on an earlier run
     return pid
+
+
+def build_pdf_paper(record: dict, blocks: list[Block], extra: dict, root: Path = PAPERS) -> str:
+    """The folder PMID<n> for a paper read from the user's PDF: full text, personal only, the
+    title and abstract from the PubMed record, then `blocks`; `extra` joins meta.json."""
+    return _write({
+        "id": f"PMID{record['pmid']}", **_record_meta(record), "source": "pdf",
+        "has_fulltext": True, "license_code": None, "is_manuscript": False,
+        "is_retracted": "Retracted Publication" in record["pub_types"], "version": None,
+        "editions": editions_for(None, "pdf", False), **extra,
+    }, _with_front(record, blocks), root)
 
 
 def read_meta(pid: str, root: Path = PAPERS) -> dict:
