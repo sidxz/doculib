@@ -1,0 +1,20 @@
+{
+  "model": "typesafe/jev-1.13-20260917",
+  "id": "dec_test",
+  "provider": "typesafe",
+  "usage": {"input_tokens": 900, "output_tokens": 200, "cost": 0.00004},
+  "answers": {
+    "relevant": {"type": "noul", "noul": 0.91},
+    "stance": {"type": "choice", "choice": "refutes",
+               "probabilities": {"supports": 0.1, "refutes": 0.8, "neutral": 0.1}, "confidence": 0.8},
+    "same_entity": {"type": "choice", "choice": "yes",
+                    "probabilities": {"yes": 0.9, "no": 0.05, "not_stated": 0.05}, "confidence": 0.9},
+    "same_organism": {"type": "choice", "choice": "yes",
+                      "probabilities": {"yes": 0.9, "no": 0.05, "not_stated": 0.05}, "confidence": 0.9},
+    "meets_conditions": {"type": "choice", "choice": "no",
+                         "probabilities": {"yes": 0.1, "no": 0.8, "not_stated": 0.1}, "confidence": 0.8},
+    "evidence_kind": {"type": "choice", "choice": "own_data",
+                      "probabilities": {"own_data": 0.9, "cites_other_work": 0.05,
+                                        "review_statement": 0.03, "background": 0.02}, "confidence": 0.9}
+  }
+}

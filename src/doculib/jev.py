@@ -1,0 +1,181 @@
+"""Step 3: Jev's typed questions on every candidate. Its only binding power is the drop."""
+
+import json
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+import httpx
+
+from doculib.claims import Claim, claim_sha
+from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
+from doculib.decisions import Key, get, put_many, sha
+from doculib.llm import require
+from doculib.retrieve import Candidate
+
+YNS = {"yes": "The passage says it does.",
+       "no": "The passage says it does not, or is about a different one.",
+       "not_stated": "The passage does not say."}
+QUESTIONS = {
+    "relevant": {
+        "type": "noul",
+        "instructions": "Does the passage bear on the CLAIM? " + NEIGHBOUR,
+        "criteria": {
+            "true": "It holds a finding a reader would file as supporting the claim, refuting it,"
+                    " or as a near miss (a near neighbour of the claim's entity, or the claim's"
+                    " entity under another organism or condition).",
+            "false": "It only mentions the claim's subject in passing, or its finding is about an"
+                     " entity that is not the claim's and not a near neighbour."}},
+    "stance": {
+        "type": "choice",
+        "instructions": "What stance does the passage take on the CLAIM's assertion?",
+        "criteria": {"supports": "It gives evidence that the assertion is true.",
+                     "refutes": "It gives evidence that the assertion is false.",
+                     "neutral": "It gives evidence on neither side."}},
+    "same_entity": {
+        "type": "choice",
+        "instructions": "Is the passage's finding about the CLAIM's gene, protein or compound,"
+                        " or one of its listed synonyms?",
+        "criteria": YNS},
+    "same_organism": {
+        "type": "choice",
+        "instructions": "Is the passage's evidence from the CLAIM's organism? If the claim states"
+                        " no organism, answer not_stated.",
+        "criteria": YNS},
+    "meets_conditions": {
+        "type": "choice",
+        "instructions": "Does the passage's evidence meet the CLAIM's conditions and fall under"
+                        " none of its exclusions?",
+        "criteria": YNS},
+    "evidence_kind": {
+        "type": "choice",
+        "instructions": "What kind of evidence is the passage?",
+        "criteria": {"own_data": "Results of this paper's own experiments.",
+                     "cites_other_work": "A result attributed to another paper.",
+                     "review_statement": "A general statement of the kind a review makes.",
+                     "background": "Background or methods, not a result."}},
+}
+CLAIM_LAYOUT = ("CLAIM: {claim}\nENTITIES: {entities}\nORGANISM: {organism}\n"
+                "CONDITIONS: {conditions}\nEXCLUSIONS: {exclusions}")
+PASSAGE_HEADER = "PASSAGE ({title}, {year}; section: {section}):"
+STATE_LAYOUT = CLAIM_LAYOUT + "\n\n" + PASSAGE_HEADER + "\n{text}"
+JEV_PROMPT_SHA = sha(json.dumps(QUESTIONS, sort_keys=True) + STATE_LAYOUT + JEV_MODEL)
+
+
+@dataclass(frozen=True)
+class JevDecision:
+    relevant: float
+    stance: str
+    stance_p: dict[str, float]
+    same_entity: str
+    same_organism: str
+    meets_conditions: str
+    evidence_kind: str
+    served_model: str
+
+
+class DecisionError(Exception):
+    pass
+
+
+def claim_block(claim: Claim) -> str:
+    def entity(e):
+        return f"{e.name} (synonyms: {', '.join(e.synonyms)})" if e.synonyms else e.name
+
+    return CLAIM_LAYOUT.format(
+        claim=claim.claim, entities="; ".join(map(entity, claim.entities)) or "none",
+        organism=claim.organism or "not stated", conditions="; ".join(claim.conditions) or "none",
+        exclusions="; ".join(claim.exclusions) or "none")
+
+
+def passage_header(cand: Candidate) -> str:
+    return PASSAGE_HEADER.format(title=cand.paper["title"] or "untitled",
+                                 year=cand.paper["year"] or "n.d.", section=cand.section or "none")
+
+
+def state_text(claim: Claim, cand: Candidate) -> str:
+    return f"{claim_block(claim)}\n\n{passage_header(cand)}\n" + "\n".join(cand.lines)
+
+
+def post_json(http: httpx.Client, url: str, body: dict, headers: dict, tries: int = 3) -> dict:
+    """POST with retries on 429, 5xx and transport errors; a reply without answers is an error."""
+    for i in range(tries):
+        last = i == tries - 1
+        try:
+            r = http.post(url, json=body, headers=headers)
+        except httpx.TransportError:
+            if last:
+                raise
+            time.sleep(2 ** i)
+            continue
+        if (r.status_code == 429 or r.status_code >= 500) and not last:
+            time.sleep(2 ** i)
+            continue
+        r.raise_for_status()
+        try:
+            data = r.json()
+        except ValueError as e:
+            raise DecisionError("reply is not JSON") from e
+        if not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
+            raise DecisionError("reply has no answers")
+        return data
+    raise AssertionError("unreachable")
+
+
+def normalize(raw: dict) -> JevDecision:
+    a = raw["answers"]
+    rel = a.get("relevant") or {}
+    if rel.get("type") != "noul" or not isinstance(rel.get("noul"), int | float):
+        raise DecisionError("relevant was refused or missing")
+
+    def choice(q: str, refused: str = "not_stated") -> str:
+        ans = a.get(q) or {"type": "refusal"}
+        if ans.get("type") != "choice":
+            return refused  # a refused choice keeps the passage; only `relevant` can drop it
+        if ans.get("choice") not in QUESTIONS[q]["criteria"]:
+            raise DecisionError(f"{q}: undeclared option {ans.get('choice')!r}")
+        return ans["choice"]
+
+    stance_p = (a.get("stance") or {}).get("probabilities") or {}
+    return JevDecision(float(rel["noul"]), choice("stance", "neutral"),
+                       {k: float(v) for k, v in stance_p.items()}, choice("same_entity"),
+                       choice("same_organism"), choice("meets_conditions"),
+                       choice("evidence_kind", "background"), raw.get("model") or "")
+
+
+def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: list[Candidate],
+            workers: int = JEV_WORKERS, tries: int = 3) -> dict[str, JevDecision | None]:
+    """Jev's decision per passage id; None where Jev failed, which keeps the passage."""
+    cs = claim_sha(claim)
+    keys = {c.passage_id: Key("jev", JEV_MODEL, JEV_PROMPT_SHA, cs, c.passage_id, c.sha)
+            for c in cands}
+    out: dict[str, JevDecision | None] = {}
+    todo = []
+    for c in cands:
+        hit = get(con, keys[c.passage_id])
+        if hit is None:
+            todo.append(c)
+        else:
+            out[c.passage_id] = normalize(hit["response"])
+    if todo:
+        headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
+
+        def one(c: Candidate):
+            t0 = time.perf_counter()
+            body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
+            try:
+                raw = post_json(http, JEV_URL, body, headers, tries)
+                return c, normalize(raw), raw, time.perf_counter() - t0
+            except (DecisionError, httpx.HTTPError, OSError):
+                return c, None, None, None
+
+        with ThreadPoolExecutor(workers) as pool:
+            done = list(pool.map(one, todo))
+        rows = []
+        for c, d, raw, latency in done:
+            out[c.passage_id] = d
+            if d is not None:
+                rows.append((keys[c.passage_id], raw, latency, (raw.get("usage") or {}).get("cost")))
+        put_many(con, rows)
+    return {c.passage_id: out[c.passage_id] for c in cands}

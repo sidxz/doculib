@@ -31,6 +31,15 @@ JUDGE_MODEL = os.environ.get("DOCULIB_JUDGE_MODEL", "claude-opus-5-5")
 EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium"}
 PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50)}  # $/1M in, out; batch halves
 CLAUDE_WORKERS = 16
+JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"
+JEV_WORKERS = 32
+# the kept set, in the same words for Jev's `relevant` question and Claude's verdict
+NEIGHBOUR = (
+    "A passage is relevant when a reader judging the claim would want to see it: it reports, "
+    "cites or discusses a finding about the claim's entity, or about a near neighbour of that "
+    "entity (a paralog, a homolog, another subunit of the same complex, another compound of the "
+    "same series, or the same gene in another organism). An entity that is none of those makes "
+    "the passage neutral, however close its topic.")
 
 
 def editions_for(license_code: str | None, source: str, is_manuscript: bool) -> list[str]:
