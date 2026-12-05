@@ -123,7 +123,9 @@ def test_ties_at_the_cut_are_broken_by_passage_id():
     assert [h["passage_id"] for h in search(client, dense, sparse, "q", limit=2)] == [
         "P1:1-1", "P2:1-1"]
     assert client.kwargs["limit"] == 2 + SEARCH_MARGIN
-    assert all(p.limit >= 2 + SEARCH_MARGIN for p in client.kwargs["prefetch"])
+    assert [p.limit for p in client.kwargs["prefetch"]] == [100, 100]  # the depth answers rest on
+    search(client, dense, sparse, "q", limit=120)
+    assert [p.limit for p in client.kwargs["prefetch"]] == [120, 120]
 
 
 def test_results_come_back_in_a_fixed_order():

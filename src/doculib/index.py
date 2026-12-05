@@ -120,7 +120,7 @@ def search(client: QdrantClient, dense: Dense, sparse: Sparse, query: str,
     """Dense and BM25 prefetches, each filtered to one edition, fused by reciprocal rank."""
     only = models.Filter(must=[models.FieldCondition(
         key="editions", match=models.MatchValue(value=edition))])
-    n = max(limit + SEARCH_MARGIN, 100)
+    n = max(limit, 100)
     (dv,), ((si, sv),) = dense([query]), sparse([query], query=True)
     res = client.query_points(
         COLLECTION,
