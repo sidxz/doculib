@@ -35,6 +35,7 @@ JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-
 JEV_WORKERS = 32
 # (threshold, Jev prompt sha, served model) set by the experiment; None drops nothing
 DROP: tuple[float, str, str] | None = None
+MAX_SPEND_USD = 60.0  # the experiment's outside spend; submit refuses past it
 # the kept set, in the same words for Jev's `relevant` question and Claude's verdict
 NEIGHBOUR = (
     "A passage is relevant when a reader judging the claim would want to see it: it reports, "

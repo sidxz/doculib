@@ -155,15 +155,19 @@ def read_record(response: dict) -> Checked | Refusal:
 
 
 def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
-               model: str, workers: int = CLAUDE_WORKERS,
-               use_cache: bool = True) -> dict[str, Checked | Refusal | None]:
-    """Claude's verdict per passage id; None where the call failed (not cached, asked again)."""
+               model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
+               refresh: bool = False) -> dict[str, Checked | Refusal | None]:
+    """Claude's verdict per passage id; None where the call failed (not cached, asked again).
+
+    use_cache=False neither reads nor writes (latency runs); refresh=True asks again but still
+    writes, so an answer replaces a stored refusal (decisions.put_many never does the reverse).
+    """
     ps, cs = prompt_sha(model), claim_sha(claim)
     keys = {c.passage_id: Key("claude", model, ps, cs, c.passage_id, c.sha) for c in cands}
     out: dict[str, Checked | Refusal | None] = {}
     todo = []
     for c in cands:
-        hit = get(con, keys[c.passage_id]) if use_cache else None
+        hit = get(con, keys[c.passage_id]) if use_cache and not refresh else None
         if hit is None:
             todo.append(c)
         else:
