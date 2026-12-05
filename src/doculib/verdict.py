@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from doculib.claims import Claim, claim_sha
@@ -94,6 +93,11 @@ def prompt_sha(model: str) -> str:
                + model + EFFORT[model])
 
 
+def verdict_key(model: str, claim_sha_: str, cand: Candidate) -> Key:
+    """The one place a verdict cache key is built; the batch collector writes the same rows."""
+    return Key("claude", model, prompt_sha(model), claim_sha_, cand.passage_id, cand.sha)
+
+
 def user_text(claim: Claim, cand: Candidate) -> str:
     numbered = "\n".join(f"[{cand.first + i}] {s}" for i, s in enumerate(cand.lines))
     return f"{claim_block(claim)}\n\n{passage_header(cand)}\n{numbered}"
@@ -162,8 +166,8 @@ def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Ca
     use_cache=False neither reads nor writes (latency runs); refresh=True asks again but still
     writes, so an answer replaces a stored refusal (decisions.put_many never does the reverse).
     """
-    ps, cs = prompt_sha(model), claim_sha(claim)
-    keys = {c.passage_id: Key("claude", model, ps, cs, c.passage_id, c.sha) for c in cands}
+    cs = claim_sha(claim)
+    keys = {c.passage_id: verdict_key(model, cs, c) for c in cands}
     out: dict[str, Checked | Refusal | None] = {}
     todo = []
     for c in cands:
@@ -177,17 +181,14 @@ def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Ca
         t0 = time.perf_counter()
         try:
             text, info = call(verdict_params(claim, c, model))
-        except anthropic.APIError:
-            return c, None, None, None, None
-        latency, usd = time.perf_counter() - t0, cost(model, info)
-        if info["refusal"]:
-            return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, latency, usd
-        if text is None:
-            return c, None, None, None, None
-        try:
+            latency, usd = time.perf_counter() - t0, cost(model, info)
+            if info["refusal"]:
+                return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, latency, usd
+            if text is None:
+                return c, None, None, None, None
             checked = check(text, claim, c)
-        except VerdictError:
-            return c, None, None, None, None
+        except Exception:  # noqa: BLE001 - fail open: an API error, a malformed verdict or
+            return c, None, None, None, None  # anything else keeps the passage, caches nothing
         return c, checked, answer_record(checked, info), latency, usd
 
     with ThreadPoolExecutor(workers) as pool:

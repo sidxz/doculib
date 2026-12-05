@@ -26,13 +26,12 @@ from doculib.config import (
     CANDIDATES,
     DB,
     EXPERIMENT,
-    JEV_MODEL,
     MAX_SPEND_USD,
     PAPERS,
     REFERENCE_MODEL,
 )
-from doculib.decisions import Key, get, open_decisions, put_many, sha
-from doculib.jev import JEV_PROMPT_SHA, jev_all, normalize
+from doculib.decisions import get, open_decisions, put_many, sha
+from doculib.jev import JEV_PROMPT_SHA, jev_all, jev_key, normalize
 from doculib.llm import Call, anthropic_client, call_claude, cost, load_env, read_message
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
@@ -46,6 +45,7 @@ from doculib.verdict import (
     read_record,
     route,
     user_text,
+    verdict_key,
     verdict_params,
 )
 
@@ -95,10 +95,6 @@ def custom_id(claim_sha_: str, cand: Candidate) -> str:
     return f"{claim_sha_}_{sha(cand.passage_id + cand.sha)}"
 
 
-def _key(model: str, cs: str, c: Candidate) -> Key:
-    return Key("claude", model, prompt_sha(model), cs, c.passage_id, c.sha)
-
-
 def requests_for(run: dict, model: str, con: sqlite3.Connection,
                  claim_ids: list[str] | None = None, db_path: Path = DB,
                  root: Path = PAPERS) -> list[tuple[str, dict]]:
@@ -107,7 +103,7 @@ def requests_for(run: dict, model: str, con: sqlite3.Connection,
     for i in _claim_indices(run, claim_ids):
         claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
         for c in frozen(run, i, db_path, root):
-            if get(con, _key(model, cs, c)) is None:
+            if get(con, verdict_key(model, cs, c)) is None:
                 out.append((custom_id(cs, c), verdict_params(claim, c, model)))
     return out
 
@@ -156,8 +152,13 @@ def submit(run: dict, model: str, con: sqlite3.Connection, batches,
     b = batches.create(requests=[{"custom_id": cid, "params": p} for cid, p in reqs])
     run["batches"].setdefault(model, []).append({
         "id": b.id, "n": len(reqs), "claims": claim_ids, "collected": False,
-        "submitted_at": datetime.now(UTC).isoformat()})
+        "prompt_sha": prompt_sha(model), "submitted_at": datetime.now(UTC).isoformat()})
     return summary | {"batch": b.id}
+
+
+def batches_client(client):
+    """The batches endpoint with retries off: a retried create would run the batch twice."""
+    return client.with_options(max_retries=0).messages.batches
 
 
 def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool = False,
@@ -171,6 +172,11 @@ def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool 
         for c in frozen(run, i, db_path, root):
             index[custom_id(cs, c)] = (claim, cs, c)
     for b in todo:
+        if b.get("prompt_sha", prompt_sha(model)) != prompt_sha(model):
+            raise ExperimentError(
+                f"batch {b['id']} was submitted with prompt {b['prompt_sha']}, now"
+                f" {prompt_sha(model)}: its verdicts belong to the old prompt. Restore the"
+                " prompt to collect it, or cancel the batch.")
         status = batches.retrieve(b["id"]).processing_status
         while status != "ended" and wait:
             time.sleep(poll_s)
@@ -190,7 +196,7 @@ def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool 
             text, info = read_message(r.result.message)
             usd = cost(model, info, batch=True)
             if info["refusal"]:
-                rows.append((_key(model, cs, c), {"refused": info["refusal"]}, None, usd))
+                rows.append((verdict_key(model, cs, c), {"refused": info["refusal"]}, None, usd))
                 bc["refused"] += 1
                 continue
             try:
@@ -200,7 +206,7 @@ def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool 
             except VerdictError:
                 bc["failed"] += 1
                 continue
-            rows.append((_key(model, cs, c), answer_record(checked, info), None, usd))
+            rows.append((verdict_key(model, cs, c), answer_record(checked, info), None, usd))
             bc["answered"] += 1
         put_many(con, rows)
         b["collected"], b["counts"] = True, dict(bc)
@@ -215,7 +221,7 @@ def reask(run: dict, model: str, con: sqlite3.Connection, call: Call, db_path: P
     for i in _claim_indices(run):
         claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
         refused = [c for c in frozen(run, i, db_path, root)
-                   if "refused" in ((get(con, _key(model, cs, c)) or {}).get("response") or {})]
+                   if "refused" in ((get(con, verdict_key(model, cs, c)) or {}).get("response") or {})]
         if refused:
             res = claude_all(con, call, claim, refused, model, refresh=True)
             asked += len(refused)
@@ -225,9 +231,13 @@ def reask(run: dict, model: str, con: sqlite3.Connection, call: Call, db_path: P
 
 def _verdict_summary(con, claim: Claim, cands: list[Candidate], model: str, res: dict) -> dict:
     usage = [r["response"]["usage"] for c in cands
-             if (r := get(con, _key(model, claim_sha(claim), c))) and "usage" in r["response"]]
+             if (r := get(con, verdict_key(model, claim_sha(claim), c))) and "usage" in r["response"]]
     return {"answered": sum(isinstance(r, Checked) for r in res.values()),
             "refused": dict(Counter(r.category for r in res.values() if isinstance(r, Refusal))),
+            # a real-time Opus refusal is rescued by the fallback, so it lands here, not in
+            # "refused"; a batch carries no fallback, so this is the rate to gate on
+            "served_by": dict(Counter(u.get("served_by") for u in usage)),
+            "rescued": sum(u.get("served_by") not in (None, model) for u in usage),
             "failed": sum(r is None for r in res.values()),
             "mean_input_tokens": round(mean(u["input_tokens"] for u in usage)) if usage else None,
             "mean_output_tokens": round(mean(u["output_tokens"] for u in usage)) if usage else None}
@@ -306,7 +316,7 @@ class Row:
 
 
 def _bucket(con, model: str, cs: str, c: Candidate) -> tuple[str | None, tuple[int, ...]]:
-    hit = get(con, _key(model, cs, c))
+    hit = get(con, verdict_key(model, cs, c))
     if hit is None:
         return None, ()
     rec = read_record(hit["response"])
@@ -321,7 +331,7 @@ def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB,
     for i in _claim_indices(run):
         cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
         for c in frozen(run, i, db_path, root):
-            j = get(con, Key("jev", JEV_MODEL, JEV_PROMPT_SHA, cs, c.passage_id, c.sha))
+            j = get(con, jev_key(cs, c))
             d = normalize(j["response"]) if j else None
             ref, ref_ev = _bucket(con, REFERENCE_MODEL, cs, c)
             cand, cand_ev = _bucket(con, CANDIDATE_MODEL, cs, c)
@@ -388,6 +398,9 @@ def choose(rows: list[Row]) -> float | None:
 
 def held_out(rows: list[Row]) -> dict:
     """Each claim scored at the threshold chosen on the others: the estimate for new claims."""
+    if len({r.claim_id for r in rows}) < 2:
+        return {"recall": None, "failed": [], "thresholds": {}, "passes": None,
+                "why": "needs at least 2 claims to hold one out"}
     ths, failed, hit, total = {}, [], 0, 0
     for cid in sorted({r.claim_id for r in rows}):
         mine = [r for r in rows if r.claim_id == cid]
@@ -401,7 +414,7 @@ def held_out(rows: list[Row]) -> dict:
             failed.append(cid)
     recall = _share(hit, total, 1.0)
     return {"recall": recall, "failed": failed, "thresholds": ths,
-            "passes": recall >= 0.95 and not failed}
+            "passes": recall >= 0.95 and not failed, "why": ""}
 
 
 BANDS = ((0.0, 0.1), (0.1, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 0.9), (0.9, 1.01))
@@ -470,7 +483,7 @@ def write_handcheck(sample: list[tuple[Row, str]], run: dict, con: sqlite3.Conne
         if row.claim_id not in cache:
             cache[row.claim_id] = {c.passage_id: c for c in frozen(run, i, db_path, root)}
         c, cs, claim = cache[row.claim_id][row.passage_id], run["claims"][i]["claim_sha"], claim_of(run, i)
-        rec = read_record(get(con, _key(REFERENCE_MODEL, cs, c))["response"])
+        rec = read_record(get(con, verdict_key(REFERENCE_MODEL, cs, c))["response"])
         v, r = rec.verdict, route(rec.verdict)
         out.append({
             "n": n, "claim_id": row.claim_id, "claim": run["claims"][i]["text"],
@@ -485,29 +498,46 @@ def write_handcheck(sample: list[tuple[Row, str]], run: dict, con: sqlite3.Conne
             "why_sampled": why, "reference_prompt": prompt_sha(REFERENCE_MODEL),
             "agree": "", "correct_bucket": "", "comment": ""})
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as f:
+    with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, HANDCHECK_COLUMNS)
         w.writeheader()
         w.writerows(out)
     return len(out)
 
 
+YES = {"y", "yes", "yes.", "agree", "ok", "1", "true"}
+NO = {"n", "no", "no.", "disagree", "0", "false"}
+LOST_WHY = "kept by the reference"
+
+
 def handcheck_result(path: Path, want: str) -> dict:
-    """usable: this reference's rows, at least 30 answered, at most one disagreement in ten."""
+    """usable: this reference's rows, at least 30 answered, at most one disagreement in ten.
+
+    The rows sampled because Jev would drop them are counted apart: they ask whether the
+    reference over-kept a passage, so they cannot condemn the reference that kept it.
+    """
     path = Path(path)
     if not path.exists():
-        return {"checked": 0, "disagree": 0, "status": "NOT JUDGED", "why": "no hand-check"}
-    with path.open(newline="") as f:
+        return {"checked": 0, "disagree": 0, "lost_checked": 0, "lost_disagree": 0,
+                "status": "NOT JUDGED", "why": "no hand-check"}
+    with path.open(newline="", encoding="utf-8-sig") as f:  # Excel writes a byte-order mark
         rows = list(csv.DictReader(f))
-    answers = [(r.get("agree") or "").strip().lower() for r in rows]
-    agree = sum(a.startswith("y") for a in answers)
-    disagree = sum(a.startswith("n") for a in answers)
+
+    def tally(rs):
+        answers = [(r.get("agree") or "").strip().lower() for r in rs]
+        return sum(a in YES for a in answers), sum(a in NO for a in answers)
+
+    lost = [r for r in rows if (r.get("why_sampled") or "").startswith(LOST_WHY)]
+    agree, disagree = tally([r for r in rows if r not in lost])
+    lost_agree, lost_disagree = tally(lost)
     checked = agree + disagree
-    out = {"checked": checked, "disagree": disagree}
+    out = {"checked": checked, "disagree": disagree,
+           "lost_checked": lost_agree + lost_disagree, "lost_disagree": lost_disagree}
     if any(r.get("reference_prompt") != want for r in rows):
         return out | {"status": "NOT JUDGED", "why": "made for another reference prompt"}
     if checked < 30:
-        return out | {"status": "NOT JUDGED", "why": f"{checked} answered, 30 needed"}
+        return out | {"status": "NOT JUDGED",
+                      "why": f"{checked} of the sample answered yes or no, 30 needed"}
     return out | {"status": "usable" if disagree * 10 <= checked else "unusable", "why": ""}
 
 
@@ -588,14 +618,26 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
                 f"claims failing: {', '.join(a['claims_failed'])}" if a["claims_failed"] else "",
             ) if x) + f" at {lh:g}"
         verdict = f"FAIL ({why})"
-    elif not ho["passes"]:
+    elif ho["passes"] is False:
         verdict = f"FAIL (held out: recall {ho['recall']:.3f}, failing {', '.join(ho['failed'])})"
     else:
-        verdict = f"PASS at {t:g}"
+        verdict = f"PASS at {t!r}"
     text = {c["id"]: c["text"] for c in run["claims"]}
+    served = Counter(r.served_model for r in scored if r.served_model)
+    n_claims = len({r.claim_id for r in scored})
     md = [f"# Judge experiment: {verdict}", "",
-          f"Hand-check: {hc['status']} ({hc['checked']} answered, {hc['disagree']} disagree)"
-          + (f"; {hc['why']}" if hc.get("why") else ""), "",
+          f"{n_claims} claim{'s' if n_claims != 1 else ''} scored"
+          + (f", {len(ex)} excluded" if ex else "") + f"; {len(scored)} passages", ""]
+    if t is not None:
+        drop = (f'DROP = ({t!r}, "{JEV_PROMPT_SHA}", "{next(iter(served))}")' if len(served) == 1
+                else f"Jev's decisions name {len(served)} served models {dict(served)}:"
+                     " stop and ask before setting DROP")
+        md += ["Copy into `config.py` verbatim (the threshold is exact, not rounded):", "",
+               "```python", drop, "```", ""]
+    md += [f"Hand-check: {hc['status']} ({hc['checked']} of the sample answered,"
+           f" {hc['disagree']} disagree; of the rows Jev would drop, {hc.get('lost_disagree', 0)}"
+           f" of {hc.get('lost_checked', 0)} say the reference over-kept)"
+           + (f"; {hc['why']}" if hc.get("why") else ""), "",
           "## Excluded claims (over 5% of the reference refused or missing)", ""]
     md += [f"- {cid}: {share:.1%} — {text.get(cid, '')}" for cid, share in ex.items()] or ["none"]
     ths = thresholds(scored)
@@ -613,8 +655,8 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
     md += ["## Per-claim recall", ""] + _table(
         ["claim"] + [f"{x:g}" for x in shown],
         [[cid] + [scores[x]["per_claim"][cid] for x in shown] for cid in claims])
-    held = (f"recall {ho['recall']:.3f}; failing: {', '.join(ho['failed']) or 'none'};"
-            f" passes: {ho['passes']}")
+    held = (ho["why"] or f"recall {ho['recall']:.3f};"
+            f" failing: {', '.join(ho['failed']) or 'none'}; passes: {ho['passes']}")
     md += ["## Held out (each claim at the threshold chosen on the others)", "", held, ""] + _table(
         ["claim", "threshold"], [[c, x if x is not None else "none"]
                                  for c, x in ho["thresholds"].items()])
@@ -725,7 +767,7 @@ def main(argv: list[str] | None = None) -> None:
             out = prepare(json.loads(a.claims.read_text()), run, con, http, call, real_search())
         elif a.cmd == "submit":
             ids = a.claims.split(",") if a.claims else None
-            out = submit(run, a.model, con, client.messages.batches, ids, a.dry_run)
+            out = submit(run, a.model, con, batches_client(client), ids, a.dry_run)
         elif a.cmd == "collect":
             out = collect(run, a.model, con, client.messages.batches, a.wait)
         else:

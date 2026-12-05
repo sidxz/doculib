@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -81,3 +82,23 @@ def test_a_missing_key_fails_before_any_call(setup, monkeypatch):
     with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY"):
         jev_all(con, http, CLAIM, cands)
     assert calls == []
+
+
+def test_a_malformed_answer_keeps_the_passage_instead_of_crashing(setup):
+    con, cands = setup
+    reply = json.loads(FIXTURE.read_text())
+    reply["answers"]["stance"] = {"type": "choice", "choice": None, "probabilities": None}
+    http, _ = serve(reply)
+    assert jev_all(con, http, CLAIM, cands) == {"PMID111:2-4": None}
+
+
+def test_one_bad_passage_does_not_discard_the_others_answers(setup, monkeypatch):
+    con, cands = setup
+    good = cands[0]
+    bad = replace(good, passage_id="PMID111:9-9", sha="other")
+    http, _ = serve(json.loads(FIXTURE.read_text()))
+    monkeypatch.setattr("doculib.jev.state_text",
+                        lambda claim, c: 1 / 0 if c.passage_id.endswith("9-9") else "s")
+    out = jev_all(con, http, CLAIM, [good, bad], workers=2)
+    assert out[bad.passage_id] is None and out[good.passage_id] is not None
+    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 1

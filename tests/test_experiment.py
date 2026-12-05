@@ -28,6 +28,7 @@ from doculib.experiment import (
     thresholds,
 )
 from doculib.folders import build_paper
+from doculib.jev import JEV_PROMPT_SHA
 from doculib.verdict import prompt_sha
 
 OPUS = "claude-opus-5-5"
@@ -277,3 +278,121 @@ def test_rows_from_and_the_handcheck_csv_read_the_stored_decisions(corpus, tmp_p
     assert (first["bucket"], first["evidence"], first["reference_prompt"]) == (
         "supports", "Two.", prompt_sha(OPUS))
     assert first["passage"].startswith("PASSAGE (A title., 2021; section: Abstract):\n[2] ")
+
+
+def test_a_batch_collected_after_the_prompt_changed_is_refused(corpus, monkeypatch):
+    """First-answer-stands would make an old prompt's verdicts permanent under the new hash."""
+    from doculib.experiment import collect as collect_
+    run, con, db, papers = corpus
+    a = custom_id(claim_sha(CLAIM), frozen(run, 0, db, papers)[0])
+    batches = FakeBatches([NS(custom_id=a, result=NS(type="succeeded", message=message()))])
+    submit(run, OPUS, con, batches, db_path=db, root=papers)
+    assert run["batches"][OPUS][0]["prompt_sha"] == prompt_sha(OPUS)
+    monkeypatch.setattr("doculib.experiment.prompt_sha", lambda m: "a-new-prompt")
+    with pytest.raises(ExperimentError, match="prompt"):
+        collect_(run, OPUS, con, batches, db_path=db, root=papers)
+    assert stored(con) == {}
+
+
+def test_a_collected_verdict_is_a_live_cache_hit(corpus):
+    """The batch and the live path must build the same key, or the reference is paid for twice."""
+    from conftest import FakeClaude
+
+    from doculib.verdict import claude_all
+    run, con, db, papers = corpus
+    cands = frozen(run, 0, db, papers)
+    batches = FakeBatches([NS(custom_id=custom_id(claim_sha(CLAIM), c),
+                              result=NS(type="succeeded", message=message())) for c in cands])
+    submit(run, OPUS, con, batches, db_path=db, root=papers)
+    collect(run, OPUS, con, batches, db_path=db, root=papers)
+    fake = FakeClaude(lambda p: ANSWER)
+    out = claude_all(con, fake, CLAIM, cands, OPUS)
+    assert fake.calls == [] and all(o is not None for o in out.values())
+    assert requests_for(run, OPUS, con, db_path=db, root=papers) == []
+
+
+def test_the_batch_client_does_not_retry_a_create():
+    from doculib.experiment import batches_client
+    seen = {}
+
+    class FakeClient:
+        messages = NS(batches="retrying")
+
+        def with_options(self, **kw):
+            seen.update(kw)
+            return NS(messages=NS(batches="no-retry"))
+
+    assert batches_client(FakeClient()) == "no-retry" and seen == {"max_retries": 0}
+
+
+def test_a_reask_replaces_a_refusal_with_an_answer(corpus):
+    from conftest import FakeClaude
+
+    from doculib.experiment import reask
+    run, con, db, papers = corpus
+    c = frozen(run, 0, db, papers)[0]
+    put(con, Key("claude", OPUS, prompt_sha(OPUS), claim_sha(CLAIM), c.passage_id, c.sha),
+        {"refused": "bio"}, None, None)
+    assert reask(run, OPUS, con, FakeClaude(lambda p: ANSWER), db, papers) == {
+        "asked": 1, "answered": 1}
+    assert stored(con)[c.passage_id] == "verdict"
+
+
+def test_a_call_that_errors_keeps_the_passage_and_caches_nothing(corpus):
+    import anthropic
+
+    from doculib.verdict import claude_all
+    run, con, db, papers = corpus
+    c = frozen(run, 0, db, papers)[0]
+
+    def boom(p):
+        raise anthropic.APIConnectionError(request=None)
+
+    assert claude_all(con, boom, CLAIM, [c], OPUS) == {c.passage_id: None}
+    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 0
+
+
+def test_the_disagreement_rule_ignores_the_rows_jev_would_drop(tmp_path):
+    """Those rows ask whether the reference over-kept; they must not condemn the reference."""
+    import csv
+    path = tmp_path / "hc.csv"
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, ["n", "reference_prompt", "why_sampled", "agree"])
+        w.writeheader()
+        for i in range(40):
+            w.writerow({"n": i, "reference_prompt": "r", "why_sampled": "supports",
+                        "agree": "n" if i < 3 else "y"})
+        for i in range(25):
+            w.writerow({"n": 100 + i, "reference_prompt": "r",
+                        "why_sampled": "kept by the reference, dropped at 0.3",
+                        "agree": "n" if i < 8 else "y"})
+    r = handcheck_result(path, "r")
+    assert (r["checked"], r["disagree"], r["status"]) == (40, 3, "usable")
+    assert (r["lost_checked"], r["lost_disagree"]) == (25, 8)
+
+
+def test_an_unsure_answer_is_not_a_disagreement(tmp_path):
+    assert handcheck_result(write_csv(tmp_path / "a.csv", ["not sure"] * 40, "r"),
+                            "r")["status"] == "NOT JUDGED"
+    r = handcheck_result(write_csv(tmp_path / "b.csv", ["y"] * 30 + ["n/a"] * 10, "r"), "r")
+    assert (r["checked"], r["disagree"], r["status"]) == (30, 0, "usable")
+
+
+def test_a_handcheck_saved_with_a_byte_order_mark_still_reads(tmp_path):
+    """Excel writes a BOM and non-ASCII characters; the gate must not crash on its own file."""
+    path = tmp_path / "hc.csv"
+    rows = "".join(f"{i},r,supports,y,µM β\n" for i in range(40))
+    path.write_text("n,reference_prompt,why_sampled,agree,comment\n" + rows, encoding="utf-8-sig")
+    assert handcheck_result(path, "r")["status"] == "usable"
+
+
+def test_the_report_hands_over_the_exact_drop_tuple(corpus):
+    _, con, _, _ = corpus
+    rows = [R("C1", "s", 0.9, "supports"), R("C1", "r", 0.8, "refutes")] + [
+        R("C1", f"n{i}", s, "neutral") for i, s in enumerate((0.1, 0.2, 0.30000000000000004, 0.4))]
+    run = {"claims": [{"id": "C1", "text": "t", "claim_sha": "c"}], "batches": {}}
+    hc = {"checked": 40, "disagree": 0, "status": "usable", "why": ""}
+    md = report_md(rows, run, con, hc, None)
+    assert md.splitlines()[0] == "# Judge experiment: PASS at 0.30000000000000004"
+    assert 'DROP = (0.30000000000000004, "' + JEV_PROMPT_SHA + '", "m")' in md
+    assert "1 claim scored" in md

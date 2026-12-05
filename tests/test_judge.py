@@ -95,3 +95,11 @@ def test_a_public_request_never_judges_a_personal_passage(world):
     j = world["run"]("public", drop=None)
     assert j.counts["candidates"] == 0 and world["jev_calls"] == []
     assert verdict_calls(world["fake"]) == []
+
+
+def test_a_passage_already_judged_is_never_dropped(world):
+    """The verdict is paid for and cached; dropping it would change a past answer."""
+    first = world["run"](drop=None)
+    assert len(first.supports) == 1
+    again = world["run"](drop=CAL)
+    assert again.counts["dropped"] == 0 and again.supports == first.supports

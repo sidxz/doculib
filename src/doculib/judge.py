@@ -11,13 +11,21 @@ from pathlib import Path
 
 import httpx
 
-from doculib.claims import Claim, parse_claim, search_query
+from doculib.claims import Claim, claim_sha, parse_claim, search_query
 from doculib.config import CANDIDATES, DB, DROP, JUDGE_MODEL, PAPERS
-from doculib.decisions import open_decisions
+from doculib.decisions import get, open_decisions
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all
 from doculib.llm import Call, anthropic_client, call_claude, load_env
 from doculib.retrieve import Candidate, Search, candidates, real_search
-from doculib.verdict import Checked, Refusal, claude_all, evidence_text, route, route_parts
+from doculib.verdict import (
+    Checked,
+    Refusal,
+    claude_all,
+    evidence_text,
+    route,
+    route_parts,
+    verdict_key,
+)
 
 STRENGTH = {"strong": 0, "moderate": 1, "weak": 2}
 
@@ -93,7 +101,9 @@ def judge(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search
     t.append(time.perf_counter())
     jev = jev_all(con, http, claim, cands) if cands else {}
     t.append(time.perf_counter())
-    kept = [c for c in cands if not dropped(jev[c.passage_id], drop)]
+    kept = [c for c in cands  # a verdict already paid for is never dropped: the answer must not
+            if not dropped(jev[c.passage_id], drop)  # change when Jev is asked a second time
+            or get(con, verdict_key(model, claim_sha(claim), c)) is not None]
     verdicts = claude_all(con, call, claim, kept, model) if kept else {}
     t.append(time.perf_counter())
 

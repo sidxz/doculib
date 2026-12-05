@@ -79,6 +79,11 @@ class DecisionError(Exception):
     pass
 
 
+def jev_key(claim_sha_: str, cand: Candidate) -> Key:
+    """The one place a Jev cache key is built; the experiment reads the same rows."""
+    return Key("jev", JEV_MODEL, JEV_PROMPT_SHA, claim_sha_, cand.passage_id, cand.sha)
+
+
 def claim_block(claim: Claim) -> str:
     def entity(e):
         return f"{e.name} (synonyms: {', '.join(e.synonyms)})" if e.synonyms else e.name
@@ -148,8 +153,7 @@ def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: li
             workers: int = JEV_WORKERS, tries: int = 3) -> dict[str, JevDecision | None]:
     """Jev's decision per passage id; None where Jev failed, which keeps the passage."""
     cs = claim_sha(claim)
-    keys = {c.passage_id: Key("jev", JEV_MODEL, JEV_PROMPT_SHA, cs, c.passage_id, c.sha)
-            for c in cands}
+    keys = {c.passage_id: jev_key(cs, c) for c in cands}
     out: dict[str, JevDecision | None] = {}
     todo = []
     for c in cands:
@@ -163,12 +167,12 @@ def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: li
 
         def one(c: Candidate):
             t0 = time.perf_counter()
-            body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
             try:
+                body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
                 raw = post_json(http, JEV_URL, body, headers, tries)
                 return c, normalize(raw), raw, time.perf_counter() - t0
-            except (DecisionError, httpx.HTTPError, OSError):
-                return c, None, None, None
+            except Exception:  # noqa: BLE001 - fail open: keep the passage, whatever broke,
+                return c, None, None, None   # and never let one bad reply discard the others
 
         with ThreadPoolExecutor(workers) as pool:
             done = list(pool.map(one, todo))
