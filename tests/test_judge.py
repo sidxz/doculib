@@ -1,30 +1,27 @@
-import json
-from pathlib import Path
+import threading
+from functools import partial
 
 import httpx
 import pytest
-from conftest import CLAIM, HIT, FakeClaude
+from conftest import (
+    REC,
+    FakeClaude,
+    answer,
+    corpus,
+    hits_on,
+    jev_reply,
+    slow_after_first_verdict,
+    verdict_calls,
+)
 
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
 from doculib.jev import JEV_PROMPT_SHA
 from doculib.judge import Item, judge, judge_events, ranked
+from doculib.verdict import claude_iter
 
 TEXT = "Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay?"
 CAL = (0.5, JEV_PROMPT_SHA, "typesafe/jev-1.13-20260917")
-VERDICT = {"label": "supports", "evidence_lines": [3], "entity_match": "yes",
-           "organism_match": "yes", "condition_match": "yes", "passage_entity": "DnaN",
-           "passage_organism": "M. tuberculosis", "evidence_kind": "own_data",
-           "strength": "strong", "note": "x"}
-
-
-def answer(p):
-    title = p["output_config"]["format"]["schema"]["title"]
-    return CLAIM.model_dump_json() if title == "Claim" else json.dumps(VERDICT)
-
-
-def verdict_calls(fake):
-    return [p for p in fake.calls if p["output_config"]["format"]["schema"]["title"] == "Verdict"]
 
 
 @pytest.fixture
@@ -33,8 +30,7 @@ def world(tiny_corpus, monkeypatch):
     papers, db = tiny_corpus
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr("doculib.jev.time.sleep", lambda s: None)
-    reply = json.loads((Path(__file__).parent / "fixtures" / "jev.json").read_text())
-    reply["answers"]["relevant"]["noul"] = 0.01
+    reply = jev_reply(0.01)
     w = {"con": open_decisions(db), "jev_calls": [], "status": 200, "fake": FakeClaude(answer)}
 
     def jev(request):
@@ -43,9 +39,9 @@ def world(tiny_corpus, monkeypatch):
 
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
-    def run(edition="personal", fn=judge, **kw):
-        return fn(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: [HIT], http=http,
-                  call=w["fake"], db_path=db, root=papers, **kw)
+    def run(edition="personal", fn=judge, pmids=(111,), **kw):
+        return fn(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: hits_on(*pmids),
+                  http=http, call=w["fake"], db_path=db, root=papers, **kw)
 
     w["run"] = run
     return w
@@ -126,10 +122,12 @@ def test_a_question_reports_what_it_cost(world):
     first = world["run"](drop=None).cost
     assert first["usd"] > 0
     assert first["by_stage"]["judge"]["calls"] == first["by_stage"]["claim"]["calls"] == 1
+    assert first["by_stage"]["jev"]["calls"] == 1
     second = world["run"](drop=None).cost
     assert second["usd"] == 0 and second["usd_if_uncached"] == first["usd"]
     assert second["by_stage"]["judge"] == {
         "usd": 0, "usd_if_uncached": first["by_stage"]["judge"]["usd"], "calls": 0, "cached": 1}
+    assert (second["by_stage"]["jev"]["calls"], second["by_stage"]["jev"]["cached"]) == (0, 1)
 
 
 def test_the_answer_says_whether_the_gate_was_validated(world):
@@ -156,3 +154,17 @@ def test_an_item_nobody_could_judge_says_so(world):
     world["fake"], world["status"] = FakeClaude(answer, refusal="bio"), 503
     item = world["run"]().provisional[0]
     assert (item.decided_by, item.bucket) == ("none", "undecided")
+
+
+def test_closing_the_events_keeps_every_verdict_already_asked(world, tmp_path, monkeypatch):
+    corpus(tmp_path, *(REC | {"pmid": n} for n in (111, 222, 333)))  # the world's, two papers more
+    monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
+    in_flight = threading.Event()
+    world["fake"] = FakeClaude(slow_after_first_verdict(in_flight))
+    events = world["run"](fn=judge_events, drop=None, pmids=(111, 222, 333))
+    assert next(name for name, _ in events if name == "verdict")
+    assert in_flight.wait(5)                              # the second verdict is being asked
+    events.close()
+    stored = world["con"].execute(
+        "SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
+    assert stored == len(verdict_calls(world["fake"])) >= 2

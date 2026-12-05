@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -129,10 +130,11 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
                           "to_judge": len(kept),
                           "items": ranked([i for i in guesses if i.bucket != "neutral"])}
     items, results = [], []
-    for c, result in claude_iter(con, call, claim, kept, model):
-        results.append(result)
-        items.append(_item(c, jev[c.passage_id], result))
-        yield "verdict", items[-1]
+    with closing(claude_iter(con, call, claim, kept, model)) as stream:  # paid calls kept on close
+        for c, result in stream:
+            results.append(result)
+            items.append(_item(c, jev[c.passage_id], result))
+            yield "verdict", items[-1]
     t.append(time.perf_counter())
 
     lists: dict[str, list[Item]] = {"supports": [], "refutes": [], "near_misses": [],

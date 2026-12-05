@@ -1,25 +1,121 @@
-"""GET /search and GET /papers/{id}."""
+"""GET /search, GET /papers/{id}, and POST /claims/support as JSON or as a stream of events."""
 
 import json
 import re
 import sqlite3
+import threading
 import time
+import uuid
+from collections.abc import Generator, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
+import anthropic
+import httpx
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
+from doculib.claims import ClaimError
 from doculib.config import DB, PAPERS
 from doculib.db import connect
-from doculib.folders import read_blocks, read_lines
+from doculib.decisions import open_decisions
+from doculib.folders import read_blocks, read_lines, read_meta
+from doculib.judge import Item, Judgement, judge, judge_events
+from doculib.llm import Call, anthropic_client, call_claude, load_env
 from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
+LISTS = ("supports", "refutes", "near_misses", "provisional")
+FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError)
 
 
-def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS) -> FastAPI:
+class SupportRequest(BaseModel):
+    claim: str = Field(min_length=3, max_length=590)
+    edition: Edition = "personal"
+    limit: int = Field(25, ge=1, le=200)
+    include_context: bool = False
+
+
+def evidence(item: Item, include_context: bool, root: Path) -> dict:
+    """One item as the API shows it; what Claude did not decide comes from Jev's answers."""
+    v, jev = item.verdict or {}, item.jev or {}
+    return {"passage_id": item.passage_id, "evidence": " ".join(item.evidence_text) or None,
+            "evidence_lines": item.evidence, "lines": item.lines,
+            "context": item.text if include_context else None, "section": item.section,
+            "kind": item.kind, "bucket": item.bucket, "reason": item.reason,
+            "flagged": item.flagged, "provisional": item.provisional,
+            "decided_by": item.decided_by, "strength": v.get("strength"),
+            "evidence_kind": v.get("evidence_kind", jev.get("evidence_kind")),
+            "entity_match": v.get("entity_match", jev.get("same_entity")),
+            "organism_match": v.get("organism_match", jev.get("same_organism")),
+            "condition_match": v.get("condition_match", jev.get("meets_conditions")),
+            "note": v.get("note"), "weight": item.weight,
+            "paper": item.paper | {"authors": read_meta(item.paper["id"], root)["authors"]}}
+
+
+def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
+    """The answer to POST /claims/support: each list cut to the limit, the counts before the cut."""
+    return {"id": uuid.uuid4().hex, "object": "claim_evidence", "claim": req.claim,
+            "typed_claim": j.claim.model_dump(), "edition": req.edition, "model_version": j.model,
+            "gate": j.gate,
+            "counts": {"retrieved": j.counts["candidates"]}
+            | {k: v for k, v in j.counts.items() if k != "candidates"},
+            **{k: [evidence(i, req.include_context, root) for i in getattr(j, k)[:req.limit]]
+               for k in LISTS},
+            "timing_ms": j.timing_ms, "cost": j.cost}
+
+
+def failure(e: Exception) -> tuple[int, str]:
+    """The status and a reason a person can act on, for each of FAILURES."""
+    if isinstance(e, ClaimError):
+        if str(e).startswith("refused"):
+            return 422, f"Claude declined to read the claim: {e}; rephrase it"
+        return 502, f"Claude could not type the claim: {e}; try again"
+    if isinstance(e, RuntimeError):
+        return 503, str(e)  # llm.require: names the missing key and the file it goes in
+    return 502, f"a model service failed ({type(e).__name__}: {e}); try again"
+
+
+def _line(**event) -> str:
+    return json.dumps(event) + "\n"
+
+
+def support_lines(events: Generator[tuple[str, object], None, None], con: sqlite3.Connection,
+                  req: SupportRequest, root: Path) -> Iterator[str]:
+    """judge_events as NDJSON lines; a failure is the last line, an `error` event."""
+    try:
+        for name, x in events:
+            if name == "claim":
+                yield _line(event="claim", typed_claim=x.model_dump())
+            elif name == "provisional":
+                yield _line(event="provisional", **x | {
+                    "items": [evidence(i, req.include_context, root) for i in x["items"]]})
+            elif name == "verdict":
+                yield _line(event="verdict", bucket=x.bucket, passage_id=x.passage_id,
+                            item=None if x.bucket == "neutral"
+                            else evidence(x, req.include_context, root))
+            else:
+                yield _line(event="done", response=support_body(x, req, root))
+    except FAILURES as e:
+        status, detail = failure(e)
+        yield _line(event="error", status=status, detail=detail)
+    finally:  # also when the reader goes away: Starlette drops this generator, GC closes it
+        # ponytail: on a disconnect the in-flight Claude calls are awaited on whichever thread
+        # drops the generator (up to one call's latency, the event loop's thread if unlucky); a
+        # dedicated worker thread feeding a queue is the upgrade if that ever blocks the server.
+        events.close()
+        con.close()
+
+
+def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS,
+               call: Call | None = None, http: httpx.Client | None = None,
+               stream_call=None) -> FastAPI:
     app = FastAPI(title="doculib")
+    real: dict = {}
+    lock = threading.Lock()
 
     def searcher() -> Search:
         return search_fn if search_fn is not None else real_search()
@@ -28,6 +124,16 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         con = connect(db_path)  # one per request
         con.row_factory = sqlite3.Row
         return con
+
+    def judging(con: sqlite3.Connection) -> dict:
+        """judge's keyword arguments; the real Claude and Jev clients are built once, if needed."""
+        with lock:
+            if not real:
+                if call is None or http is None:
+                    load_env()
+                real["call"] = call or partial(call_claude, anthropic_client())
+                real["http"] = http or httpx.Client(timeout=30)
+        return {"con": con, "search_fn": searcher(), "db_path": db_path, "root": root, **real}
 
     @app.get("/search")
     def search_endpoint(q: Annotated[str, Query(min_length=1)], edition: Edition = "personal",
@@ -59,6 +165,25 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
             raise HTTPException(404)
         return {"meta": paper_dict(r), "blocks": read_blocks(paper_id, root),
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
+
+    @app.post("/claims/support")
+    def support_endpoint(req: SupportRequest) -> dict:
+        con = open_decisions(db_path, check_same_thread=False)
+        try:
+            j = judge(req.claim, req.edition, **judging(con))
+        except FAILURES as e:
+            raise HTTPException(*failure(e)) from e
+        finally:
+            con.close()
+        return support_body(j, req, root)
+
+    @app.post("/claims/support/stream")
+    def support_stream(req: SupportRequest) -> StreamingResponse:
+        # the body is produced on several worker threads in turn, and closed on whichever drops it
+        con = open_decisions(db_path, check_same_thread=False)
+        events = judge_events(req.claim, req.edition, **judging(con))
+        return StreamingResponse(support_lines(events, con, req, root),
+                                 media_type="application/x-ndjson")
 
     return app
 

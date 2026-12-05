@@ -1,7 +1,15 @@
-"""Shared test data: one abstract-only paper and a search hit on it."""
+"""Shared test data: one abstract-only paper, a search hit on it, a fake Claude and a fake Jev."""
 
+import itertools
+import json
+import threading
+import time
+from pathlib import Path
+
+import httpx
 import pytest
 
+from doculib.api import create_app
 from doculib.claims import Claim, Entity
 from doculib.db import rebuild
 from doculib.folders import build_paper
@@ -22,6 +30,11 @@ def corpus(tmp_path, *recs):
     return papers, db
 
 
+def hits_on(*pmids: int) -> list[dict]:
+    """HIT on each paper PMID<n> of a corpus built from REC | {"pmid": n}."""
+    return [HIT | {"passage_id": f"PMID{n}:2-4", "paper_id": f"PMID{n}"} for n in pmids]
+
+
 @pytest.fixture
 def tiny_corpus(tmp_path):
     """(papers root, db path) holding PMID111, built from REC."""
@@ -35,6 +48,10 @@ CLAIM = Claim(
     organism="Mycobacterium tuberculosis",
     conditions=["non-replicating assay"],
     exclusions=["caseum or a caseum surrogate"])
+VERDICT = {"label": "supports", "evidence_lines": [3], "entity_match": "yes",
+           "organism_match": "yes", "condition_match": "yes", "passage_entity": "DnaN",
+           "passage_organism": "M. tuberculosis", "evidence_kind": "own_data",
+           "strength": "strong", "note": "x"}
 
 
 class FakeClaude:
@@ -50,3 +67,55 @@ class FakeClaude:
                                 "served_by": self.served or p["model"],
                                 "stop_reason": "refusal" if self.refusal else "end_turn",
                                 "refusal": self.refusal}
+
+
+def _schema(p: dict) -> str:
+    return p["output_config"]["format"]["schema"]["title"]
+
+
+def answer(p):
+    """CLAIM to the claim typer, VERDICT to the judge."""
+    return CLAIM.model_dump_json() if _schema(p) == "Claim" else json.dumps(VERDICT)
+
+
+def slow_after_first_verdict(started: threading.Event):
+    """`answer`, but each verdict after the first sets `started` and takes 0.2 s."""
+    verdicts = itertools.count()
+
+    def slow(p):
+        if _schema(p) == "Verdict" and next(verdicts):
+            started.set()
+            time.sleep(0.2)
+        return answer(p)
+
+    return slow
+
+
+def verdict_calls(fake: FakeClaude) -> list[dict]:
+    return [p for p in fake.calls if _schema(p) == "Verdict"]
+
+
+def jev_reply(relevant: float) -> dict:
+    """Jev's reply in tests/fixtures/jev.json, with `relevant` set."""
+    reply = json.loads((Path(__file__).parent / "fixtures" / "jev.json").read_text())
+    reply["answers"]["relevant"]["noul"] = relevant
+    return reply
+
+
+def keeping_jev() -> httpx.Client:
+    """A Jev that finds every passage relevant (0.9), so the gate drops nothing."""
+    return httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=jev_reply(0.9))))
+
+
+@pytest.fixture
+def claims_app(tiny_corpus, monkeypatch):
+    """make(**kw): create_app over tiny_corpus, hits [HIT], FakeClaude(answer) and keeping_jev()."""
+    papers, db = tiny_corpus
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    def make(**kw):
+        return create_app(**{"search_fn": lambda q, e, n: [HIT], "db_path": db, "root": papers,
+                             "call": FakeClaude(answer), "http": keeping_jev()} | kw)
+
+    return make

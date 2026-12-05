@@ -29,8 +29,8 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def open_decisions(db_path: Path = DB) -> sqlite3.Connection:
-    con = connect(db_path)
+def open_decisions(db_path: Path = DB, check_same_thread: bool = True) -> sqlite3.Connection:
+    con = connect(db_path, check_same_thread)
     con.execute(f"""CREATE TABLE IF NOT EXISTS decisions (
   stage TEXT, model TEXT, prompt_sha TEXT, claim_sha TEXT, passage_id TEXT, passage_sha TEXT,
   response TEXT NOT NULL, latency_s REAL, cost_usd REAL, created_at TEXT NOT NULL,
