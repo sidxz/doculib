@@ -27,3 +27,7 @@ def test_rebuild_indexes_the_folders_and_spares_other_tables(tmp_path):
     assert con.execute(
         "SELECT id, paper_id, first_line, last_line, section, kind, n_words FROM passages"
     ).fetchall() == [("PMID111:2-4", "PMID111", 2, 4, "Abstract", "abstract", 5)]
+
+
+def test_a_connection_waits_out_a_long_rebuild(tmp_path):
+    assert connect(tmp_path / "c.sqlite").execute("PRAGMA busy_timeout").fetchone() == (30000,)

@@ -49,7 +49,8 @@ def test_pubmed_types_outrank_a_jev_label(tiny_corpus):
     con.commit()
     hit = HIT | {"passage_id": "PMID222:2-4", "paper_id": "PMID222"}
     c = candidates([hit], "personal", db, papers)[0]
-    assert (c.paper["design"], c.paper["design_source"], c.paper["citations"]) == ("review", "pubmed", 3)
+    assert (c.paper["design"], c.paper["design_source"], c.paper["citations"]) == (
+        "review", "pubmed", 3)
 
 
 def test_rebuild_keeps_the_ranking_metadata(tiny_corpus):

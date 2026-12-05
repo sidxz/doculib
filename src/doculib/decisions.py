@@ -31,7 +31,6 @@ def sha(text: str) -> str:
 
 def open_decisions(db_path: Path = DB) -> sqlite3.Connection:
     con = connect(db_path)
-    con.execute("PRAGMA busy_timeout = 30000")  # db.rebuild holds a long write on the same file
     con.execute(f"""CREATE TABLE IF NOT EXISTS decisions (
   stage TEXT, model TEXT, prompt_sha TEXT, claim_sha TEXT, passage_id TEXT, passage_sha TEXT,
   response TEXT NOT NULL, latency_s REAL, cost_usd REAL, created_at TEXT NOT NULL,

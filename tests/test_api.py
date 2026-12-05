@@ -44,7 +44,9 @@ def test_bad_input_is_rejected(client):
 
 
 def test_paper_lookup_respects_the_edition_and_rejects_odd_ids(client):
-    assert client.get("/papers/PMID111").json()["lines"][0] == "A title."
+    paper = client.get("/papers/PMID111").json()
+    assert paper["lines"][0] == "A title."
+    assert (paper["meta"]["design_source"], paper["meta"]["citations"]) == (None, None)
     assert client.get("/papers/PMID111", params={"edition": "public"}).status_code == 404
     assert client.get("/papers/PMC404").status_code == 404
     assert client.get("/papers/..%2F..%2Fetc").status_code == 404
