@@ -57,12 +57,14 @@ def _point_id(passage_id: str) -> str:
 
 
 def index_passages(client: QdrantClient, con: sqlite3.Connection, dense: Dense, sparse: Sparse,
-                   root: Path = PAPERS, batch: int = 64) -> int:
-    """Embed and upsert passages Qdrant lacks or holds with other text; a rerun is a resume."""
+                   root: Path = PAPERS, batch: int = 64, paper_id: str | None = None) -> int:
+    """Embed and upsert passages Qdrant lacks or holds with other text, of one paper when
+    `paper_id` is given; a rerun is a resume."""
     rows = con.execute(
         "SELECT p.id, p.paper_id, p.first_line, p.last_line, p.section, p.kind,"
         " d.title, d.editions, d.year, p.sha"
-        " FROM passages p JOIN documents d ON d.id = p.paper_id ORDER BY p.id")
+        " FROM passages p JOIN documents d ON d.id = p.paper_id"
+        " WHERE ? IS NULL OR p.paper_id = ? ORDER BY p.id", (paper_id, paper_id))
     added = 0
     while chunk := rows.fetchmany(batch):
         ids = [_point_id(r[0]) for r in chunk]
@@ -87,12 +89,16 @@ def index_passages(client: QdrantClient, con: sqlite3.Connection, dense: Dense, 
     return added
 
 
-def prune(client: QdrantClient, con: sqlite3.Connection) -> int:
-    """Delete points whose passage SQLite no longer holds; return how many."""
-    keep = {r[0] for r in con.execute("SELECT id FROM passages")}
+def prune(client: QdrantClient, con: sqlite3.Connection, paper_id: str | None = None) -> int:
+    """Delete points whose passage SQLite no longer holds, of one paper when `paper_id` is
+    given; return how many."""
+    keep = {r[0] for r in con.execute("SELECT id FROM passages WHERE ? IS NULL OR paper_id = ?",
+                                      (paper_id, paper_id))}
+    only = None if paper_id is None else models.Filter(must=[models.FieldCondition(
+        key="paper_id", match=models.MatchValue(value=paper_id))])
     stale, offset = [], None
     while True:
-        points, offset = client.scroll(COLLECTION, limit=10_000, offset=offset,
+        points, offset = client.scroll(COLLECTION, scroll_filter=only, limit=10_000, offset=offset,
                                        with_payload=["passage_id"], with_vectors=False)
         stale += [p.id for p in points if p.payload["passage_id"] not in keep]
         if offset is None:

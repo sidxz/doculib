@@ -41,6 +41,28 @@ def connect(db_path: Path = DB, check_same_thread: bool = True) -> sqlite3.Conne
     return con
 
 
+def _insert(con: sqlite3.Connection, pid: str, root: Path) -> int:
+    """One folder's documents row and passages rows; returns how many passages."""
+    m = read_meta(pid, root)
+    con.execute(f"INSERT INTO documents VALUES ({','.join('?' * 16)})",
+                [m[k] for k in _DOC]
+                + [json.dumps(m["pub_types"]), json.dumps(m["editions"]), m["n_lines"]])
+    ps = make_passages(pid, read_blocks(pid, root), read_lines(pid, 1, m["n_lines"], root))
+    con.executemany(
+        "INSERT INTO passages VALUES (?,?,?,?,?,?,?,?)",
+        [(p.id, p.paper_id, p.first, p.last, p.section, p.kind, p.n_words, p.sha) for p in ps])
+    return len(ps)
+
+
+def put_paper(con: sqlite3.Connection, pid: str, root: Path = PAPERS) -> int:
+    """Replace one paper's rows with its folder's, in one transaction; a paper whose folder is
+    gone loses its rows. Returns how many passages it now has."""
+    with con:
+        con.execute("DELETE FROM passages WHERE paper_id = ?", (pid,))
+        con.execute("DELETE FROM documents WHERE id = ?", (pid,))
+        return _insert(con, pid, root) if (root / pid / "meta.json").exists() else 0
+
+
 def rebuild(db_path: Path = DB, root: Path = PAPERS) -> tuple[int, int]:
     """Drop and refill documents and passages in one transaction. No other table is touched."""
     con = connect(db_path)
@@ -53,16 +75,7 @@ def rebuild(db_path: Path = DB, root: Path = PAPERS) -> tuple[int, int]:
         for d in sorted(root.iterdir()) if root.exists() else []:
             if not (d / "meta.json").exists():
                 continue  # incomplete folder
-            m = read_meta(d.name, root)
-            con.execute(
-                f"INSERT INTO documents VALUES ({','.join('?' * 16)})",
-                [m[k] for k in _DOC]
-                + [json.dumps(m["pub_types"]), json.dumps(m["editions"]), m["n_lines"]])
-            ps = make_passages(d.name, read_blocks(d.name, root), read_lines(d.name, 1, m["n_lines"], root))
-            con.executemany(
-                "INSERT INTO passages VALUES (?,?,?,?,?,?,?,?)",
-                [(p.id, p.paper_id, p.first, p.last, p.section, p.kind, p.n_words, p.sha) for p in ps])
-            n_docs, n_passages = n_docs + 1, n_passages + len(ps)
+            n_docs, n_passages = n_docs + 1, n_passages + _insert(con, d.name, root)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")

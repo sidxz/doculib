@@ -76,17 +76,39 @@ def candidates(hits: list[dict], edition: str, db_path: Path = DB,
 
 _real: dict = {}
 _lock = threading.Lock()
+Indexer = Callable[[sqlite3.Connection, str, Path], int]  # (con, paper id, root) -> points written
+
+
+def _load() -> dict:
+    """The models and the Qdrant client, loaded once and shared by search and indexing."""
+    with _lock:
+        if "client" not in _real:
+            from qdrant_client import QdrantClient
+
+            from doculib.index import load_models
+
+            _real["dense"], _real["sparse"] = load_models()
+            _real["client"] = QdrantClient(QDRANT_URL)
+    return _real
 
 
 def real_search() -> Search:
-    """Plan 1's hybrid search; the models and the Qdrant client load once."""
-    with _lock:
-        if "fn" not in _real:
-            from qdrant_client import QdrantClient
+    """Plan 1's hybrid search."""
+    from doculib.index import search
 
-            from doculib.index import load_models, search
+    r = _load()
+    return lambda q, edition, limit: search(r["client"], r["dense"], r["sparse"], q, edition, limit)
 
-            dense, sparse = load_models()
-            client = QdrantClient(QDRANT_URL)
-            _real["fn"] = lambda q, edition, limit: search(client, dense, sparse, q, edition, limit)
-    return _real["fn"]
+
+def real_indexer() -> Indexer:
+    """Index one paper's passages, then drop its points SQLite no longer holds."""
+    from doculib.index import index_passages, prune
+
+    r = _load()
+
+    def index_one(con: sqlite3.Connection, pid: str, root: Path) -> int:
+        n = index_passages(r["client"], con, r["dense"], r["sparse"], root, paper_id=pid)
+        prune(r["client"], con, paper_id=pid)
+        return n
+
+    return index_one

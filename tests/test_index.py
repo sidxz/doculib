@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 from qdrant_client import QdrantClient
 
-from doculib.db import connect, rebuild
-from doculib.folders import build_paper
+from doculib.db import connect, put_paper, rebuild
+from doculib.folders import build_paper, build_pdf_paper
 from doculib.index import (
     SEARCH_MARGIN,
     embed_text,
@@ -17,7 +17,7 @@ from doculib.index import (
     search,
     sync_editions,
 )
-from doculib.jats import parse_jats
+from doculib.jats import Block, parse_jats
 
 REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
        "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.", "journal": "J Test", "date": "2021-07-15",
@@ -132,3 +132,16 @@ def test_results_come_back_in_a_fixed_order():
     a = search(Stub(POINTS), dense, sparse, "q", limit=4)
     assert a == search(Stub(POINTS[::-1]), dense, sparse, "q", limit=4)
     assert [h["passage_id"] for h in a] == ["P9:1-1", "P2:1-1", "P8:1-1", "P3:1-1"]
+
+
+def test_one_paper_is_indexed_and_pruned_alone(tmp_path):
+    client, con, papers = setup(tmp_path)
+    build_pdf_paper(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], {}, papers)
+    n = put_paper(con, "PMID111", papers)  # the PubMed abstract (2-4) and the body
+    assert index_passages(client, con, dense, sparse, papers, paper_id="PMID111") == n
+    assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {"PMID111"}
+    index_passages(client, con, dense, sparse, papers)  # now PMC999 too
+    shutil.rmtree(papers / "PMID111")
+    put_paper(con, "PMID111", papers)
+    assert prune(client, con, paper_id="PMID111") == n
+    assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {"PMC999"}
