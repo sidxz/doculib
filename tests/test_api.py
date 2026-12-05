@@ -32,7 +32,8 @@ def test_search_joins_the_text_and_the_paper(client):
     assert hit["paper"] == {"id": "PMID111", "title": "A title.", "journal": "J Test", "year": 2021,
                             "date": "2021-07-15", "doi": None, "pmid": 111, "pmcid": None,
                             "license_code": None, "has_fulltext": False, "is_retracted": False,
-                            "pub_types": ["Journal Article"]}
+                            "pub_types": ["Journal Article"], "source": "pubmed", "design": None,
+                            "design_source": None, "citations": None}
 
 
 def test_bad_input_is_rejected(client):

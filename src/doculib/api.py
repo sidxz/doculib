@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Query
 from doculib.config import DB, PAPERS
 from doculib.db import connect
 from doculib.folders import read_blocks, read_lines
-from doculib.retrieve import Search, candidates, paper_dict, real_search
+from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
@@ -51,7 +51,8 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
             raise HTTPException(404)
         con = db()
         try:
-            r = con.execute("SELECT * FROM documents WHERE id = ?", (paper_id,)).fetchone()
+            r = con.execute(f"SELECT {PAPER_COLS} FROM {PAPER_FROM} WHERE d.id = ?",
+                            (paper_id,)).fetchone()
         finally:
             con.close()
         if r is None or edition not in json.loads(r["editions"]):

@@ -11,6 +11,7 @@ from pathlib import Path
 from doculib.config import DB, PAPERS, QDRANT_URL
 from doculib.db import connect
 from doculib.folders import read_lines
+from doculib.rank import design_from_types
 
 Search = Callable[[str, str, int], list[dict]]
 
@@ -29,11 +30,21 @@ class Candidate:
     paper: dict
 
 
+PAPER_FROM = "documents d LEFT JOIN paper_meta m ON m.pmid = d.pmid"
+PAPER_COLS = "d.*, m.design AS jev_design, m.citations AS citations"
+
+
 def paper_dict(r: sqlite3.Row) -> dict:
+    """A paper's public fields, from a row selected as PAPER_COLS FROM PAPER_FROM."""
+    pub_types = json.loads(r["pub_types"])
+    pubmed = design_from_types(pub_types)
     return {"id": r["id"], "title": r["title"], "journal": r["journal"], "year": r["year"],
             "date": r["date"], "doi": r["doi"], "pmid": r["pmid"], "pmcid": r["pmcid"],
             "license_code": r["license_code"], "has_fulltext": bool(r["has_fulltext"]),
-            "is_retracted": bool(r["is_retracted"]), "pub_types": json.loads(r["pub_types"])}
+            "is_retracted": bool(r["is_retracted"]), "pub_types": pub_types,
+            "source": r["source"], "design": pubmed or r["jev_design"],
+            "design_source": "pubmed" if pubmed else "jev" if r["jev_design"] else None,
+            "citations": r["citations"]}
 
 
 def candidates(hits: list[dict], edition: str, db_path: Path = DB,
@@ -44,8 +55,8 @@ def candidates(hits: list[dict], edition: str, db_path: Path = DB,
     con.row_factory = sqlite3.Row
     try:
         rows = {r["pid"]: r for r in con.execute(
-            "SELECT p.id AS pid, p.sha AS psha, d.* FROM passages p"
-            " JOIN documents d ON d.id = p.paper_id"
+            f"SELECT p.id AS pid, p.sha AS psha, {PAPER_COLS} FROM {PAPER_FROM}"
+            " JOIN passages p ON p.paper_id = d.id"
             f" WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
     finally:
         con.close()

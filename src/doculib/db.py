@@ -24,9 +24,13 @@ _DOC = ("id", "pmid", "pmcid", "doi", "title", "journal", "year", "date", "sourc
         "has_fulltext", "license_code", "is_manuscript", "is_retracted")
 
 
-def connect(db_path: Path = DB) -> sqlite3.Connection:
+def connect(db_path: Path = DB, check_same_thread: bool = True) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    return sqlite3.connect(db_path)
+    con = sqlite3.connect(db_path, check_same_thread=check_same_thread)
+    # keyed on PMID: a paper's id changes from PMID... to PMC... when it gains full text
+    con.execute("CREATE TABLE IF NOT EXISTS paper_meta"
+                " (pmid INTEGER PRIMARY KEY, design TEXT, design_p REAL, citations INTEGER)")
+    return con
 
 
 def rebuild(db_path: Path = DB, root: Path = PAPERS) -> tuple[int, int]:
