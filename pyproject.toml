@@ -4,9 +4,11 @@ version = "0.1.0"
 description = "Passages in the tuberculosis literature that support or refute a claim"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=2.17.0",
     "fastapi>=0.165.1",
     "fastembed>=0.9.1",
     "httpx>=0.29.0",
+    "pydantic>=2.14.4",
     "qdrant-client>=1.20.0",
     "sentence-transformers>=6.3.0",
     "torch>=2.14.1",

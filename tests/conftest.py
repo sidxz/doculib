@@ -2,6 +2,7 @@
 
 import pytest
 
+from doculib.claims import Claim, Entity
 from doculib.db import rebuild
 from doculib.folders import build_paper
 
@@ -19,3 +20,25 @@ def tiny_corpus(tmp_path):
     build_paper(REC, None, None, papers)
     rebuild(db, papers)
     return papers, db
+
+
+CLAIM = Claim(
+    claim="An inhibitor of DnaN is active against non-replicating M. tuberculosis.",
+    is_question=True,
+    entities=[Entity(name="DnaN", synonyms=["dnaN", "Rv0002", "beta clamp", "sliding clamp"])],
+    organism="Mycobacterium tuberculosis",
+    conditions=["non-replicating assay"],
+    exclusions=["caseum or a caseum surrogate"])
+
+
+class FakeClaude:
+    """A `Call` that records every request and answers with `answer(params)`."""
+
+    def __init__(self, answer, refusal=None):
+        self.answer, self.refusal, self.calls = answer, refusal, []
+
+    def __call__(self, p):
+        self.calls.append(p)
+        return self.answer(p), {"input_tokens": 100, "output_tokens": 50, "served_by": p["model"],
+                                "stop_reason": "refusal" if self.refusal else "end_turn",
+                                "refusal": self.refusal}
