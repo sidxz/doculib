@@ -126,7 +126,7 @@ def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
     _release(events, con)
 
 
-def summary_lines(events: Iterator[tuple[str, object]], con: sqlite3.Connection) -> Iterator[str]:
+def summary_lines(events: Events, con: sqlite3.Connection) -> Iterator[str]:
     """summarize's events as NDJSON lines; it ends on `done` or on an `error` line."""
     try:
         for name, x in events:
@@ -143,8 +143,8 @@ def summary_lines(events: Iterator[tuple[str, object]], con: sqlite3.Connection)
     except Exception:  # as in support_lines: the contract's last line, the cause in the log
         log.exception("summary stream")
         yield _line(event="error", status=500, detail="internal error; see the server log")
-    finally:
-        con.close()
+    finally:  # a reader who left: closing the events closes the stream to Claude
+        _release(events, con)
 
 
 def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS,

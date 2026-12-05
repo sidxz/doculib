@@ -70,8 +70,7 @@ def call_claude(client, p: dict) -> tuple[str | None, dict]:
 
 def stream_claude(client, p: dict) -> Iterator[str | dict]:
     """The real `StreamCall`, with the refusal fallback; a rescue continues on the same stream."""
-    # ponytail: after a mid-stream fallback the declined model's partial text stays in the stream
-    # (and in what the caller keeps); yielding a reset at the fallback block is the upgrade.
+    # a mid-stream fallback continues the declined text and never invalidates it: one answer
     with client.beta.messages.stream(**p, betas=[FALLBACK_BETA], fallbacks="default") as s:
         yield from s.text_stream
         yield read_message(s.get_final_message())[1]

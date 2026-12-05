@@ -13,7 +13,7 @@ from doculib.db import connect
 
 @dataclass(frozen=True)
 class Key:
-    stage: str  # "claim", "jev" or "claude"
+    stage: str  # "claim", "jev", "claude" or "summary"
     model: str
     prompt_sha: str
     claim_sha: str
