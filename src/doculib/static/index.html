@@ -395,8 +395,8 @@ async function replyDetail(response) {
   return `The server answered ${response.status} ${response.statusText}`.trim();
 }
 
-const DROPPED = "The connection dropped before the answer was complete. Ask again: verdicts "
-  + "already paid for come back from the cache.";
+const DROPPED = "The connection dropped before the answer was complete. Wait a minute, then ask "
+  + "again: verdicts already paid for come back from the cache.";
 const SHOW_FAILED = "Something went wrong showing the results.";  // the cause goes to the console
 
 // ---- asking
@@ -712,8 +712,12 @@ function flagNode(item) {
   const named = CHECKS
     .filter(([k]) => item[k] === "not_stated" && (organism || k !== "organism_match"))
     .map(([, name]) => name);
-  if (!named.length) return null;
-  return el("p", { className: "flag" }, `Flagged: the passage does not state ${orList(named)}.`);
+  const reasons = named.length ? [`the passage does not state ${orList(named)}`] : [];
+  if (item.decided_by === "claude" && !(item.evidence_lines || []).length) {
+    reasons.push("Claude marked no evidence sentence");
+  }
+  if (!reasons.length) return null;
+  return el("p", { className: "flag" }, `Flagged: ${reasons.join("; ")}.`);
 }
 
 function paperLines(item) {
@@ -798,7 +802,10 @@ async function summarize() {
       await readLines(response, (ev) => {
         if (ev.event === "delta") summaryText += ev.text;
         else if (ev.event === "done") summaryNote = { text: summaryCost(ev), bad: false };
-        else summaryNote = { text: ev.detail, bad: true };
+        else {
+          summaryText = "";  // a summary that failed part-way shows only why
+          summaryNote = { text: ev.detail, bad: true };
+        }
         ended = ended || ev.event !== "delta";
         renderSummary();
       });
@@ -813,6 +820,7 @@ async function summarize() {
   }
   if (abort.signal.aborted) return;
   if (!ended) {
+    summaryText = "";
     summaryNote = { text: "The connection dropped before the summary was complete.", bad: true };
   }
   summarizing = false;
