@@ -41,9 +41,13 @@ button, select, textarea { font: inherit; color: inherit; }
 .masthead h1 { font: 650 1.05rem/1.2 var(--sans); margin: 0; }
 .masthead p { margin: .15rem 0 1.5rem; color: var(--muted); }
 .settings { margin: -1rem 0 1.5rem; }
-.settings[open] { display: grid; grid-template-columns: max-content minmax(0, 22rem); gap: .4rem .75rem; align-items: center; }
-.settings summary { justify-self: start; list-style: none; }
-.settings .help { grid-column: 1 / -1; margin: .25rem 0; }
+.settings summary { display: inline-block; list-style: none; }
+.settings summary::-webkit-details-marker { display: none; }
+.settings .grid {
+  display: grid; grid-template-columns: max-content minmax(0, 30rem); gap: .4rem .75rem;
+  align-items: center; margin-top: .6rem;
+}
+.settings .help { margin: .5rem 0 0; }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
@@ -181,9 +185,11 @@ mark {
       <summary class="plain">Settings</summary>
       <p class="help">Which model does each step. Saved in this browser; a claim asked again
         with another model is read afresh, at that model's price.</p>
+      <div class="grid">
       <label for="claim-model">Reads the claim</label> <select id="claim-model" data-step="claim"></select>
       <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
       <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
+      </div>
     </details>
   </header>
 
