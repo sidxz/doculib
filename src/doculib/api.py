@@ -1,4 +1,4 @@
-"""GET /search, GET /papers/{id}, POST /claims/support (JSON or events), POST /claims/summarize."""
+"""GET / (the page), /search, /papers/{id}; POST /claims/support (JSON or events), /summarize."""
 
 import json
 import logging
@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 import anthropic
 import httpx
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from doculib.claims import ClaimError
@@ -33,6 +33,7 @@ _ID = re.compile(r"(PMC|PMID)[0-9]+")
 LISTS = ("supports", "refutes", "near_misses", "provisional")
 FAILURES = (ClaimError, RuntimeError, httpx.HTTPError, anthropic.APIError)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
+PAGE = Path(__file__).parent / "static" / "index.html"
 log = logging.getLogger(__name__)
 
 
@@ -181,6 +182,10 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                     load_env()
                 real["stream_call"] = stream_call or partial(stream_claude, anthropic_client())
         return real["stream_call"]
+
+    @app.get("/", include_in_schema=False)
+    def page() -> FileResponse:  # no-cache: a redeployed page is picked up on the next load
+        return FileResponse(PAGE, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/search")
     def search_endpoint(q: Annotated[str, Query(min_length=1)], edition: Edition = "personal",

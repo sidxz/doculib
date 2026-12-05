@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>doculib: evidence for a claim</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #f5f7f6; --surface: #ffffff; --ink: #1c2530; --soft: #46515c; --muted: #56606b;
+  --rule: #d3d9d7; --chip: #e7ecea; --marker: #fbe68a; --mark-ink: #1c2530;
+  --supports: #1e6a4e; --refutes: #9b2c2c; --near: #7a5a10; --retracted: #a3141f;
+  --focus: #1f5fbf;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", P052, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #14181c; --surface: #1c2227; --ink: #e3e7ea; --soft: #c2c9cf; --muted: #a1aab3;
+    --rule: #38424a; --chip: #262e35; --marker: #5c4e14; --mark-ink: #f6f0d2;
+    --supports: #6cc49c; --refutes: #f08f86; --near: #d9b562; --retracted: #ff8a8a;
+    --focus: #7fb0ff;
+  }
+}
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.5 var(--sans); overflow-wrap: break-word;
+}
+main { max-width: 46rem; margin: 0 auto; padding: 2rem 1rem 5rem; }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+button, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.masthead h1 { font: 650 1.05rem/1.2 var(--sans); margin: 0; }
+.masthead p { margin: .15rem 0 1.5rem; color: var(--muted); }
+
+#ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
+#claim {
+  display: block; width: 100%; min-height: 5.5rem; resize: vertical;
+  font: 1.3rem/1.4 var(--serif); padding: .6rem .75rem;
+  background: var(--surface); border: 1px solid var(--rule); border-bottom: 2px solid var(--ink);
+  border-radius: 4px 4px 0 0;
+}
+#claim::placeholder { color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: .75rem; }
+.go {
+  background: var(--ink); color: var(--paper); border: 0; border-radius: 4px;
+  padding: .5rem 1.1rem; font-weight: 600; cursor: pointer;
+}
+.go:disabled, .plain:disabled { opacity: .55; cursor: default; }
+#status { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.help { margin: .5rem 0 0; color: var(--muted); font-size: .8125rem; }
+
+#reading { margin: 2rem 0 0; }
+.reading-claim { margin: 0 0 .5rem; font: 1.125rem/1.45 var(--serif); }
+.label { font: 600 .8125rem var(--sans); color: var(--muted); }
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .35rem; }
+.chip {
+  font-size: .8125rem; background: var(--chip); border: 1px solid transparent;
+  border-radius: 3px; padding: .1rem .45rem;
+}
+.chip.exclusion { background: transparent; border: 1px dashed var(--ink); }
+.chip-k { color: var(--muted); }
+.syn { color: var(--muted); }
+
+.error, .notice { margin: 1.25rem 0 0; padding: .6rem .8rem; border-radius: 4px; }
+.error { border: 1px solid var(--refutes); color: var(--refutes); font-weight: 600; }
+.notice { border: 1px solid var(--near); }
+
+#results { margin-top: 2rem; }
+.bar {
+  display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between;
+  gap: .5rem 1rem; border-bottom: 1px solid var(--rule); margin-bottom: 1.5rem;
+}
+[role="tablist"] { display: flex; flex-wrap: wrap; gap: 0 1.1rem; }
+[role="tab"] {
+  background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px;
+  padding: .5rem 0 .4rem; cursor: pointer; color: var(--muted); font-weight: 600;
+}
+[role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+#tab-supports[aria-selected="true"] { border-bottom-color: var(--supports); }
+#tab-refutes[aria-selected="true"] { border-bottom-color: var(--refutes); }
+#tab-near_misses[aria-selected="true"] { border-bottom-color: var(--near); }
+.count { font-weight: 400; font-variant-numeric: tabular-nums; }
+.tools {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding-bottom: .4rem;
+}
+.tools label { color: var(--muted); }
+select, .plain {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 4px;
+  padding: .3rem .5rem;
+}
+.plain { cursor: pointer; font-weight: 600; }
+
+#summary {
+  margin: 0 0 1.5rem; padding: .9rem 1rem; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 4px;
+}
+#summary h2 { font: 600 .9375rem var(--sans); margin: 0 0 .4rem; }
+#summary-text p { margin: 0 0 .7rem; font: 1.0625rem/1.55 var(--serif); }
+.cite-n {
+  color: var(--focus); text-decoration: none; font: 600 .8125rem var(--sans); padding: 0 .05rem;
+}
+.cite-n:hover { text-decoration: underline; }
+#summary-note { margin: 0; color: var(--muted); font-size: .8125rem; }
+#summary-note.bad { color: var(--refutes); font-weight: 600; }
+
+#panel { --side: var(--supports); }
+#panel[data-side="refutes"] { --side: var(--refutes); }
+#panel[data-side="near_misses"] { --side: var(--near); }
+#panel[data-side="unjudged"] { --side: var(--muted); }
+.paper { border-left: 3px solid var(--side); padding: 0 0 0 1rem; margin: 0 0 2rem; }
+.paper.provisional { border-left-style: dashed; border-left-color: var(--rule); }
+.paper.retracted { border-left-color: var(--retracted); }
+.result + .result, .more + .result {
+  margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed var(--rule);
+}
+.result:focus { outline: none; }
+.result.jumped { outline: 2px solid var(--focus); outline-offset: 6px; border-radius: 2px; }
+.badges {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: 0 0 .45rem;
+  font-size: .75rem;
+}
+.badge { border: 1px solid var(--rule); border-radius: 3px; padding: 0 .35rem; color: var(--soft); }
+.badge.design {
+  background: var(--chip); border-color: var(--chip); color: var(--ink); font-weight: 600;
+}
+.num { font-weight: 700; color: var(--focus); }
+.tag { color: var(--muted); font-style: italic; }
+.retracted-tag {
+  color: var(--retracted); border: 2px solid var(--retracted); border-radius: 3px;
+  padding: 0 .35rem; letter-spacing: .06em; font-size: .8125rem;
+}
+.passage { margin: 0; font: 1.125rem/1.55 var(--serif); color: var(--ink); }
+.passage.whole { color: var(--soft); }
+.provisional .passage { color: var(--muted); }
+mark {
+  background: var(--marker); color: var(--mark-ink); padding: .05em .12em; border-radius: 2px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.toggle, .more {
+  background: none; border: 0; padding: .15rem 0; cursor: pointer; color: var(--soft);
+  font-size: .8125rem; text-decoration: underline; text-underline-offset: 2px;
+}
+.more { display: block; margin-top: .6rem; font-weight: 600; color: var(--ink); }
+.reason, .flag, .note, .where { margin: .35rem 0 0; font-size: .875rem; }
+.reason { color: var(--near); font-weight: 600; }
+.flag { color: var(--soft); }
+.note { color: var(--soft); }
+.who, .where { color: var(--muted); }
+.title { margin: .7rem 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.cite { margin: .1rem 0 0; color: var(--soft); font-size: .875rem; }
+.links { display: flex; flex-wrap: wrap; gap: 0 1rem; margin: .1rem 0 0; font-size: .875rem; }
+.links a { overflow-wrap: anywhere; }
+.links span { color: var(--muted); }
+.empty { color: var(--muted); }
+.foot {
+  margin: 2.5rem 0 0; color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums;
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <h1>doculib</h1>
+    <p>Passages in the tuberculosis literature that support or refute a claim, each read by
+      Claude.</p>
+  </header>
+
+  <form id="ask">
+    <label for="claim">Claim or question</label>
+    <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required
+      aria-describedby="claim-help"
+      placeholder="Vitamin D speeds sputum culture conversion in pulmonary tuberculosis."></textarea>
+    <div class="row">
+      <button type="submit" class="go" id="go">Find evidence</button>
+      <p id="status" role="status"></p>
+    </div>
+    <p id="claim-help" class="help">Enter searches; Shift+Enter starts a new line. A new claim
+      takes about a minute; one asked before comes back at once.</p>
+  </form>
+
+  <section id="reading" hidden aria-label="How the claim was read">
+    <p class="reading-claim"><span class="label">Read as</span> <span id="reading-claim"></span></p>
+    <ul class="chips" id="chips"></ul>
+  </section>
+
+  <p id="error" class="error" role="alert" hidden></p>
+  <p id="gate" class="notice" hidden></p>
+
+  <section id="results" hidden aria-label="Evidence">
+    <section id="summary" hidden aria-labelledby="summary-h">
+      <h2 id="summary-h">Summary</h2>
+      <div id="summary-text"></div>
+      <p id="summary-note"></p>
+    </section>
+    <div class="bar">
+      <div role="tablist" aria-label="Evidence by side" id="tabs">
+        <button type="button" role="tab" id="tab-supports" data-tab="supports" aria-controls="panel"
+          aria-selected="true">Supporting <span class="count"></span></button>
+        <button type="button" role="tab" id="tab-refutes" data-tab="refutes" aria-controls="panel"
+          aria-selected="false" tabindex="-1">Refuting <span class="count"></span></button>
+        <button type="button" role="tab" id="tab-near_misses" data-tab="near_misses"
+          aria-controls="panel" aria-selected="false" tabindex="-1">Near misses
+          <span class="count"></span></button>
+        <button type="button" role="tab" id="tab-unjudged" data-tab="unjudged" aria-controls="panel"
+          aria-selected="false" tabindex="-1" hidden>Unjudged <span class="count"></span></button>
+      </div>
+      <div class="tools">
+        <label for="sort">Sort</label>
+        <select id="sort">
+          <option value="suggested">Suggested</option>
+          <option value="citations">Citations</option>
+          <option value="date">Date</option>
+          <option value="kind">Evidence kind</option>
+        </select>
+        <button type="button" class="plain" id="summarize" disabled>Summarize evidence</button>
+      </div>
+    </div>
+    <div id="panel" role="tabpanel" aria-labelledby="tab-supports"></div>
+    <p id="foot" class="foot" hidden></p>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+const BUCKETS = ["supports", "refutes", "near_misses"];
+const MAX_SOURCES = 40;
+const BARE_LINES = 2;  // a passage with no evidence sentences opens on its first lines
+const JSON_HEADERS = { "Content-Type": "application/json" };
+const DESIGN = {
+  meta_analysis: "meta-analysis", rct: "RCT", cohort: "cohort", case_control: "case-control",
+  cross_sectional: "cross-sectional", review: "review", ecological: "ecological",
+  surveillance: "surveillance", animal: "animal study", in_vitro: "in vitro",
+  case_report: "case report", opinion: "opinion", other: "other design",
+};
+const DESIGN_SOURCE = {
+  pubmed: "Study design from PubMed's publication types",
+  jev: "Study design judged by Jev from the title and abstract",
+};
+const KIND = {
+  own_data: "own data", cites_other_work: "cites other work",
+  review_statement: "review statement", background: "background",
+};
+const KIND_ORDER = Object.keys(KIND);
+const BUCKET_WORD = {
+  supports: "supports", refutes: "refutes", near_misses: "near miss", neutral: "neutral",
+};
+const CHECKS = [
+  ["entity_match", "the entity"], ["organism_match", "the organism"],
+  ["condition_match", "the conditions"],
+];
+const EMPTY_TAB = {
+  supports: "No passage supports the claim.", refutes: "No passage refutes the claim.",
+  near_misses: "No near misses.", unjudged: "Every passage was judged.",
+};
+const SORTS = {
+  suggested: () => 0,
+  citations: (a, b) => (b.paper.citations ?? -1) - (a.paper.citations ?? -1),
+  date: (a, b) => dateOf(b.paper).localeCompare(dateOf(a.paper)),
+  kind: (a, b) => kindRank(a) - kindRank(b),
+};
+
+const $ = (id) => document.getElementById(id);
+const form = $("ask"), claimBox = $("claim"), goButton = $("go"), statusLine = $("status");
+const reading = $("reading"), errorLine = $("error"), gateLine = $("gate");
+const results = $("results"), panel = $("panel"), foot = $("foot"), sortBox = $("sort");
+const summarizeButton = $("summarize"), summaryBox = $("summary");
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+
+// The state; render() redraws the page from it.
+let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
+let running = false, sortBy = "suggested";
+const openPapers = new Set();     // "<tab> <paper id>" groups showing every passage
+const wholePassages = new Set();  // passage ids showing the whole passage
+let numbered = [];                // numbered[n - 1] = {side, item}: the summary's sources
+let summaryText = "", summaryNote = null, summarizing = false, summaryAbort = null;
+reset();
+
+function reset() {
+  lists = { supports: [], refutes: [], near_misses: [], unjudged: [] };
+  typedClaim = answer = null;
+  toJudge = judged = 0;
+  current = "supports";
+  userPickedTab = showResults = false;
+  openPapers.clear();
+  wholePassages.clear();
+  numbered = [];
+  if (summaryAbort) summaryAbort.abort();
+  summaryText = "";
+  summaryNote = null;
+  summarizing = false;
+  errorLine.hidden = gateLine.hidden = foot.hidden = true;
+}
+
+// ---- small helpers
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null) continue;
+    if (k === "className" || k.startsWith("on")) node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  node.append(...children.flat().filter((c) => c != null && c !== ""));
+  return node;
+}
+
+const cut = (s, max) => (s == null ? null : Array.from(String(s)).slice(0, max).join(""));
+const words = (s) => String(s).replace(/_/g, " ");
+const usd = (x) => "$" + Number(x).toFixed(4);
+const dateOf = (p) => p.date || (p.year ? String(p.year) : "");
+const kindRank = (item) => {
+  const i = KIND_ORDER.indexOf(item.evidence_kind);
+  return i < 0 ? KIND_ORDER.length : i;
+};
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// flex rows drop the spaces between items; screen readers still need them
+const spaced = (...nodes) => nodes.filter((n) => n != null).flatMap((n, i) => (i ? [" ", n] : [n]));
+
+function orList(xs) {
+  return xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " or " + xs[xs.length - 1];
+}
+
+function authorLine(authors) {
+  if (!authors || !authors.length) return null;
+  return authors.length > 1 ? `${authors[0]} et al.` : authors[0];
+}
+
+function toggleIn(set, key) {
+  if (set.has(key)) set.delete(key); else set.add(key);
+}
+
+// ---- links, only ever from the id fields
+
+function paperUrl(p) {
+  const enc = (id) => encodeURIComponent(String(id));
+  if (p.pmcid) return "https://pmc.ncbi.nlm.nih.gov/articles/" + enc(p.pmcid) + "/";
+  if (p.pmid != null) return "https://pubmed.ncbi.nlm.nih.gov/" + enc(p.pmid) + "/";
+  return null;
+}
+
+function doiUrl(doi) {
+  return "https://doi.org/" + String(doi).split("/").map(encodeURIComponent).join("/");
+}
+
+function outLink(url, text, key) {
+  return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", "data-key": key },
+    text);
+}
+
+// ---- reading the NDJSON streams
+
+async function readLines(response, onEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let tail = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;  // an unfinished tail here is a cut line: the caller reports the drop
+    tail += decoder.decode(value, { stream: true });
+    const lines = tail.split("\n");
+    tail = lines.pop();
+    for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+  }
+}
+
+async function replyDetail(response) {
+  let body = null;
+  try { body = await response.json(); } catch { /* not JSON */ }
+  const d = body && body.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map((x) => x.msg).join("; ");
+  return `The server answered ${response.status} ${response.statusText}`.trim();
+}
+
+const DROPPED = "The connection dropped before the answer was complete. Ask again: verdicts "
+  + "already paid for come back from the cache.";
+
+// ---- asking
+
+async function ask(claim) {
+  reset();
+  running = true;
+  setStatus("typing the claim");
+  render();
+  let ended = false;
+  try {
+    const response = await fetch("/claims/support/stream", {
+      method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ claim, include_context: true, limit: 200 }),
+    });
+    if (!response.ok) {
+      ended = true;
+      showError(await replyDetail(response));
+    } else {
+      await readLines(response, (ev) => {
+        ended = ended || ev.event === "done" || ev.event === "error";
+        (ON_EVENT[ev.event] || (() => {}))(ev);
+        render();
+      });
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  if (!ended) showError(DROPPED);
+  running = false;
+  setStatus("");
+  render();
+}
+
+const ON_EVENT = {
+  claim(ev) {
+    typedClaim = ev.typed_claim;
+    setStatus("searching");
+  },
+  provisional(ev) {
+    toJudge = ev.to_judge;
+    for (const item of ev.items) lists[tabFor(item, false)].push(item);
+    showResults = true;
+    setStatus(`verdicts 0 of ${toJudge}`);
+    pickTab();
+  },
+  verdict(ev) {
+    judged += 1;
+    placeVerdict(ev);
+    setStatus(`verdicts ${judged} of ${toJudge}`);
+  },
+  done(ev) {
+    answer = ev.response;
+    typedClaim = answer.typed_claim;
+    lists = {
+      supports: answer.supports, refutes: answer.refutes, near_misses: answer.near_misses,
+      unjudged: answer.provisional,
+    };
+    showResults = true;
+    pickTab();
+  },
+  error(ev) {
+    showError(ev.detail);
+  },
+};
+
+// A provisional item waits in the tab Jev guessed; one Claude could not judge is unjudged.
+function tabFor(item, judgedByNow) {
+  return (item.provisional && judgedByNow) || !BUCKETS.includes(item.bucket)
+    ? "unjudged" : item.bucket;
+}
+
+function placeVerdict(ev) {
+  let at = null;
+  for (const [tab, list] of Object.entries(lists)) {
+    const i = list.findIndex((x) => x.passage_id === ev.passage_id);
+    if (i >= 0) { at = { tab, i }; break; }
+  }
+  const tab = ev.item && tabFor(ev.item, true);
+  if (at && at.tab === tab) { lists[tab][at.i] = ev.item; return; }
+  if (at) lists[at.tab].splice(at.i, 1);
+  if (ev.item) lists[tab].push(ev.item);
+}
+
+function pickTab() {
+  if (userPickedTab) return;
+  current = lists.refutes.length > lists.supports.length ? "refutes" : "supports";
+}
+
+function selectTab(tab) {
+  current = tab;
+  userPickedTab = true;
+  render();
+}
+
+function setStatus(text) {
+  statusLine.textContent = text;
+}
+
+function showError(text) {
+  errorLine.textContent = text;
+  errorLine.hidden = false;
+}
+
+// ---- rendering
+
+function render() {
+  if (current === "unjudged" && !lists.unjudged.length) current = "supports";
+  goButton.disabled = running;
+  summarizeButton.disabled = !answer || summarizing || !BUCKETS.some((k) => lists[k].length);
+  renderReading();
+  results.hidden = !showResults;
+  renderTabs();
+  keepFocus(panel, panelNodes);
+  renderSummary();
+  renderFoot();
+}
+
+function renderReading() {
+  reading.hidden = !typedClaim;
+  if (!typedClaim) return;
+  const c = typedClaim;
+  $("reading-claim").textContent = c.claim + (c.is_question ? " (asked as a question)" : "");
+  const chip = (k, cls, ...value) => el("li", { className: "chip " + cls },
+    el("span", { className: "chip-k" }, k), " ", ...value);
+  const also = (e) => (e.synonyms.length
+    ? el("span", { className: "syn" }, " also " + e.synonyms.join(", ")) : null);
+  const noOrganism = el("span", {
+    className: "syn", title: "The claim names no organism, so no passage is checked against one.",
+  }, "none named");
+  $("chips").replaceChildren(
+    ...c.entities.map((e) => chip("entity", "", e.name, also(e))),
+    chip("organism", "", c.organism || noOrganism),
+    ...c.conditions.map((x) => chip("condition", "", x)),
+    ...c.exclusions.map((x) => chip("excludes", "exclusion", x)),
+  );
+}
+
+function renderTabs() {
+  for (const tab of tabs) {
+    const key = tab.dataset.tab;
+    tab.querySelector(".count").textContent = lists[key].length;
+    tab.hidden = key === "unjudged" && !lists.unjudged.length;
+    tab.setAttribute("aria-selected", String(key === current));
+    tab.tabIndex = key === current ? 0 : -1;
+  }
+  panel.setAttribute("aria-labelledby", "tab-" + current);
+  panel.dataset.side = current;
+}
+
+// Redraws a container and puts focus back on the control that had it, by its data-key.
+function keepFocus(container, build) {
+  const active = document.activeElement;
+  const had = container.contains(active) ? active.dataset.key : null;
+  container.replaceChildren(...build());
+  if (had) {
+    const again = container.querySelector(`[data-key="${CSS.escape(had)}"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
+}
+
+function panelNodes() {
+  const items = lists[current];
+  if (items.length) return groups(sorted(items)).map((g) => paperNode(current, g));
+  if (answer && !Object.values(lists).some((l) => l.length)) {
+    return [el("p", { className: "empty" }, "No evidence found: none of the passages retrieved "
+      + "for this claim supports, refutes or nearly matches it. Try naming the drug, gene or "
+      + "outcome another way.")];
+  }
+  return [el("p", { className: "empty" }, answer ? EMPTY_TAB[current] : "Nothing here yet.")];
+}
+
+function sorted(items) {
+  return [...items].sort(SORTS[sortBy]);  // a stable sort: ties keep the API's order
+}
+
+function groups(items) {
+  const byPaper = new Map();
+  for (const item of items) {
+    const id = item.paper.id;
+    if (!byPaper.has(id)) byPaper.set(id, []);
+    byPaper.get(id).push(item);
+  }
+  return [...byPaper.values()];
+}
+
+function paperNode(tab, [best, ...rest]) {
+  const key = tab + " " + best.paper.id;
+  const open = openPapers.has(key);
+  const cls = "paper" + (best.provisional ? " provisional" : "")
+    + (best.paper.is_retracted ? " retracted" : "");
+  const node = el("article", { className: cls }, resultNode(best, true));
+  if (rest.length) {
+    node.append(el("button", {
+      type: "button", className: "more", "aria-expanded": String(open), "data-key": "more " + key,
+      onclick: () => { toggleIn(openPapers, key); render(); },
+    }, (open ? "Hide " : "") + `${rest.length} more from this paper`));
+    if (open) node.append(...rest.map((item) => resultNode(item, false)));
+  }
+  return node;
+}
+
+// The one place an item becomes a node; `first` adds what belongs to the paper.
+function resultNode(item, first) {
+  const p = item.paper;
+  const whole = wholePassages.has(item.passage_id);
+  return el("div", {
+    className: "result" + (item.provisional ? " provisional" : ""),
+    id: item.n ? `src-${item.n}` : null, tabindex: item.n ? "-1" : null,
+  },
+    badgesNode(item, first),
+    passageNode(item, whole),
+    passageToggle(item, whole),
+    item.reason ? el("p", { className: "reason" }, "Near miss: " + item.reason) : null,
+    flagNode(item),
+    item.note
+      ? el("p", { className: "note" }, el("span", { className: "who" }, "Claude's note:"), " ",
+        item.note)
+      : null,
+    item.section ? el("p", { className: "where" }, "Section: " + item.section) : null,
+    first ? paperLines(item) : null,
+  );
+}
+
+function badgesNode(item, first) {
+  const p = item.paper;
+  const badge = (title, text) => el("span", { className: "badge", title }, text);
+  return el("p", { className: "badges" }, spaced(
+    item.n ? el("span", { className: "num", title: "Source number in the summary" }, `[${item.n}]`)
+      : null,
+    first && p.is_retracted ? el("strong", { className: "retracted-tag" }, "RETRACTED") : null,
+    item.provisional ? provisionalTag(item) : null,
+    first && p.design
+      ? el("span", { className: "badge design", title: DESIGN_SOURCE[p.design_source] },
+        DESIGN[p.design] || words(p.design))
+      : null,
+    item.evidence_kind
+      ? badge("Evidence kind", KIND[item.evidence_kind] || words(item.evidence_kind)) : null,
+    item.strength ? badge("Strength, as Claude rates it", item.strength) : null,
+  ));
+}
+
+function provisionalTag(item) {
+  const guess = BUCKET_WORD[item.bucket] || words(item.bucket);
+  const text = item.decided_by === "jev"
+    ? `provisional (Jev: ${guess})` : "provisional (not judged)";
+  return el("span", { className: "tag", title: "Claude has not given a verdict on this passage" },
+    text);
+}
+
+// The evidence sentences, or the whole passage with them still marked.
+function passageNode(item, whole) {
+  const context = item.context || [];
+  const evidence = new Set(item.evidence_lines || []);
+  const cls = "passage" + (evidence.size ? "" : " bare") + (whole ? " whole" : "");
+  const quote = el("blockquote", { className: cls });
+  if (!context.length) {
+    if (item.evidence) quote.append(el("mark", {}, item.evidence));
+    return quote;
+  }
+  let previous = null;
+  context.forEach((line, i) => {
+    const n = item.lines[0] + i;
+    if (evidence.has(n)) {
+      if (!whole && previous !== null && n !== previous + 1) quote.append("… ");
+      quote.append(el("mark", {}, line), " ");
+      previous = n;
+    } else if (whole || (!evidence.size && i < BARE_LINES)) {
+      quote.append(line, " ");
+    }
+  });
+  if (!whole && !evidence.size && context.length > BARE_LINES) quote.append("…");
+  return quote;
+}
+
+function passageToggle(item, whole) {
+  const context = item.context || [];
+  const marked = (item.evidence_lines || []).length;
+  if (context.length <= (marked || BARE_LINES)) return null;
+  const label = !whole ? "Show the whole passage" : marked ? "Show the evidence only" : "Show less";
+  return el("button", {
+    type: "button", className: "toggle", "aria-expanded": String(whole),
+    "data-key": "passage " + item.passage_id,
+    onclick: () => { toggleIn(wholePassages, item.passage_id); render(); },
+  }, label);
+}
+
+function flagNode(item) {
+  if (!item.flagged) return null;
+  const organism = typedClaim && typedClaim.organism;  // a claim naming none has nothing to check
+  const named = CHECKS
+    .filter(([k]) => item[k] === "not_stated" && (organism || k !== "organism_match"))
+    .map(([, name]) => name);
+  if (!named.length) return null;
+  return el("p", { className: "flag" }, `Flagged: the passage does not state ${orList(named)}.`);
+}
+
+function paperLines(item) {
+  const p = item.paper;
+  const cite = [authorLine(p.authors), p.journal, p.year].filter((x) => x != null && x !== "");
+  const url = paperUrl(p);
+  return [
+    el("p", { className: "title" }, p.title || p.id),
+    cite.length ? el("p", { className: "cite" }, cite.join(", ").replace(/\.?$/, ".")) : null,
+    el("p", { className: "links" }, spaced(
+      url ? outLink(url, p.id, "id " + item.passage_id) : el("span", {}, p.id),
+      p.doi ? outLink(doiUrl(p.doi), "doi:" + p.doi, "doi " + item.passage_id) : null,
+      p.citations != null ? el("span", {}, plural(p.citations, "citation", "citations")) : null)),
+  ];
+}
+
+function renderFoot() {
+  if (!answer) return;
+  const c = answer.counts, t = answer.timing_ms, cost = answer.cost;
+  foot.textContent = `this ask ${usd(cost.usd)} · ${usd(cost.usd_if_uncached)} with nothing cached`
+    + ` · ${(t.total / 1000).toFixed(1)} s · ${c.retrieved} retrieved, ${c.dropped} dropped,`
+    + ` ${c.neutral} neutral, ${c.refused} refused`;
+  foot.hidden = false;
+  const g = answer.gate;
+  gateLine.hidden = !g || g.validated !== false;
+  if (!gateLine.hidden) {
+    gateLine.textContent = `${plural(g.dropped, "passage was", "passages were")} dropped by the Jev`
+      + ` gate at ${g.threshold}. That threshold has not been hand-checked yet.`;
+  }
+}
+
+// ---- the summary
+
+function numberSources() {
+  for (const list of Object.values(lists)) for (const item of list) delete item.n;
+  numbered = [];
+  for (const side of BUCKETS) {
+    for (const [best] of groups(sorted(lists[side]))) {
+      if (numbered.length === MAX_SOURCES) break;
+      numbered.push({ side, item: best });
+      best.n = numbered.length;
+    }
+  }
+  return numbered.map(({ side, item }) => source(item, side)).filter((s) => s.text);
+}
+
+// One numbered source, cut to the lengths /claims/summarize accepts.
+function source(item, side) {
+  const p = item.paper, kind = item.evidence_kind;
+  return {
+    n: item.n, side,
+    text: cut(item.evidence || (item.context || []).join(" "), 4000),
+    title: cut(p.title, 1000), authors: cut(authorLine(p.authors), 1000),
+    journal: cut(p.journal, 300), year: p.year ?? null,
+    design: cut(p.design && (DESIGN[p.design] || words(p.design)), 300),
+    evidence_kind: cut(kind && (KIND[kind] || words(kind)), 300),
+    reason: side === "near_misses" ? cut(item.reason, 1000) : null,
+    retracted: p.is_retracted === true,
+  };
+}
+
+async function summarize() {
+  const sources = numberSources();
+  if (!sources.length) return;
+  const abort = summaryAbort = new AbortController();
+  summaryText = "";
+  summaryNote = { text: "writing the summary", bad: false };
+  summarizing = true;
+  render();
+  let ended = false;
+  try {
+    const response = await fetch("/claims/summarize", {
+      method: "POST", headers: JSON_HEADERS, signal: abort.signal,
+      body: JSON.stringify({ claim: answer.claim, sources }),
+    });
+    if (!response.ok) {
+      ended = true;
+      summaryNote = { text: await replyDetail(response), bad: true };
+    } else {
+      await readLines(response, (ev) => {
+        if (ev.event === "delta") summaryText += ev.text;
+        else if (ev.event === "done") summaryNote = { text: summaryCost(ev), bad: false };
+        else summaryNote = { text: ev.detail, bad: true };
+        ended = ended || ev.event !== "delta";
+        renderSummary();
+      });
+    }
+  } catch (e) {
+    if (abort.signal.aborted) return;  // a new ask replaced this summary
+    console.error(e);
+  }
+  if (abort.signal.aborted) return;
+  if (!ended) {
+    summaryNote = { text: "The connection dropped before the summary was complete.", bad: true };
+  }
+  summarizing = false;
+  render();
+}
+
+function summaryCost(ev) {
+  return `summary ${usd(ev.cost_usd)}` + (ev.cached ? ", from the cache" : "");
+}
+
+function renderSummary() {
+  summaryBox.hidden = !summaryNote;
+  if (!summaryNote) return;
+  const paragraphs = summaryText.split(/\n\s*\n/).filter((s) => s.trim());
+  $("summary-text").replaceChildren(...paragraphs.map((t) => el("p", {}, citeLinks(t))));
+  const note = $("summary-note");
+  note.textContent = summaryNote.text;
+  note.className = summaryNote.bad ? "bad" : "";
+}
+
+// "[n]" in the summary becomes a link to source n; anything else stays text.
+function citeLinks(text) {
+  return text.split(/(\[\d+\])/).map((part) => {
+    const n = /^\[(\d+)\]$/.test(part) ? Number(part.slice(1, -1)) : 0;
+    if (!n || !numbered[n - 1]) return part;
+    return el("a", {
+      href: `#src-${n}`, className: "cite-n", "aria-label": `source ${n}`,
+      onclick: (e) => { e.preventDefault(); jumpTo(n); },
+    }, part);
+  });
+}
+
+function jumpTo(n) {
+  const { side, item } = numbered[n - 1];
+  current = side;
+  userPickedTab = true;
+  render();
+  let node = $(`src-${n}`);
+  if (!node) {  // a re-sort put it under "more from this paper": open that paper
+    openPapers.add(side + " " + item.paper.id);
+    render();
+    node = $(`src-${n}`);
+  }
+  if (!node) return;
+  node.classList.add("jumped");
+  node.scrollIntoView({ block: "start" });
+  node.focus({ preventScroll: true });
+}
+
+// ---- wiring
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!running) ask(claimBox.value.trim());
+});
+
+claimBox.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    form.requestSubmit();
+  }
+});
+
+$("tabs").addEventListener("click", (e) => {
+  const tab = e.target.closest('[role="tab"]');
+  if (tab) selectTab(tab.dataset.tab);
+});
+
+$("tabs").addEventListener("keydown", (e) => {
+  const visible = tabs.filter((t) => !t.hidden);
+  const i = visible.indexOf(document.activeElement);
+  const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: visible.length - 1 }[e.key];
+  if (i < 0 || to === undefined) return;
+  e.preventDefault();
+  const tab = visible[(to + visible.length) % visible.length];
+  selectTab(tab.dataset.tab);
+  tab.focus();
+});
+
+sortBox.addEventListener("change", () => {
+  sortBy = sortBox.value;
+  render();
+});
+
+summarizeButton.addEventListener("click", summarize);
+
+render();
+</script>
+</body>
+</html>
