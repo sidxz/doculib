@@ -28,6 +28,13 @@ def connect(db_path: Path = DB, check_same_thread: bool = True) -> sqlite3.Conne
     db_path.parent.mkdir(parents=True, exist_ok=True)
     # a 30 s wait: db.rebuild holds a long write on the same file
     con = sqlite3.connect(db_path, timeout=30, check_same_thread=check_same_thread)
+    # WAL, so a long read (an experiment scanning `decisions`) never blocks the server's writes.
+    # The mode is stored in the file, so only the first switch does work; if another connection
+    # holds the file then, it waits out the timeout and raises, and a later connect switches.
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:
+        pass
     # keyed on PMID: a paper's id changes from PMID... to PMC... when it gains full text
     con.execute("CREATE TABLE IF NOT EXISTS paper_meta"
                 " (pmid INTEGER PRIMARY KEY, design TEXT, design_p REAL, citations INTEGER)")
