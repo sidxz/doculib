@@ -291,6 +291,7 @@ mark {
   </section>
 
   <p id="error" class="error" role="alert" hidden></p>
+  <p id="cache-note" class="notice" role="status" hidden></p>
 
   <section id="results" hidden aria-label="Evidence">
     <section id="summary" hidden aria-labelledby="summary-h">
@@ -663,6 +664,7 @@ function render() {
   results.hidden = !showResults;
   renderTabs();
   keepFocus(panel, panelNodes);
+  renderCacheNote();
   renderSummary();
   renderYears();
   renderFoot();
@@ -930,6 +932,30 @@ function renderFoot() {
   foot.hidden = false;
 }
 
+// ---- whether the verdicts came from the cache, and when
+
+function fromCache([first, last]) {  // stored UTC dates, in the reader's own time zone
+  const [a, b] = [first, last].map((s) => new Date(s.replace(/(\.\d{3})\d+/, "$1")));
+  const day = (d) => d.toLocaleDateString(undefined,
+    { day: "numeric", month: "short", year: "numeric" });
+  return day(a) === day(b)
+    ? `${day(b)}, ${b.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
+    : `${day(a)} to ${day(b)}`;
+}
+
+function renderCacheNote() {
+  const box = $("cache-note"), j = answer && (answer.cost.by_stage || {}).judge;
+  box.hidden = !(j && j.cached);
+  if (box.hidden) return;
+  const sent = answer.counts.retrieved - answer.counts.dropped;
+  const text = j.cached >= sent
+    ? `From the cache: judged ${fromCache(j.cached_at)}. Tick \u201cSkip the cache\u201d`
+      + " in Settings to ask again at full cost."
+    : `${j.cached} of ${sent} verdicts from the cache (judged ${fromCache(j.cached_at)});`
+      + ` ${sent - j.cached} judged now.`;
+  if (box.textContent !== text) box.textContent = text;  // a live region: written on change
+}
+
 // ---- evidence by year: the papers on each side in each year of publication, as a heat map
 
 const YEAR_SIDES = [["supports", "Supports", "supporting"], ["refutes", "Refutes", "refuting"]];
@@ -1098,7 +1124,8 @@ function spend(usd) {  // the session's running cost: asks and summaries since t
 }
 
 function summaryCost(ev) {
-  return `summary ${usd(ev.cost_usd)}` + (ev.cached ? ", from the cache" : "");
+  return ev.cached ? `Summary from the cache, written ${fromCache([ev.created_at, ev.created_at])}.`
+    : `summary ${usd(ev.cost_usd)}`;
 }
 
 function skeleton(withLabel) {  // the summary's shape while it is written; the note says why

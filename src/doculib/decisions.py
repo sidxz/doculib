@@ -92,7 +92,8 @@ def record(con: sqlite3.Connection,
 def costs(con: sqlite3.Connection, keys: list[Key], since: str) -> dict:
     """What this ask paid: every call recorded for `keys` at or after `since`, answered or not,
     in all and by the model that served it (a fallback included); and what the stored answers
-    for `keys` cost in all. `model` is the model asked, None when there are no keys."""
+    for `keys` cost in all. `model` is the model asked, None when there are no keys; `cached_at`
+    the oldest and newest date of the answers taken from the cache, None when none was."""
     # ponytail: a time window, so two simultaneous asks of one claim both count its spend; meter
     # each ask's own calls if the figure is ever billed to someone. An ask repeated while an
     # abandoned one is still finishing pays again for the verdicts in flight (at most
@@ -107,9 +108,10 @@ def costs(con: sqlite3.Connection, keys: list[Key], since: str) -> dict:
             s[0] += usd
             s[1] += n
     rows = [r for k in keys if (r := get(con, k)) is not None]
+    old = sorted(r["created_at"] for r in rows if r["created_at"] < since)
     return {"model": keys[0].model if keys else None,
             "usd": round(sum(usd for usd, _ in served.values()), 6),
             "usd_if_uncached": round(sum(r["cost_usd"] or 0 for r in rows), 6),
             "calls": sum(n for _, n in served.values()),
-            "cached": sum(r["created_at"] < since for r in rows),
+            "cached": len(old), "cached_at": [old[0], old[-1]] if old else None,
             "served": {m: {"usd": round(usd, 6), "calls": n} for m, (usd, n) in served.items()}}

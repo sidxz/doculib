@@ -18,7 +18,11 @@ INFO = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-opus-5-
 SOURCE = {"n": 1, "side": "supports", "text": "Griselimycin kills non-replicating cells.",
           "title": "A title.", "year": 2021}
 REQ = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?", "sources": [SOURCE]}
-DONE = ("done", {"cost_usd": 0.0, "cached": True, "model": SUMMARY_MODEL})
+
+
+def cached_done(con):  # a summary from the cache says when it was written
+    at = con.execute("SELECT created_at FROM decisions WHERE stage = 'summary'").fetchone()[0]
+    return ("done", {"cost_usd": 0.0, "cached": True, "model": SUMMARY_MODEL, "created_at": at})
 
 
 class FakeStream:
@@ -82,14 +86,14 @@ def test_a_summary_streams_and_reports_its_cost(con):
 def test_the_same_request_is_answered_from_the_cache(con):
     run(con, answering())
     again = FakeStream()
-    assert run(con, again) == [("delta", "Supported by [1]."), DONE]
+    assert run(con, again) == [("delta", "Supported by [1]."), cached_done(con)]
     assert again.calls == []
 
 
 def test_a_claim_spelled_with_other_whitespace_is_answered_from_the_cache(con):
     fake = answering()
     run(con, fake, REQ | {"claim": "  Is DnaN a target in\nnon-replicating M. tuberculosis? "})
-    assert run(con, fake) == [("delta", "Supported by [1]."), DONE]
+    assert run(con, fake) == [("delta", "Supported by [1]."), cached_done(con)]
     assert len(fake.calls) == 1 and REQ["claim"] in fake.calls[0]["messages"][0]["content"]
 
 

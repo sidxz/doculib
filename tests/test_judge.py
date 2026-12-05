@@ -119,6 +119,9 @@ def test_a_question_reports_what_it_cost(world):
     model = first["by_stage"]["judge"]["model"]
     assert first["by_stage"]["judge"]["served"] == {
         model: {"usd": first["by_stage"]["judge"]["usd"], "calls": 1}}
+    assert first["by_stage"]["judge"]["cached_at"] is None
+    oldest, newest = second["by_stage"]["judge"].pop("cached_at")  # the first ask's verdict
+    assert oldest == newest
     assert second["by_stage"]["judge"] == {
         "model": model, "usd": 0, "usd_if_uncached": first["by_stage"]["judge"]["usd"],
         "calls": 0, "cached": 1, "served": {}}

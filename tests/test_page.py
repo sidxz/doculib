@@ -78,3 +78,9 @@ def test_a_passage_shows_whole_and_the_reviewers_note_in_bold():
     html = PAGE.read_text(encoding="utf-8")
     assert "const whole = !shortPassages.has(item.passage_id);" in html
     assert '"DocuLib Reviewer\'s Note:"), " ",\n        el("strong", {}, item.note))' in html
+
+
+def test_the_page_says_when_an_answer_and_its_summary_came_from_the_cache():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<p id="cache-note" class="notice" role="status" hidden></p>' in html and "renderCacheNote();" in html
+    assert "fromCache(j.cached_at)" in html and "fromCache([ev.created_at, ev.created_at])" in html

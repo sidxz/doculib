@@ -169,7 +169,7 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
         if hit["response"].get("label"):
             yield "label", hit["response"]["label"]
         yield "delta", hit["response"]["text"]
-        yield "done", {"cost_usd": 0.0, "cached": True,
+        yield "done", {"cost_usd": 0.0, "cached": True, "created_at": hit["created_at"],
                        "model": hit["response"]["usage"]["served_by"]}
         return
     t0 = time.perf_counter()
