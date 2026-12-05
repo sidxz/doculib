@@ -13,13 +13,19 @@ HIT = {"passage_id": "PMID111:2-4", "score": 0.5, "paper_id": "PMID111", "first"
        "section": "Abstract", "kind": "abstract"}
 
 
+def corpus(tmp_path, *recs):
+    """(papers root, db path) holding one abstract-only paper per record."""
+    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    for r in recs:
+        build_paper(r, None, None, papers)
+    rebuild(db, papers)
+    return papers, db
+
+
 @pytest.fixture
 def tiny_corpus(tmp_path):
     """(papers root, db path) holding PMID111, built from REC."""
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
-    build_paper(REC, None, None, papers)
-    rebuild(db, papers)
-    return papers, db
+    return corpus(tmp_path, REC)
 
 
 CLAIM = Claim(

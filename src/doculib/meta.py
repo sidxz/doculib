@@ -42,6 +42,10 @@ DESIGN_QUESTION = {"design": {
         "other": "None of the above, or the text is too short to tell."}}}
 
 
+class ICiteError(Exception):
+    pass
+
+
 def fetch_citations(con: sqlite3.Connection, http: httpx.Client, *, refresh: bool = False,
                     pause: float = 0.2) -> int:
     """iCite's citation count for every PMID without one (all with `refresh`); returns how many."""
@@ -53,10 +57,16 @@ def fetch_citations(con: sqlite3.Connection, http: httpx.Client, *, refresh: boo
         chunk = pmids[i:i + ICITE_BATCH]
         r = get(f"{ICITE}?pmids={','.join(map(str, chunk))}&fl=pmid,citation_count")
         r.raise_for_status()
-        rows = [(x["pmid"], x["citation_count"]) for x in r.json()["data"]]
-        if not all(isinstance(v, int) for row in rows for v in row):
-            raise ValueError(f"iCite reply for PMIDs {chunk[0]}..{chunk[-1]} is not the shape"
-                             " this code reads")
+        reply = r.json()
+        if not isinstance(reply, dict) or not isinstance(reply.get("data"), list):
+            raise ICiteError(f"iCite reply for PMIDs {chunk[0]}..{chunk[-1]} has no data list")
+        for x in reply["data"]:
+            if not (isinstance(x, dict) and isinstance(x.get("pmid"), int)
+                    and isinstance(x.get("citation_count"), int | None)):
+                raise ICiteError(f"iCite entry not understood: {x!r}")
+        # a null count is iCite not knowing; the row stays NULL
+        rows = [(x["pmid"], x["citation_count"]) for x in reply["data"]
+                if x.get("citation_count") is not None]
         con.executemany("INSERT INTO paper_meta (pmid, citations) VALUES (?, ?)"
                         " ON CONFLICT(pmid) DO UPDATE SET citations = excluded.citations", rows)
         con.commit()
@@ -66,11 +76,20 @@ def fetch_citations(con: sqlite3.Connection, http: httpx.Client, *, refresh: boo
 
 
 def design_of(raw: dict) -> tuple[str, float]:
-    """Jev's design and its probability; a refusal or an undeclared option is ("other", 0.0)."""
-    a = raw["answers"].get("design") or {}
-    if a.get("type") != "choice" or a.get("choice") not in DESIGNS:
+    """Jev's design and its probability; anything but a well-formed declared choice is
+    ("other", 0.0), so a paid reply is never asked again."""
+    a = raw["answers"].get("design")
+    if not isinstance(a, dict) or a.get("type") != "choice" or a.get("choice") not in DESIGNS:
         return "other", 0.0
-    return a["choice"], float((a.get("probabilities") or {}).get(a["choice"], 0.0))
+    probs = a.get("probabilities")
+    p = probs.get(a["choice"]) if isinstance(probs, dict) else None
+    return (a["choice"], float(p)) if isinstance(p, int | float) else ("other", 0.0)
+
+
+def cost_of(raw: dict) -> float:
+    """The reply's `usage.cost`, or 0.0 when it carries none."""
+    c = usage.get("cost") if isinstance(usage := raw.get("usage"), dict) else None
+    return float(c) if isinstance(c, int | float) else 0.0
 
 
 def state_of(pid: str, title: str, root: Path) -> str:
@@ -91,12 +110,13 @@ def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path 
 
     def one(paper):
         pid, pmid, title = paper
-        body = {"model": JEV_MODEL, "state": state_of(pid, title, root),
-                "questions": DESIGN_QUESTION}
-        try:
-            return pmid, post_json(http, JEV_URL, body, headers)
-        except Exception:  # noqa: BLE001 - counted; the paper stays undone for the next run
-            return pmid, None
+        try:  # a missing folder fails before anything is paid for
+            body = {"model": JEV_MODEL, "state": state_of(pid, title, root),
+                    "questions": DESIGN_QUESTION}
+            raw = post_json(http, JEV_URL, body, headers)
+            return (pmid, *design_of(raw)), cost_of(raw)
+        except Exception:  # noqa: BLE001 - counted; the paper stays undone for the next run,
+            return None    # and one bad paper never discards the rest of its batch
 
     done = failed = 0
     spent = 0.0
@@ -105,13 +125,10 @@ def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path 
         for i in range(0, len(work), batch):
             if spent >= max_usd:
                 break
-            rows, n_failed = [], 0
-            for pmid, raw in pool.map(one, work[i:i + batch]):
-                if raw is None:
-                    n_failed += 1
-                    continue
-                spent += float((raw.get("usage") or {}).get("cost") or 0)
-                rows.append((pmid, *design_of(raw)))
+            results = list(pool.map(one, work[i:i + batch]))
+            rows = [r[0] for r in results if r]
+            n_failed, batch_cost = results.count(None), sum(r[1] for r in results if r)
+            spent += batch_cost
             con.executemany("INSERT INTO paper_meta (pmid, design, design_p) VALUES (?, ?, ?)"
                             " ON CONFLICT(pmid) DO UPDATE SET design = excluded.design,"
                             " design_p = excluded.design_p", rows)
@@ -120,6 +137,10 @@ def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path 
             print(f"done {done} failed {failed} spent ${spent:.4f}", flush=True)
             if not rows:
                 print("every call in this batch failed; stopping", flush=True)
+                break
+            if not batch_cost:
+                print("no reply in this batch carried a cost, so the spend cap cannot hold;"
+                      " stopping", flush=True)
                 break
     return {"done": done, "failed": failed, "spent_usd": spent, "remaining": len(todo) - done}
 

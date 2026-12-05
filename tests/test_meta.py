@@ -1,27 +1,21 @@
 import json
+import shutil
 
 import httpx
 import pytest
-from conftest import REC
+from conftest import REC, corpus
 
 from doculib.config import JEV_MODEL
-from doculib.db import connect, rebuild
-from doculib.folders import build_paper
-from doculib.meta import DESIGN_QUESTION, classify_designs, fetch_citations
+from doculib.db import connect
+from doculib.meta import DESIGN_QUESTION, ICiteError, classify_designs, fetch_citations
 from doculib.rank import DESIGNS
 
 
-def corpus(tmp_path, *recs):
-    """(papers root, db path) holding one abstract-only paper per record."""
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
-    for r in recs:
-        build_paper(r, None, None, papers)
-    rebuild(db, papers)
-    return papers, db
-
-
 def fake(replies: list, status: int = 200):
-    """An httpx client answering every request with the next reply (the last one repeats)."""
+    """An httpx client answering every request with the next reply (the last one repeats).
+
+    Requests from a thread pool arrive in any order; pass workers=1 when replies differ.
+    """
     calls = []
 
     def handle(request):
@@ -58,10 +52,21 @@ def test_citations_are_stored_and_unknown_pmids_stay_null(tiny_corpus):
     assert fetch_citations(con, http, pause=0) == 0 and len(calls) == 2
 
 
-def test_an_unexpected_icite_reply_raises_and_stores_nothing(tiny_corpus):
+def test_a_null_citation_count_stays_null_and_the_rest_are_stored(tmp_path):
+    _, db = corpus(tmp_path, REC, {**REC, "pmid": 222})
+    http, _ = fake([{"data": [{"pmid": 111, "citation_count": 258},
+                              {"pmid": 222, "citation_count": None}]}])
+    assert fetch_citations(connect(db), http, pause=0) == 1
+    assert meta_rows(db) == [(111, None, None, 258)]
+
+
+@pytest.mark.parametrize("reply", [{"oops": 1}, {"data": {"pmid": 111}},
+                                   {"data": [{"pmid": 111, "citation_count": 2}, {"pmid": "222"}]},
+                                   {"data": [{"pmid": 111, "citation_count": "many"}]}])
+def test_an_unexpected_icite_reply_raises_and_stores_nothing(tiny_corpus, reply):
     _, db = tiny_corpus
-    http, _ = fake([{"data": [{"pmid": 111, "citation_count": None}]}])
-    with pytest.raises(ValueError):
+    http, _ = fake([reply])
+    with pytest.raises(ICiteError):
         fetch_citations(connect(db), http, pause=0)
     assert meta_rows(db) == []
 
@@ -111,13 +116,37 @@ def test_the_spend_cap_stops_between_batches(tmp_path, jev_env):
     assert [r[0] for r in meta_rows(db)] == [222, 333]  # the oldest paper is the one left
 
 
-@pytest.mark.parametrize("answer", [{"type": "refusal"},
-                                    {"type": "choice", "choice": "mouse", "probabilities": {}}])
+@pytest.mark.parametrize("answer", [
+    {"type": "refusal"},
+    {"type": "choice", "choice": "mouse", "probabilities": {}},                 # undeclared
+    "in_vitro",                                                                  # malformed
+    {"type": "choice", "choice": "in_vitro", "probabilities": {"in_vitro": "high"}},
+    {"type": "choice", "choice": "in_vitro", "probabilities": ["in_vitro"]}])
 def test_a_refused_design_is_stored_as_other(tiny_corpus, jev_env, answer):
     papers, db = tiny_corpus
     http, _ = fake([{"model": "m", "usage": {"cost": 0.00001}, "answers": {"design": answer}}])
     assert classify_designs(connect(db), http, root=papers, max_usd=1.0)["done"] == 1
     assert meta_rows(db) == [(111, "other", 0.0, None)]
+
+
+def test_a_broken_paper_or_a_malformed_reply_does_not_stop_the_run(tmp_path, jev_env):
+    papers, db = corpus(tmp_path, *({**REC, "pmid": pmid} for pmid in (111, 222, 333)))
+    shutil.rmtree(papers / "PMID333")
+    malformed = {"model": "m", "usage": {"cost": 0.01}, "answers": {"design": "in_vitro"}}
+    http, calls = fake([design_reply(cost=0.01), malformed])
+    res = classify_designs(connect(db), http, root=papers, max_usd=1.0, workers=1)
+    assert res == {"done": 2, "failed": 1, "spent_usd": 0.02, "remaining": 1}
+    assert len(calls) == 2  # none for the paper whose folder is gone
+    assert meta_rows(db) == [(111, "in_vitro", 0.91, None), (222, "other", 0.0, None)]
+
+
+@pytest.mark.parametrize("usage", [{}, {"usage": "n/a"}, {"usage": {"cost": None}}])
+def test_replies_without_a_cost_stop_the_run_after_their_batch(tmp_path, jev_env, usage):
+    papers, db = corpus(tmp_path, *({**REC, "pmid": pmid} for pmid in (111, 222, 333)))
+    http, calls = fake([{"model": "m", "answers": design_reply()["answers"], **usage}])
+    res = classify_designs(connect(db), http, root=papers, max_usd=1.0, batch=2)
+    assert len(calls) == 2 and len(meta_rows(db)) == 2
+    assert res == {"done": 2, "failed": 0, "spent_usd": 0.0, "remaining": 1}
 
 
 def test_a_dead_key_stops_the_run(tmp_path, jev_env):
