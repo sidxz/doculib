@@ -313,16 +313,19 @@ class Row:
     cand_bucket: str | None
     ref_evidence: tuple[int, ...] = ()
     cand_evidence: tuple[int, ...] = ()
+    ref_served: str | None = None  # which model answered; a rescued refusal names the fallback
 
 
-def _bucket(con, model: str, cs: str, c: Candidate) -> tuple[str | None, tuple[int, ...]]:
+def _bucket(con, model: str, cs: str,
+             c: Candidate) -> tuple[str | None, tuple[int, ...], str | None]:
     hit = get(con, verdict_key(model, cs, c))
     if hit is None:
-        return None, ()
+        return None, (), None
     rec = read_record(hit["response"])
+    served = (hit["response"].get("usage") or {}).get("served_by")
     if isinstance(rec, Refusal):
-        return "refused", ()
-    return route(rec.verdict).bucket, tuple(rec.evidence)
+        return "refused", (), served
+    return route(rec.verdict).bucket, tuple(rec.evidence), served
 
 
 def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB,
@@ -333,11 +336,11 @@ def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB,
         for c in frozen(run, i, db_path, root):
             j = get(con, jev_key(cs, c))
             d = normalize(j["response"]) if j else None
-            ref, ref_ev = _bucket(con, REFERENCE_MODEL, cs, c)
-            cand, cand_ev = _bucket(con, CANDIDATE_MODEL, cs, c)
+            ref, ref_ev, ref_served = _bucket(con, REFERENCE_MODEL, cs, c)
+            cand, cand_ev, _ = _bucket(con, CANDIDATE_MODEL, cs, c)
             rows.append(Row(cid, c.passage_id, d.relevant if d else None,
                             d.served_model if d else None, d.stance if d else None,
-                            ref or "missing", cand, ref_ev, cand_ev))
+                            ref or "missing", cand, ref_ev, cand_ev, ref_served))
     return rows
 
 
@@ -695,6 +698,16 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
                  [[cid, m, v["n"], v["wall_s"], v["call_median_s"], v["call_p90_s"], v["cost_usd"]]
                   for cid, per in lat["claims"].items() for m, v in per.items()]) if lat else [
         "not measured", ""]
+    ref_models = sorted({r.ref_served for r in scored if r.ref_served})
+    why_blend = (f"{REFERENCE_MODEL} declines some passages on policy, and a batch carries no"
+                 " server-side fallback, so `reask` asks those again in real time, where the"
+                 " fallback answers under its own name. This is the model each claim's"
+                 " reference came from.")
+    md += ["## Reference verdicts by the model that served them", "", why_blend, ""] + _table(
+        ["claim", *ref_models, "not answered"],
+        [[cid, *[sum(r.claim_id == cid and r.ref_served == m for r in scored)
+                 for m in ref_models],
+          sum(r.claim_id == cid and r.ref_served is None for r in scored)] for cid in claims])
     md += ["## Failures", ""]
     for m in MODELS:
         now = Counter(cat for (cat,) in con.execute(

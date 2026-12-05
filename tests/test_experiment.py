@@ -142,9 +142,9 @@ def test_submit_refuses_over_the_cap_or_with_a_batch_uncollected(corpus, monkeyp
 # --- scoring, hand-check and report (Task 8) ---
 
 
-def R(claim, pid, relevant, ref, stance=None, cand=None):
+def R(claim, pid, relevant, ref, stance=None, cand=None, ref_served=None):
     return Row(claim_id=claim, passage_id=pid, relevant=relevant, served_model="m",
-               jev_stance=stance, ref_bucket=ref, cand_bucket=cand)
+               jev_stance=stance, ref_bucket=ref, cand_bucket=cand, ref_served=ref_served)
 
 
 def test_recall_and_removal_at_every_distinct_score():
@@ -278,6 +278,37 @@ def test_rows_from_and_the_handcheck_csv_read_the_stored_decisions(corpus, tmp_p
     assert (first["bucket"], first["evidence"], first["reference_prompt"]) == (
         "supports", "Two.", prompt_sha(OPUS))
     assert first["passage"].startswith("PASSAGE (A title., 2021; section: Abstract):\n[2] ")
+
+
+def test_a_rescued_verdict_is_attributed_to_the_model_that_served_it(corpus):
+    """A batch refusal that `reask` rescues is answered by the fallback, not the asked model."""
+    from conftest import FakeClaude
+
+    from doculib.experiment import rows_from
+    from doculib.verdict import claude_all
+
+    run, con, db, papers = corpus
+    cands = frozen(run, 0, db, papers)
+    claude_all(con, FakeClaude(lambda p: ANSWER, served="claude-opus-5"), CLAIM, cands[:1], OPUS)
+    assert rows_from(run, con, db, papers)[0].ref_served == "claude-opus-5"
+
+
+def test_the_report_counts_each_claim_reference_verdicts_by_serving_model(tmp_path):
+    rows = [R("C1", "a", 0.9, "supports", ref_served=OPUS),
+            R("C1", "b", 0.8, "supports", ref_served="claude-opus-5"),
+            R("C1", "n", 0.1, "neutral", ref_served=OPUS),
+            R("C2", "c", 0.9, "supports", ref_served=OPUS)]
+    run = {"claims": [{"id": c, "text": "t", "claim_sha": "c"} for c in ("C1", "C2")],
+           "batches": {}}
+    md = report_md(rows, run, open_decisions(tmp_path / "c.sqlite"),
+                   handcheck_result(tmp_path / "none.csv", "r"), None)
+    body = md.split("## Reference verdicts by the model that served them")[1]
+    table = [[c.strip() for c in ln.strip("|").split("|")]
+             for ln in body.splitlines() if ln.startswith("|")]
+    cols = table[0][1:]  # the fallback earns a column of its own, in whatever order
+    counts = {r[0]: dict(zip(cols, r[1:], strict=True)) for r in table[2:]}
+    assert counts["C1"] == {OPUS: "2", "claude-opus-5": "1", "not answered": "0"}
+    assert counts["C2"] == {OPUS: "1", "claude-opus-5": "0", "not answered": "0"}
 
 
 def test_a_batch_collected_after_the_prompt_changed_is_refused(corpus, monkeypatch):

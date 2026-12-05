@@ -34,11 +34,13 @@ CLAIM = Claim(
 class FakeClaude:
     """A `Call` that records every request and answers with `answer(params)`."""
 
-    def __init__(self, answer, refusal=None):
+    def __init__(self, answer, refusal=None, served=None):
         self.answer, self.refusal, self.calls = answer, refusal, []
+        self.served = served  # a fallback answers under its own name, not the asked model's
 
     def __call__(self, p):
         self.calls.append(p)
-        return self.answer(p), {"input_tokens": 100, "output_tokens": 50, "served_by": p["model"],
+        return self.answer(p), {"input_tokens": 100, "output_tokens": 50,
+                                "served_by": self.served or p["model"],
                                 "stop_reason": "refusal" if self.refusal else "end_turn",
                                 "refusal": self.refusal}
