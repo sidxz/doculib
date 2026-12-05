@@ -9,7 +9,7 @@ from conftest import CLAIM, REC
 from doculib import experiment
 from doculib.claims import claim_sha
 from doculib.db import rebuild
-from doculib.decisions import Key, open_decisions, put
+from doculib.decisions import Key, open_decisions, put, record
 from doculib.experiment import (
     ExperimentError,
     Row,
@@ -24,12 +24,13 @@ from doculib.experiment import (
     held_out,
     report_md,
     requests_for,
+    rows_from,
     submit,
     thresholds,
 )
 from doculib.folders import build_paper
 from doculib.jev import JEV_PROMPT_SHA
-from doculib.verdict import prompt_sha
+from doculib.verdict import prompt_sha, verdict_key
 
 OPUS = "claude-opus-5-5"
 VERDICT = {"label": "supports", "evidence_lines": [3], "entity_match": "yes",
@@ -437,3 +438,143 @@ def test_the_report_hands_over_the_exact_drop_tuple(corpus):
     assert md.splitlines()[0] == "# Judge experiment: PASS at 0.30000000000000004"
     assert 'DROP = (0.30000000000000004, "' + JEV_PROMPT_SHA + '", "m")' in md
     assert "1 claim scored" in md
+
+
+# --- any model as the judge ---
+
+LUNA, HAIKU = "gpt-6-luna", "claude-haiku-5-5"
+
+
+def with_claims(run, *claims):
+    """The corpus run's three passages frozen under each claim, as C1, C2, ..."""
+    hits = run["claims"][0]["hits"]
+    return {"claims": [{"id": f"C{k}", "text": "t", "claim": c.model_dump(),
+                        "claim_sha": claim_sha(c), "hits": hits} for k, c in enumerate(claims, 1)],
+            "batches": {}}
+
+
+def nth(k):
+    return CLAIM.model_copy(update={"claim": f"{CLAIM.claim} ({k})"})
+
+
+def keep(con, model, cs, c, served=None, latency=None, **v):
+    """A stored verdict as claude_iter or collect store it, costing $0.001."""
+    v = VERDICT | v
+    put(con, verdict_key(model, cs, c), {
+        "verdict": v, "evidence": v["evidence_lines"], "dropped_lines": [],
+        "usage": {"input_tokens": 1, "output_tokens": 1, "served_by": served or model}},
+        latency, 0.001)
+
+
+def tables(md):
+    """Each markdown table: its header, then its rows, as lists of cells."""
+    out, cur = [], []
+    for ln in md.splitlines() + [""]:
+        if ln.startswith("|"):
+            cur.append([c.strip() for c in ln.strip("|").split("|")])
+        elif cur:
+            out, cur = out + [[cur[0], *cur[2:]]], []
+    return out
+
+
+def test_rows_from_scores_any_candidate(corpus):
+    run, con, db, papers = corpus
+    run = with_claims(run, nth(1), nth(2))
+    for i in range(2):
+        for c in frozen(run, i, db, papers):
+            for m, label in ((OPUS, "supports"), (LUNA, "refutes"), (HAIKU, "neutral")):
+                keep(con, m, run["claims"][i]["claim_sha"], c, label=label)
+    luna = rows_from(run, con, db, papers, candidate=LUNA)
+    assert len(luna) == 6 and {(r.ref_bucket, r.cand_bucket) for r in luna} == {
+        ("supports", "refutes")}
+    assert {r.cand_bucket for r in rows_from(run, con, db, papers)} == {"neutral"}
+
+
+def test_current_routing_ignores_the_organism_when_the_claim_names_none(corpus):
+    run, con, db, papers = corpus
+    run = with_claims(run, CLAIM.model_copy(update={"organism": None}), CLAIM)
+    for i in range(2):
+        for m in (OPUS, HAIKU):
+            keep(con, m, run["claims"][i]["claim_sha"], frozen(run, i, db, papers)[0],
+                 organism_match="no")
+
+    def buckets(**kw):
+        return [(r.claim_id, r.ref_bucket, r.cand_bucket)
+                for r in rows_from(run, con, db, papers, **kw) if r.ref_bucket != "missing"]
+
+    assert buckets() == [("C1", "near_misses", "near_misses"), ("C2", "near_misses", "near_misses")]
+    assert buckets(current_routing=True) == [("C1", "supports", "supports"),
+                                             ("C2", "near_misses", "near_misses")]
+
+
+def test_judge_model_asks_only_what_is_missing_and_stops_at_the_cap(corpus, capsys):
+    from conftest import FakeClaude
+
+    from doculib.llm import cost
+    run, con, db, papers = corpus
+    run = with_claims(run, nth(1), nth(2), nth(3))
+    keep(con, LUNA, run["claims"][0]["claim_sha"], frozen(run, 0, db, papers)[0])
+    fake = FakeClaude(lambda p: ANSWER)
+    one = cost(LUNA, {"input_tokens": 100, "output_tokens": 50, "served_by": LUNA})  # a fake call
+    out = experiment.judge_model(run, LUNA, con, fake, max_usd=4 * one, db_path=db, root=papers)
+    assert len(fake.calls) == 5 and {p["model"] for p in fake.calls} == {LUNA}  # a claim is 3
+    assert out["claims"] == {"C1": {"judged": 2, "refused": 0, "failed": 0},
+                             "C2": {"judged": 3, "refused": 0, "failed": 0}}
+    assert out["stopped_at_cap"] is True and out["spent_usd"] == pytest.approx(5 * one)
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0].startswith("C1") and printed[1].startswith("C2") and "cap" in printed[-1]
+
+
+def test_compare_reports_both_candidates_side_by_side(corpus):
+    run, con, db, papers = corpus
+    cs = run["claims"][0]["claim_sha"]
+    p1, p2, p3 = frozen(run, 0, db, papers)
+    keep(con, OPUS, cs, p1)
+    keep(con, OPUS, cs, p2, served="claude-opus-5", label="refutes")  # a rescued refusal
+    keep(con, OPUS, cs, p3, label="neutral", evidence_lines=[])
+    keep(con, LUNA, cs, p1)
+    keep(con, LUNA, cs, p2, label="neutral", evidence_lines=[])
+    put(con, verdict_key(LUNA, cs, p3), {"refused": "openai:refusal"}, None, 0.001)
+    with con:  # luna's calls, a cut-off one among them
+        record(con, [(verdict_key(LUNA, cs, c), {"served_by": LUNA}, 0.001, s, outcome)
+                     for c, s, outcome in ((p1, 1.0, "answer"), (p2, 2.0, "answer"),
+                                           (p3, 3.0, "refused"), (p3, 4.0, "cut_off"))])
+    keep(con, HAIKU, cs, p1, entity_match="no")  # a near miss
+    keep(con, HAIKU, cs, p2, label="refutes", evidence_lines=[2, 3])
+    keep(con, HAIKU, cs, p3)
+    run["batches"][HAIKU] = [{"collected": True}]
+    lat = {"claims": {"C01": {HAIKU: {"call_median_s": 1.8, "call_p90_s": 2.4}}}}
+    md = experiment.compare(run, con, LUNA, lat, db_path=db, root=papers)
+    main, split = tables(md)
+    got = {r[0]: r[1:] for r in main[1:]}
+    assert main[0][1:] == ["rows both decided", "agreement", "kept", "kept: same",
+                           "kept: neutral", "kept: elsewhere", "evidence overlap", "refused",
+                           "stored $", "paid $", "median s", "p90 s", "latency over"]
+    assert got[LUNA] == ["2", "0.500", "2", "0.500", "0.500", "0.000", "1.000", "1",
+                         "0.003", "0.004", "2.50", "4.00", "4 calls"]
+    assert got[HAIKU] == ["3", "0.333", "2", "0.500", "0.000", "0.500", "0.500", "0",
+                          "0.003 (batch price)", "-", "1.80", "2.40", "1 claims in latency.json"]
+    by = {(r[0], r[1]): r[2:] for r in split[1:]}
+    assert by[(OPUS, LUNA)] == ["1", "1.000", "1", "1.000", "0.000", "0.000", "1.000", "1"]
+    assert by[("claude-opus-5", LUNA)] == ["1", "0.000", "1", "0.000", "1.000", "0.000", "-",
+                                           "0"]
+    assert by[(OPUS, HAIKU)][:2] == ["2", "0.000"] and by[("claude-opus-5", HAIKU)][:2] == [
+        "1", "1.000"]
+    assert "bucket agreement 0.333 on 3 rows" in md and "0.888" in md
+
+
+def test_the_judge_command_builds_no_anthropic_client(corpus, monkeypatch):
+    from doculib.config import EFFORT
+    run, con, _, _ = corpus
+
+    def never():
+        raise AssertionError("an Anthropic client was built")
+
+    monkeypatch.setattr(experiment, "anthropic_client", never)
+    monkeypatch.setattr("doculib.llm.anthropic_client", never)
+    monkeypatch.setattr("doculib.llm.openai_client", lambda: NS(responses=NS(create=never)))
+    monkeypatch.setattr(experiment, "load_run", lambda: run)  # never the real run or database
+    monkeypatch.setattr(experiment, "open_decisions", lambda: con)
+    monkeypatch.setitem(EFFORT, LUNA, "medium")
+    experiment.main(["judge", "--model", LUNA, "--effort", "high", "--max-usd", "0"])
+    assert EFFORT[LUNA] == "high"  # in every verdict key from here on

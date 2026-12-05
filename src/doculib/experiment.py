@@ -2,6 +2,7 @@
 
 python -m doculib.experiment preflight | prepare --claims PATH | submit --model M [--dry-run]
     | collect --model M [--wait] | reask --model M | handcheck | latency | report --handcheck PATH
+    | judge --model M [--effort E] [--claims IDS] [--max-usd 10] | compare --model M [--effort E]
 """
 
 import argparse
@@ -25,6 +26,7 @@ from doculib.config import (
     CANDIDATE_MODEL,
     CANDIDATES,
     DB,
+    EFFORT,
     EXPERIMENT,
     MAX_SPEND_USD,
     PAPERS,
@@ -32,7 +34,15 @@ from doculib.config import (
 )
 from doculib.decisions import get, open_decisions, put_many, sha
 from doculib.jev import JEV_PROMPT_SHA, jev_all, jev_key, normalize
-from doculib.llm import Call, anthropic_client, call_claude, cost, load_env, read_message
+from doculib.llm import (
+    Call,
+    anthropic_client,
+    call_claude,
+    cost,
+    load_env,
+    make_call,
+    read_message,
+)
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
     Checked,
@@ -229,6 +239,37 @@ def reask(run: dict, model: str, con: sqlite3.Connection, call: Call, db_path: P
     return {"asked": asked, "answered": answered}
 
 
+def judge_model(run: dict, model: str, con: sqlite3.Connection, call: Call,
+                claims: list[str] | None = None, max_usd: float = 10.0, db_path: Path = DB,
+                root: Path = PAPERS) -> dict:
+    """Real-time verdicts from `model` on every frozen passage it has none for, claim by claim,
+    stopping before the next claim once its calls since the start have cost `max_usd`."""
+    since, out, stopped = datetime.now(UTC).isoformat(), {}, False
+
+    def spent() -> float:
+        return con.execute("SELECT total(cost_usd) FROM calls WHERE model = ? AND created_at >= ?",
+                           (model, since)).fetchone()[0]
+
+    for i in _claim_indices(run, claims):
+        # ponytail: checked between claims, so the last one can overshoot the cap by its own
+        # spend (120 verdicts, about $0.05 on gpt-6-luna); check per verdict if that matters
+        if spent() >= max_usd:
+            stopped = True
+            break
+        cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
+        todo = [c for c in frozen(run, i, db_path, root)
+                if get(con, verdict_key(model, cs, c)) is None]
+        res = claude_all(con, call, claim_of(run, i), todo, model).values()
+        out[cid] = {"judged": sum(isinstance(r, Checked) for r in res),
+                    "refused": sum(isinstance(r, Refusal) for r in res),
+                    "failed": sum(r is None for r in res)}
+        print(cid, *(f"{k} {n}" for k, n in out[cid].items()), f"spent ${spent():.4f}")
+    total = spent()
+    print(f"{model}: spent ${total:.4f}, {'stopped at' if stopped else 'within'} the"
+          f" ${max_usd:g} cap")
+    return {"claims": out, "spent_usd": total, "stopped_at_cap": stopped}
+
+
 def _verdict_summary(con, claim: Claim, cands: list[Candidate], model: str, res: dict) -> dict:
     usage = [r["response"]["usage"] for c in cands
              if (r := get(con, verdict_key(model, claim_sha(claim), c))) and "usage" in r["response"]]
@@ -258,7 +299,7 @@ def preflight(con: sqlite3.Connection, http: httpx.Client, call: Call, search_fn
     print(json.dumps(status))
     if status["OPENROUTER_API_KEY"] == "missing" or status["anthropic"] != "ok":
         raise ExperimentError("credentials are not ready")
-    claim = parse_claim(con, call, DNAN)
+    claim = parse_claim(con, call, DNAN, model=REFERENCE_MODEL)
     cands = candidates(search_fn(search_query(claim), "personal", CANDIDATES), "personal",
                        db_path, root)[:n]
     jev = jev_all(con, http, claim, cands, tries=5)
@@ -278,7 +319,7 @@ def prepare(specs: list[dict], run: dict, con: sqlite3.Connection, http: httpx.C
     for spec in specs:
         entry = dict(spec)
         try:
-            claim = parse_claim(con, call, spec["text"])
+            claim = parse_claim(con, call, spec["text"], model=REFERENCE_MODEL)
         except ClaimError as e:
             run["claims"].append(entry | {"error": str(e)})
             summary.append({"id": spec["id"], "error": str(e)})
@@ -316,8 +357,8 @@ class Row:
     ref_served: str | None = None  # which model answered; a rescued refusal names the fallback
 
 
-def _bucket(con, model: str, cs: str,
-             c: Candidate) -> tuple[str | None, tuple[int, ...], str | None]:
+def _bucket(con, model: str, cs: str, c: Candidate,
+            organism_named: bool = True) -> tuple[str | None, tuple[int, ...], str | None]:
     hit = get(con, verdict_key(model, cs, c))
     if hit is None:
         return None, (), None
@@ -325,19 +366,23 @@ def _bucket(con, model: str, cs: str,
     served = (hit["response"].get("usage") or {}).get("served_by")
     if isinstance(rec, Refusal):
         return "refused", (), served
-    return route(rec.verdict).bucket, tuple(rec.evidence), served
+    return (route(rec.verdict, organism_named=organism_named).bucket, tuple(rec.evidence),
+            served)
 
 
-def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB,
-              root: Path = PAPERS) -> list[Row]:
+def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB, root: Path = PAPERS,
+              candidate: str = CANDIDATE_MODEL, current_routing: bool = False) -> list[Row]:
+    """current_routing routes as the service does today: a claim that names no organism checks
+    none; the experiment scored every claim as if it named one."""
     rows = []
     for i in _claim_indices(run):
         cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
+        named = not current_routing or claim_of(run, i).organism is not None
         for c in frozen(run, i, db_path, root):
             j = get(con, jev_key(cs, c))
             d = normalize(j["response"]) if j else None
-            ref, ref_ev, ref_served = _bucket(con, REFERENCE_MODEL, cs, c)
-            cand, cand_ev, _ = _bucket(con, CANDIDATE_MODEL, cs, c)
+            ref, ref_ev, ref_served = _bucket(con, REFERENCE_MODEL, cs, c, named)
+            cand, cand_ev, _ = _bucket(con, candidate, cs, c, named)
             rows.append(Row(cid, c.passage_id, d.relevant if d else None,
                             d.served_model if d else None, d.stance if d else None,
                             ref or "missing", cand, ref_ev, cand_ev, ref_served))
@@ -594,8 +639,9 @@ def latency(run: dict, con: sqlite3.Connection, rows: list[Row], call: Call, cla
 # --- the report ---
 
 
-def _in(run: dict) -> tuple[str, list[str]]:
-    shas = [c["claim_sha"] for c in run["claims"] if "claim_sha" in c] or [""]
+def _in(run: dict, skip=()) -> tuple[str, list[str]]:
+    shas = [c["claim_sha"] for c in run["claims"]
+            if "claim_sha" in c and c["id"] not in skip] or [""]
     return f"claim_sha IN ({','.join('?' * len(shas))})", shas
 
 
@@ -605,6 +651,18 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
 
     return (["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
             + ["| " + " | ".join(fmt(x) for x in r) + " |" for r in rows] + [""])
+
+
+def agreement(rows: list[Row]) -> tuple[list[Row], float, float | None]:
+    """The rows both judges decided (kept or neutral), the share of them in the same bucket, and
+    the mean share of evidence lines in common where both say supports or both say refutes."""
+    both = [r for r in rows if r.ref_bucket in (*KEPT, "neutral")
+            and r.cand_bucket in (*KEPT, "neutral")]
+    sided = [r for r in both if r.ref_bucket == r.cand_bucket and r.ref_bucket in KEPT[:2]]
+    overlap = [len(set(r.ref_evidence) & set(r.cand_evidence))
+               / max(1, len(set(r.ref_evidence) | set(r.cand_evidence))) for r in sided]
+    return (both, _share(sum(r.ref_bucket == r.cand_bucket for r in both), len(both), 0.0),
+            mean(overlap) if overlap else None)
 
 
 def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
@@ -675,14 +733,9 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
     md += _table(["claim", "claim text", "passage", "reference", "Jev relevant"],
                  [[r.claim_id, text.get(r.claim_id, ""), r.passage_id, r.ref_bucket, r.relevant]
                   for r in lost]) if lost else ["none", ""]
-    both = [r for r in scored if r.ref_bucket in (*KEPT, "neutral")
-            and r.cand_bucket in (*KEPT, "neutral")]
-    sided = [r for r in both if r.ref_bucket == r.cand_bucket and r.ref_bucket in KEPT[:2]]
-    overlap = [len(set(r.ref_evidence) & set(r.cand_evidence))
-               / max(1, len(set(r.ref_evidence) | set(r.cand_evidence))) for r in sided]
-    agree = _share(sum(r.ref_bucket == r.cand_bucket for r in both), len(both), 0.0)
+    both, agree, overlap = agreement(scored)
     pair = (f"bucket agreement {agree:.3f} on {len(both)} rows; shared evidence lines on"
-            f" agreeing supports/refutes rows {mean(overlap) if overlap else 0:.3f}")
+            f" agreeing supports/refutes rows {overlap or 0:.3f}")
     md += [f"## {CANDIDATE_MODEL} against {REFERENCE_MODEL}", "", pair, ""] + _table(
         ["reference", "candidate", "n"],
         [[a, b, n] for (a, b), n in sorted(Counter((r.ref_bucket, r.cand_bucket)
@@ -737,6 +790,84 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
     return "\n".join(md)
 
 
+def _figures(rows: list[Row]) -> list:
+    both, agree, overlap = agreement(rows)
+    kept = [r for r in rows if r.ref_bucket in KEPT]
+    same = sum(r.cand_bucket == r.ref_bucket for r in kept)
+    neutral = sum(r.cand_bucket == "neutral" for r in kept)
+    return [len(both), agree, len(kept),
+            *(_share(n, len(kept), 0.0) for n in (same, neutral, len(kept) - same - neutral)),
+            "-" if overlap is None else overlap, sum(r.cand_bucket == "refused" for r in rows)]
+
+
+FIGURES = ["rows both decided", "agreement", "kept", "kept: same", "kept: neutral",
+           "kept: elsewhere", "evidence overlap", "refused"]
+
+
+def compare(run: dict, con: sqlite3.Connection, model: str, lat: dict | None = None,
+            db_path: Path = DB, root: Path = PAPERS) -> str:
+    """`model` and Haiku as judges against the stored reference on the experiment's scored
+    claims, under today's routing; reads only what is stored."""
+    by = {m: rows_from(run, con, db_path, root, m, current_routing=True)
+          for m in dict.fromkeys((model, CANDIDATE_MODEL))}
+    ex = excluded(by[model])
+    by = {m: [r for r in rows if r.claim_id not in ex] for m, rows in by.items()}
+    where, shas = _in(run, ex)
+    table = []
+    for m, rows in by.items():
+        q, args = f"stage = 'claude' AND model = ? AND prompt_sha = ? AND {where}", [
+            m, prompt_sha(m), *shas]
+        stored = con.execute(f"SELECT total(cost_usd) FROM decisions WHERE {q}", args).fetchone()[0]
+        paid, n = con.execute(f"SELECT total(cost_usd), count(*) FROM calls WHERE {q}",
+                              args).fetchone()
+        secs = {t: [x for (x,) in con.execute(
+            f"SELECT latency_s FROM {t} WHERE {q} AND latency_s IS NOT NULL", args)]
+            for t in ("calls", "decisions")}  # the recorded calls, else the stored verdicts
+        live = [v[m] for v in (lat or {}).get("claims", {}).values()
+                if v.get(m, {}).get("call_median_s") is not None]
+        src = next((t for t in secs if secs[t]), None)
+        if src:
+            xs = secs[src]
+            speed = [f"{median(xs):.2f}", f"{_pct(xs, 0.9):.2f}", f"{len(xs)} {src}"]
+        elif live:  # live, uncached calls measured by `latency`, not these verdicts
+            speed = [_span([v[k] for v in live]) for k in ("call_median_s", "call_p90_s")]
+            speed.append(f"{len(live)} claims in latency.json")
+        else:
+            speed = ["", "", "none"]
+        table.append([m, *_figures(rows),
+                      f"{stored:.3f}" + (" (batch price)" if run["batches"].get(m) else ""),
+                      f"{paid:.3f}" if n else "-", *speed])
+    served = sorted({r.ref_served for r in by[model] if r.ref_served})
+    both, agree, _ = agreement([r for r in rows_from(run, con, db_path, root)
+                                if r.claim_id not in ex])
+    n_claims = len({r.claim_id for r in by[model]})
+    md = [f"# {model} (effort {EFFORT[model]}) against {REFERENCE_MODEL} as the judge", "",
+          (f"{n_claims} claims scored, {len(by[model])} passages"
+           + "".join(f"; {cid} excluded: {why}" for cid, why in ex.items())
+           + ". Today's routing: a claim that names no organism checks none."), "",
+          ("Of the passages the reference kept (supports, refutes, near misses): the share the"
+           " candidate keeps in the same bucket, calls neutral (the evidence discarded), or puts"
+           " elsewhere (another kept bucket, refused or not judged). Evidence overlap: the mean"
+           " share of evidence lines in common where both say supports or both say refutes."
+           " Stored $: the stored verdicts on these claims; paid $: every call recorded for"
+           " them, failed ones included. Latency over: what the median and p90 are taken from."),
+          ""]
+    md += _table(["model", *FIGURES, "stored $", "paid $", "median s", "p90 s", "latency over"],
+                 table)
+    md += ["## By the model that served the reference verdict", "",
+           "Approximate: sticky routing over-reads the fallback (findings §8.2).", ""]
+    md += _table(["reference served by", "model", *FIGURES],
+                 [[s, m, *_figures([r for r in rows if r.ref_served == s])]
+                  for s in served for m, rows in by.items()])
+    md.append(f"Reproduced: {CANDIDATE_MODEL} under the experiment's routing, bucket agreement"
+              f" {agree:.3f} on {len(both)} rows; findings.md §4 has 0.888 on 2278 rows.")
+    return "\n".join(md)
+
+
+def _span(xs: list[float]) -> str:
+    return f"{min(xs):.2f}" if min(xs) == max(xs) else f"{min(xs):.2f}–{max(xs):.2f}"
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m doculib.experiment")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -753,9 +884,29 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--dry-run", action="store_true")
         if name == "collect":
             p.add_argument("--wait", action="store_true")
+    for name in ("judge", "compare"):  # any model; neither builds an Anthropic client
+        p = sub.add_parser(name)
+        p.add_argument("--model", choices=list(EFFORT), required=True)
+        p.add_argument("--effort", choices=("none", "low", "medium", "high", "xhigh", "max"))
+        if name == "judge":
+            p.add_argument("--claims", help="comma-separated claim ids")
+            p.add_argument("--max-usd", type=float, default=10.0)
     a = ap.parse_args(argv)
     load_env()
+    if getattr(a, "effort", None):
+        EFFORT[a.model] = a.effort  # before anything is asked: the effort is in every verdict key
     con, run = open_decisions(), load_run()
+    if a.cmd == "judge":
+        judge_model(run, a.model, con, make_call(), a.claims.split(",") if a.claims else None,
+                    a.max_usd)
+        return
+    if a.cmd == "compare":
+        lat = json.loads(LATENCY.read_text()) if LATENCY.exists() else None
+        md = compare(run, con, a.model, lat)
+        path = EXPERIMENT / f"compare-{a.model}-{EFFORT[a.model]}.md"
+        path.write_text(md)
+        print(md + f"\n\n(written to {path})")
+        return
     if a.cmd in ("handcheck", "report"):
         rows = rows_from(run, con)
         ex = excluded(rows)
