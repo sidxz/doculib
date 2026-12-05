@@ -193,8 +193,18 @@ def test_a_claim_held_out_must_pass_at_the_others_threshold():
 
 def test_a_claim_missing_more_than_five_percent_of_its_reference_is_excluded():
     c1 = [R("C1", f"p{i}", 0.5, "refused" if i < 2 else "neutral") for i in range(20)]
-    c2 = [R("C2", f"p{i}", 0.5, "missing" if i < 1 else "neutral") for i in range(20)]
-    assert excluded(c1 + c2) == {"C1": 0.1}
+    c2 = [R("C2", f"p{i}", 0.5, "missing" if i < 1 else "supports" if i < 3 else "neutral")
+          for i in range(20)]  # C2 is under the bar and has evidence, so it stays scored
+    assert excluded(c1 + c2) == {"C1": "10.0% of the reference refused or missing"}
+
+
+def test_a_claim_whose_reference_finds_no_evidence_is_excluded_not_scored_as_perfect():
+    """It cannot lose evidence, so per-claim recall is a free 1.0, while its neutral passages
+    still count toward the removal bar: scoring it buys a pass that risks nothing."""
+    empty = [R("C1", f"n{i}", 0.1, "neutral") for i in range(120)]
+    real = [R("C2", "s", 0.9, "supports"), R("C2", "n", 0.1, "neutral")]
+    assert at(empty + real, 0.2)["per_claim"]["C1"] == 1.0  # the flattering score it gets now
+    assert list(excluded(empty + real)) == ["C1"]
 
 
 def test_handcheck_sample_is_stratified_repeatable_and_holds_every_lost_row():

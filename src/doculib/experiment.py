@@ -344,14 +344,18 @@ def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB,
     return rows
 
 
-def excluded(rows: list[Row]) -> dict[str, float]:
-    """Claims whose reference is more than 5% refused or missing: named, and left out."""
+def excluded(rows: list[Row]) -> dict[str, str]:
+    """Claims left out of scoring, each with the reason: an unreliable reference, or one that
+    found no evidence at all — such a claim cannot lose any, so its per-claim recall is a free
+    1.0 while its neutral passages still count toward the removal bar."""
     out = {}
     for cid in sorted({r.claim_id for r in rows}):
         mine = [r for r in rows if r.claim_id == cid]
         share = sum(r.ref_bucket in ("refused", "missing") for r in mine) / len(mine)
         if share > 0.05:
-            out[cid] = round(share, 4)
+            out[cid] = f"{share:.1%} of the reference refused or missing"
+        elif not any(r.ref_bucket in KEPT for r in mine):
+            out[cid] = f"the reference found no evidence among {len(mine)} passages"
     return out
 
 
@@ -641,8 +645,8 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
            f" {hc['disagree']} disagree; of the rows Jev would drop, {hc.get('lost_disagree', 0)}"
            f" of {hc.get('lost_checked', 0)} say the reference over-kept)"
            + (f"; {hc['why']}" if hc.get("why") else ""), "",
-          "## Excluded claims (over 5% of the reference refused or missing)", ""]
-    md += [f"- {cid}: {share:.1%} — {text.get(cid, '')}" for cid, share in ex.items()] or ["none"]
+          "## Excluded claims (reference over 5% refused or missing, or no evidence)", ""]
+    md += [f"- {cid}: {why} — {text.get(cid, '')}" for cid, why in ex.items()] or ["none"]
     ths = thresholds(scored)
     mark = t if t is not None else lh
     shown = sorted({ths[round(k * (len(ths) - 1) / 14)] for k in range(15)} if len(ths) > 15
