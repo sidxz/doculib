@@ -115,6 +115,18 @@ def test_an_unfinished_answer_is_an_error_and_is_not_stored(con, stop_reason):  
     assert len(fake.calls) == 2  # asked again
 
 
+def test_a_summary_call_is_recorded(con):
+    run(con, FakeStream(INFO | {"refusal": "bio", "stop_reason": "refusal"}))
+    run(con, FakeStream(INFO))
+    run(con, FakeStream("Supported ", INFO | {"stop_reason": "max_tokens"}))
+    run(con, answering())
+    run(con, answering())  # from the cache: no call
+    usd = pytest.approx(0.006)
+    assert con.execute("SELECT stage, outcome, cost_usd FROM calls ORDER BY rowid").fetchall() == [
+        ("summary", "refused", usd), ("summary", "error", usd), ("summary", "cut_off", usd),
+        ("summary", "answer", usd)]
+
+
 def test_a_retracted_source_is_marked_in_the_prompt(con):
     fake = answering()
     run(con, fake, REQ | {"sources": [SOURCE | {"retracted": True}]})

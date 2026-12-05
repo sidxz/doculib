@@ -117,7 +117,7 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
                  db_path: Path = DB, root: Path = PAPERS) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
     verdict lands; ("done", Judgement)."""
-    since = datetime.now(UTC).isoformat()  # decisions.put_many's format
+    since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
     claim = parse_claim(con, call, text)
     t.append(time.perf_counter())

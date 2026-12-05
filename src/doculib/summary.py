@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL
-from doculib.decisions import Key, get, put, sha
+from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import StreamCall, cost
 
 SUMMARY_SYSTEM = """\
@@ -126,17 +126,23 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
             pieces.append(x)
             yield "delta", x
     text = "".join(pieces)
-    if info["refusal"]:  # not stored, so it can be asked again
+    latency, usd = time.perf_counter() - t0, cost(SUMMARY_MODEL, info)
+    finished = text and info["stop_reason"] == "end_turn"  # both providers' word for finished
+    outcome = ("refused" if info["refusal"] else "answer" if finished
+               else "cut_off" if info["stop_reason"] == "max_tokens" else "error")
+    # ponytail: only a finished answer is stored; a stream that fails, is cut off or whose
+    # reader leaves part-way keeps nothing, though the part written is billed. Its call is
+    # recorded with its cost, except when the stream breaks or the reader leaves before the
+    # final info, which records nothing. Storing and resuming partial text is the upgrade.
+    with con:
+        record(con, [(key, info, usd, latency, outcome)])
+        if outcome == "answer":
+            usage = {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}
+            put(con, key, {"text": text, "usage": usage}, latency, usd)
+    if outcome == "refused":  # not stored, so it can be asked again
         yield "error", f"refused ({info['refusal']})"
         return
-    if not text or info["stop_reason"] != "end_turn":  # both providers' word for finished
+    if outcome != "answer":
         yield "error", f"no summary (stop_reason {info['stop_reason']}); try again"
         return
-    # ponytail: only a finished answer is stored; a stream that fails, is cut off or whose
-    # reader leaves part-way keeps nothing, though the part written is billed. Storing and
-    # resuming partial text is the upgrade.
-    usd = cost(SUMMARY_MODEL, info)
-    put(con, key, {"text": text, "usage": {k: info[k] for k in
-                                           ("input_tokens", "output_tokens", "served_by")}},
-        time.perf_counter() - t0, usd)
     yield "done", {"cost_usd": round(usd, 6), "cached": False, "model": info["served_by"]}

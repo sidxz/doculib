@@ -35,6 +35,12 @@ def open_decisions(db_path: Path = DB, check_same_thread: bool = True) -> sqlite
   stage TEXT, model TEXT, prompt_sha TEXT, claim_sha TEXT, passage_id TEXT, passage_sha TEXT,
   response TEXT NOT NULL, latency_s REAL, cost_usd REAL, created_at TEXT NOT NULL,
   PRIMARY KEY ({_COLS}))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS calls (
+  stage TEXT, model TEXT, prompt_sha TEXT, claim_sha TEXT, passage_id TEXT, passage_sha TEXT,
+  served_by TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, latency_s REAL,
+  outcome TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    con.execute("CREATE INDEX IF NOT EXISTS calls_ask"
+                " ON calls (stage, model, claim_sha, created_at)")
     con.commit()
     return con
 
@@ -68,16 +74,31 @@ def put(con: sqlite3.Connection, key: Key, response: dict, latency_s: float | No
     put_many(con, [(key, response, latency_s, cost_usd)])
 
 
+def record(con: sqlite3.Connection,
+           rows: list[tuple[Key, dict | None, float, float | None, str]]) -> None:
+    """One `calls` row per paid call (key, info, cost, latency, outcome), whatever the outcome:
+    answer, refused, cut_off, malformed or error. Not committed here: call it inside the caller's
+    `with con:` and before any put_many there, whose commit then stores the call and its decision
+    together or neither."""
+    now = datetime.now(UTC).isoformat()
+    con.executemany(
+        "INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(*astuple(k), *map((info or {}).get, ("served_by", "input_tokens", "output_tokens")),
+          usd, lat, outcome, now) for k, info, usd, lat, outcome in rows])
+
+
 def costs(con: sqlite3.Connection, keys: list[Key], since: str) -> dict:
-    """What the stored rows for `keys` cost: those stored at or after `since`, and all of them."""
-    # ponytail: a time window, so two simultaneous asks of one claim both count its spend, and a
-    # failed call that stored nothing is not counted; meter the calls themselves if the figure is
-    # ever billed to someone. An ask repeated while an abandoned one is still finishing pays again
-    # for the verdicts in flight (at most CLAUDE_WORKERS of them), and that second payment is not
-    # recorded, as the first stored answer stands; a registry of in-flight verdict keys that a
-    # second ask waits on is the upgrade.
+    """What this ask paid: every call recorded for `keys` at or after `since`, answered or not;
+    and what the stored answers for `keys` cost in all."""
+    # ponytail: a time window, so two simultaneous asks of one claim both count its spend; meter
+    # each ask's own calls if the figure is ever billed to someone. An ask repeated while an
+    # abandoned one is still finishing pays again for the verdicts in flight (at most
+    # CLAUDE_WORKERS of them), and the first stored answer stands; a registry of in-flight
+    # verdict keys that a second ask waits on is the upgrade.
+    paid = [con.execute(f"SELECT total(cost_usd), count(*) FROM calls WHERE {_WHERE}"
+                        " AND created_at >= ?", (*astuple(k), since)).fetchone() for k in keys]
     rows = [r for k in keys if (r := get(con, k)) is not None]
-    new = [r for r in rows if r["created_at"] >= since]
-    return {"usd": round(sum(r["cost_usd"] or 0 for r in new), 6),
+    return {"usd": round(sum(usd for usd, _ in paid), 6),
             "usd_if_uncached": round(sum(r["cost_usd"] or 0 for r in rows), 6),
-            "calls": len(new), "cached": len(rows) - len(new)}
+            "calls": sum(n for _, n in paid),
+            "cached": sum(r["created_at"] < since for r in rows)}

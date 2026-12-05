@@ -10,7 +10,7 @@ import httpx
 
 from doculib.claims import Claim, claim_sha
 from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
-from doculib.decisions import Key, get, put_many, sha
+from doculib.decisions import Key, get, put_many, record, sha
 from doculib.llm import require
 from doculib.retrieve import Candidate
 
@@ -170,16 +170,27 @@ def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: li
             try:
                 body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
                 raw = post_json(http, JEV_URL, body, headers, tries)
-                return c, normalize(raw), raw, time.perf_counter() - t0
-            except Exception:  # noqa: BLE001 - fail open: keep the passage, whatever broke,
-                return c, None, None, None   # and never let one bad reply discard the others
+            except Exception:  # noqa: BLE001 - fail open: keep the passage, whatever broke;
+                return c, None, None, None   # no reply, so no usage to record
+            latency = time.perf_counter() - t0
+            try:
+                return c, normalize(raw), raw, latency
+            except Exception:  # noqa: BLE001 - and never let one bad reply discard the others
+                return c, None, raw, latency
 
         with ThreadPoolExecutor(workers) as pool:
             done = list(pool.map(one, todo))
-        rows = []
+        rows, calls = [], []
         for c, d, raw, latency in done:
             out[c.passage_id] = d
+            if raw is None:
+                continue  # no reply, so no usage to record
+            usage = raw.get("usage") or {}
+            calls.append((keys[c.passage_id], usage | {"served_by": raw.get("model")},
+                          usage.get("cost"), latency, "malformed" if d is None else "answer"))
             if d is not None:
-                rows.append((keys[c.passage_id], raw, latency, (raw.get("usage") or {}).get("cost")))
-        put_many(con, rows)
+                rows.append((keys[c.passage_id], raw, latency, usage.get("cost")))
+        with con:  # one transaction: a decision is never kept without the call that paid for it
+            record(con, calls)
+            put_many(con, rows)
     return {c.passage_id: out[c.passage_id] for c in cands}

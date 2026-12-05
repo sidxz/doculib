@@ -7,7 +7,7 @@ import time
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from doculib.config import CLAIM_MODEL, EFFORT
-from doculib.decisions import Key, get, put, sha
+from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
 
 CLAIM_SYSTEM = """\
@@ -71,17 +71,25 @@ def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLA
     t0 = time.perf_counter()
     out, info = call(params(model, CLAIM_SYSTEM, norm, schema_of(Claim)))
     latency, usd = time.perf_counter() - t0, cost(model, info)
+
+    def keep(outcome: str, response: dict | None = None) -> None:
+        with con:  # the call is recorded whatever its outcome, with its decision if any
+            record(con, [(key, info, usd, latency, outcome)])
+            if response is not None:
+                put(con, key, response, latency, usd)
+
     if info["refusal"]:
-        put(con, key, {"refused": info["refusal"]}, latency, usd)
+        keep("refused", {"refused": info["refusal"]})
         raise ClaimError(f"refused ({info['refusal']})")
     if out is None:
+        keep("cut_off" if info["stop_reason"] == "max_tokens" else "error")
         raise ClaimError(f"no answer (stop_reason {info['stop_reason']})")
     try:
         claim = Claim.model_validate_json(out)
     except ValidationError as e:
+        keep("malformed")
         raise ClaimError("malformed claim") from e
-    put(con, key, {"text": norm, "claim": claim.model_dump(), "claim_sha": claim_sha(claim)},
-        latency, usd)
+    keep("answer", {"text": norm, "claim": claim.model_dump(), "claim_sha": claim_sha(claim)})
     return claim
 
 

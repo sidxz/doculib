@@ -1,7 +1,7 @@
 import json
 import threading
 import time
-from dataclasses import replace
+from dataclasses import astuple, replace
 
 import pytest
 from conftest import CLAIM, HIT, FakeClaude
@@ -112,6 +112,57 @@ def test_verdicts_are_reused_until_the_passage_text_changes(tiny_corpus, cand):
     claude_all(con, fake, CLAIM, [cand], "claude-opus-5-5", use_cache=False)  # latency runs
     assert len(fake.calls) == 3
     assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 2
+    assert con.execute("SELECT count(*) FROM calls").fetchone()[0] == 3  # each one paid for
+
+
+CUT_OFF = {"input_tokens": 1000, "output_tokens": 500, "served_by": OPUS,
+           "stop_reason": "max_tokens", "refusal": None}  # $0.014 at Opus's price
+
+
+def recorded(con) -> list[tuple]:
+    return con.execute("SELECT stage, outcome, cost_usd FROM calls ORDER BY rowid").fetchall()
+
+
+def test_a_cut_off_verdict_is_recorded_and_asked_again(tiny_corpus, cand):
+    con, asked = open_decisions(tiny_corpus[1]), []
+
+    def cut_off(p):
+        asked.append(p)
+        return None, CUT_OFF
+
+    assert claude_all(con, cut_off, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
+    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 0
+    assert recorded(con) == [("claude", "cut_off", pytest.approx(0.014))]
+    row = con.execute("SELECT * FROM calls").fetchone()
+    assert row[:9] == (*astuple(verdict_key(OPUS, claim_sha(CLAIM), cand)), OPUS, 1000, 500)
+    claude_all(con, cut_off, CLAIM, [cand], OPUS)
+    assert len(asked) == 2 and len(recorded(con)) == 2
+
+
+def test_a_malformed_verdict_is_recorded(tiny_corpus, cand):
+    con = open_decisions(tiny_corpus[1])
+    bad = FakeClaude(lambda p: '{"label": "maybe"}')
+    assert claude_all(con, bad, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
+    assert recorded(con) == [("claude", "malformed", pytest.approx(0.0014))]
+    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 0
+
+
+def test_a_refusal_and_an_answer_are_recorded(tiny_corpus, cand):
+    con = open_decisions(tiny_corpus[1])
+    claude_all(con, FakeClaude(lambda p: None, refusal="bio"), CLAIM, [cand], OPUS)
+    claude_all(con, FakeClaude(lambda p: json.dumps(VERDICT)), CLAIM, [cand], OPUS, refresh=True)
+    assert recorded(con) == [("claude", "refused", pytest.approx(0.0014)),
+                             ("claude", "answer", pytest.approx(0.0014))]
+
+
+def test_an_exception_records_nothing(tiny_corpus, cand):
+    con = open_decisions(tiny_corpus[1])
+
+    def down(p):
+        raise ConnectionError("no reply, so no usage to price")
+
+    assert claude_all(con, down, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
+    assert recorded(con) == []
 
 
 def _three(cand):

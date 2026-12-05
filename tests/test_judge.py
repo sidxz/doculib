@@ -121,6 +121,23 @@ def test_a_question_reports_what_it_cost(world):
     assert (second["by_stage"]["jev"]["calls"], second["by_stage"]["jev"]["cached"]) == (0, 1)
 
 
+def test_the_ask_counts_a_failed_verdict_in_its_cost(world):
+    fake = world["fake"]
+
+    def cut_off_verdicts(p):  # the claim is typed; the verdict is cut off at the token limit
+        text, info = fake(p)
+        if p["output_config"]["format"]["schema"]["title"] == "Verdict":
+            return None, info | {"output_tokens": 500, "stop_reason": "max_tokens"}
+        return text, info
+
+    world["fake"] = cut_off_verdicts
+    j = world["run"](drop=None)
+    assert j.counts["claude_failed"] == 1
+    assert j.cost["by_stage"]["judge"] == {"usd": pytest.approx(0.0104), "usd_if_uncached": 0,
+                                           "calls": 1, "cached": 0}
+    assert j.cost["usd"] == pytest.approx(0.0014 + 0.00004 + 0.0104)  # claim, Jev, the verdict
+
+
 def test_the_answer_says_whether_the_gate_was_validated(world):
     assert world["run"](drop=CAL).gate == {"threshold": 0.5, "validated": False, "dropped": 1}
     assert world["run"](drop=None).gate is None

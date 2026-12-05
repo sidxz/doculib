@@ -52,6 +52,22 @@ def test_a_refusal_is_remembered_and_a_malformed_answer_is_not(tmp_path):
     assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 1
 
 
+def test_a_claim_typing_call_is_recorded(tmp_path):
+    con = open_decisions(tmp_path / "c.sqlite")
+    parse_claim(con, FakeClaude(lambda p: CLAIM.model_dump_json()), "Is DnaN essential?")
+    with pytest.raises(ClaimError, match="refused"):
+        parse_claim(con, FakeClaude(lambda p: None, refusal="bio"), "Is BioA essential?")
+    cut = {"input_tokens": 1000, "output_tokens": 500, "served_by": "claude-opus-5-5",
+           "stop_reason": "max_tokens", "refusal": None}
+    with pytest.raises(ClaimError, match="max_tokens"):
+        parse_claim(con, lambda p: (None, cut), "Is DnaE1 essential?")
+    with pytest.raises(ClaimError, match="malformed"):
+        parse_claim(con, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioB essential?")
+    assert con.execute("SELECT stage, outcome, cost_usd FROM calls ORDER BY rowid").fetchall() == [
+        ("claim", "answer", pytest.approx(0.0014)), ("claim", "refused", pytest.approx(0.0014)),
+        ("claim", "cut_off", pytest.approx(0.014)), ("claim", "malformed", pytest.approx(0.0014))]
+
+
 def test_search_query_adds_each_synonym_once():
     q = search_query(CLAIM)
     assert q.startswith(CLAIM.claim) and q.count("Rv0002") == 1 and q.count("DnaN") == 1

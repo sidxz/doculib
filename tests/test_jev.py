@@ -75,6 +75,20 @@ def test_a_second_run_asks_jev_nothing(setup):
     assert row[0] == 0.00004
 
 
+def test_jev_calls_are_recorded(setup):
+    con, cands = setup
+    reply = json.loads(FIXTURE.read_text())
+    jev_all(con, serve(reply)[0], CLAIM, cands)
+    reply["answers"]["relevant"] = {"type": "refusal"}  # paid for, though it decides nothing
+    jev_all(con, serve(reply)[0], CLAIM, [replace(cands[0], sha="changed")])
+    jev_all(con, serve({"error": "busy"}, status=503)[0], CLAIM,
+            [replace(cands[0], sha="down")], tries=1)  # no reply, no usage: nothing to record
+    served = ("typesafe/jev-1.13-20260917", 900, 200, 0.00004)
+    assert con.execute("SELECT stage, served_by, input_tokens, output_tokens, cost_usd, outcome"
+                       " FROM calls ORDER BY rowid").fetchall() == [
+        ("jev", *served, "answer"), ("jev", *served, "malformed")]
+
+
 def test_a_missing_key_fails_before_any_call(setup, monkeypatch):
     con, cands = setup
     monkeypatch.delenv("OPENROUTER_API_KEY")

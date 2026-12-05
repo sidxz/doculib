@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from doculib.claims import Claim, claim_sha
 from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
-from doculib.decisions import Key, get, put_many, sha
+from doculib.decisions import Key, get, put_many, record, sha
 from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, claim_block, passage_header
 from doculib.llm import Call, cost, params, schema_of
 from doculib.retrieve import Candidate
@@ -169,10 +169,11 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
     """Cached verdicts first, in candidate order; then each fresh one as its call completes.
 
     None where the call failed (not cached, asked again). A fresh result is stored before it is
-    yielded, and only here, on the consumer's thread; closing the stream early cancels the calls
-    not yet started and stores every one that ran. use_cache=False neither reads nor writes
-    (latency runs); refresh=True asks again but still writes, so an answer replaces a stored
-    refusal (decisions.put_many never does the reverse).
+    yielded, and only here, on the consumer's thread, with every paid call recorded in `calls`
+    whatever its outcome; closing the stream early cancels the calls not yet started and stores
+    every one that ran. use_cache=False neither reads nor writes decisions (latency runs), but
+    still records its calls, as they are paid; refresh=True asks again but still writes, so an
+    answer replaces a stored refusal (decisions.put_many never does the reverse).
     """
     cs = claim_sha(claim)
     todo = []
@@ -186,24 +187,31 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
         return
 
     def one(c: Candidate):
+        """(c, result, what to store or None, (info, cost, latency, outcome) or None)."""
         t0 = time.perf_counter()
         try:
             text, info = call(verdict_params(claim, c, model))
-            latency, usd = time.perf_counter() - t0, cost(model, info)
-            if info["refusal"]:
-                return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, latency, usd
-            if text is None:
-                return c, None, None, None, None
+            paid = (info, cost(model, info), time.perf_counter() - t0)
+        except Exception:  # noqa: BLE001 - fail open: an API error keeps the passage, caches
+            return c, None, None, None  # nothing and records nothing (no usage to price)
+        if info["refusal"]:
+            return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, (*paid, "refused")
+        if text is None:
+            return c, None, None, (*paid, "cut_off" if info["stop_reason"] == "max_tokens"
+                                   else "error")
+        try:
             checked = check(text, claim, c)
-        except Exception:  # noqa: BLE001 - fail open: an API error, a malformed verdict or
-            return c, None, None, None, None  # anything else keeps the passage, caches nothing
-        return c, checked, answer_record(checked, info), latency, usd
+            return c, checked, answer_record(checked, info), (*paid, "answer")
+        except Exception:  # noqa: BLE001 - a malformed verdict, or anything else, keeps the
+            return c, None, None, (*paid, "malformed")  # passage and caches nothing
 
     def store(done: list[tuple]) -> None:
-        rows = [(verdict_key(model, cs, c), record, latency, usd)
-                for c, _, record, latency, usd in done if record is not None]
-        if rows and use_cache:
-            put_many(con, rows)
+        paid = [(verdict_key(model, cs, c), rec, p) for c, _, rec, p in done if p is not None]
+        with con:  # one transaction: a decision is never kept without the call that paid for it
+            record(con, [(k, *p) for k, _, p in paid])
+            rows = [(k, rec, p[2], p[1]) for k, rec, p in paid if rec is not None]
+            if rows and use_cache:
+                put_many(con, rows)
 
     pool = ThreadPoolExecutor(workers)
     running = {pool.submit(one, c) for c in todo}
