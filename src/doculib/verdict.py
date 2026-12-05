@@ -14,7 +14,7 @@ from doculib.claims import Claim, claim_sha
 from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
 from doculib.decisions import Key, get, put_many, record, sha
 from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, claim_block, passage_header
-from doculib.llm import Call, cost, params, schema_of
+from doculib.llm import Call, cost, params, require_key, schema_of
 from doculib.retrieve import Candidate
 
 VERDICT_SYSTEM = """\
@@ -185,6 +185,7 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
             yield c, read_record(hit["response"])
     if not todo:
         return
+    require_key(model)  # as Jev's: a missing key is the 503 naming it, not every verdict failing
 
     def one(c: Candidate):
         """(c, result, what to store or None, (info, cost, latency, outcome) or None)."""

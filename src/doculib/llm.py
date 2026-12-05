@@ -53,6 +53,19 @@ def openai_client():
     return openai.OpenAI(max_retries=4)
 
 
+def require_key(model: str) -> None:
+    """The 503 naming the key `model` needs, for a step whose calls fail open one by one and
+    would each swallow it: a missing OpenAI key, or Claude with no key, token or profile."""
+    if provider(model) == "openai":
+        require("OPENAI_API_KEY")
+    elif not os.environ.get("ANTHROPIC_API_KEY"):
+        from anthropic.lib.credentials import default_credentials  # what the client would find
+
+        if default_credentials() is None:
+            raise RuntimeError(f"ANTHROPIC_API_KEY is not set; put it in {ENV_FILE}"
+                               " or run `ant auth login`")
+
+
 def params(model: str, system: str, user: str, schema: dict, max_tokens: int = 16000) -> dict:
     """One request; valid for messages.create and as a batch request's params."""
     return {"model": model, "max_tokens": max_tokens, "system": system,
@@ -195,6 +208,8 @@ def stream_openai(client, p: dict) -> Iterator[str | dict]:
     except openai.APIError as e:
         yield _rejected(p, e)
         return
+    if final is None:
+        raise ModelError("OpenAI's stream ended without a final response")
     yield _as_asked(p, read_response(final)[1])
 
 

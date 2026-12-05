@@ -16,6 +16,8 @@ os.environ["DOCULIB_ENV"] = str(Path(tempfile.gettempdir()) / f"doculib-no-env-{
 os.environ.pop("DOCULIB_CLAIM_MODEL", None)
 os.environ.pop("DOCULIB_JUDGE_MODEL", None)
 os.environ.pop("DOCULIB_SUMMARY_MODEL", None)
+# fake keys: a judge's key check passes, and no real key can reach a model from a test
+os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
 from doculib.api import create_app
 from doculib.claims import Claim, Entity

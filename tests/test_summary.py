@@ -105,11 +105,12 @@ def test_an_empty_answer_is_an_error(con):
     assert name == "error"
 
 
-@pytest.mark.parametrize("stop_reason", ["max_tokens", "failed"])  # a cut-off; a failed OpenAI
-def test_an_unfinished_answer_is_an_error_and_is_not_stored(con, stop_reason):  # response
+@pytest.mark.parametrize(("stop_reason", "why"), [
+    ("max_tokens", "the summary was cut off at the token limit"),  # asked again, likely cut again
+    ("failed", "no summary (stop_reason failed); try again")])  # a failed OpenAI response
+def test_an_unfinished_answer_is_an_error_and_is_not_stored(con, stop_reason, why):
     fake = FakeStream("Supported ", "by", INFO | {"stop_reason": stop_reason})
-    assert run(con, fake) == [("delta", "Supported "), ("delta", "by"),
-                              ("error", f"no summary (stop_reason {stop_reason}); try again")]
+    assert run(con, fake) == [("delta", "Supported "), ("delta", "by"), ("error", why)]
     assert con.execute("SELECT count(*) FROM decisions WHERE stage = 'summary'").fetchone()[0] == 0
     run(con, fake)
     assert len(fake.calls) == 2  # asked again

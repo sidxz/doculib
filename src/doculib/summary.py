@@ -142,7 +142,8 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
     if outcome == "refused":  # not stored, so it can be asked again
         yield "error", f"refused ({info['refusal']})"
         return
-    if outcome != "answer":
-        yield "error", f"no summary (stop_reason {info['stop_reason']}); try again"
+    if outcome != "answer":  # a cut-off asked again is likely cut off again, and billed again
+        yield "error", ("the summary was cut off at the token limit" if outcome == "cut_off"
+                        else f"no summary (stop_reason {info['stop_reason']}); try again")
         return
     yield "done", {"cost_usd": round(usd, 6), "cached": False, "model": info["served_by"]}

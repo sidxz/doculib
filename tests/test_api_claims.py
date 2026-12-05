@@ -23,7 +23,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from doculib import api
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
-from doculib.judge import judge
+from doculib.judge import judge, judge_events
 from doculib.llm import ModelError, make_call
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
@@ -182,6 +182,21 @@ def test_a_missing_key_is_a_503(claims_app, monkeypatch):
     assert r.status_code == 503 and "OPENROUTER_API_KEY" in r.json()["detail"]
     events = lines(c, ASK)
     assert [e["event"] for e in events] == ["claim", "error"] and events[1]["status"] == 503
+
+
+@pytest.mark.parametrize(("model", "key"), [("gpt-6-luna", "OPENAI_API_KEY"),
+                                           ("claude-opus-5-5", "ANTHROPIC_API_KEY")])
+def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(claims_app, monkeypatch,
+                                                                       model, key):
+    monkeypatch.setattr("doculib.api.judge", partial(judge, model=model))
+    monkeypatch.setattr("doculib.api.judge_events", partial(judge_events, model=model))
+    monkeypatch.delenv(key)
+    monkeypatch.setattr("anthropic.lib.credentials.default_credentials",
+                        lambda **kw: None)  # and no `ant auth login` profile either
+    c = TestClient(claims_app())  # the claim typed on a fake Claude, as it needs no key here
+    r = c.post("/claims/support", json=ASK)
+    assert r.status_code == 503 and key in r.json()["detail"]
+    assert lines(c, ASK)[-1]["status"] == 503
 
 
 def test_bad_requests_are_rejected_before_any_call(claims_app):

@@ -29,7 +29,7 @@ uv run uvicorn doculib.api:app --port 8100
 ```
 
 The judge, from the command line (`--json` for the whole result, `--edition public`,
-`--model claude-haiku-5-5`):
+`--model claude-haiku-5-5` or `--model gpt-6-luna`):
 
 ```bash
 uv run python -m doculib.judge "Has an inhibitor of DnaN shown activity against non-replicating M. tuberculosis?"
@@ -41,3 +41,26 @@ place of a key. Every decision is cached in the `decisions` table of `data/corpu
 asking again costs nothing.
 
 `data/` holds everything fetched and built, and is not in git.
+
+## Models
+
+Each model step runs on the model its setting names: `DOCULIB_CLAIM_MODEL` types the claim,
+`DOCULIB_JUDGE_MODEL` judges the passages and `DOCULIB_SUMMARY_MODEL` writes the summary. Each
+is `claude-opus-5-5` unless set, as a `KEY=value` line in `~/.config/doculib/env` or in the
+environment; the environment wins. A name starting `claude-` runs on Anthropic, one starting
+`gpt-` on OpenAI. The names doculib runs are those with an effort and a price in `config.py`,
+today `claude-opus-5-5`, `claude-haiku-5-5` and `gpt-6-luna`; any other name stops the server
+at start, naming the setting. Once any setting names a `gpt-` model, put `OPENAI_API_KEY` in the
+env file too.
+
+Every paid model call is recorded in the `calls` table whatever came back, so an answer's
+`cost.usd` also counts the calls that were refused, cut off or failed.
+
+To try another model as the judge against the stored Opus verdicts of the experiment
+(`--effort` sets its reasoning effort; `judge` starts no further claim once it has spent
+`--max-usd`, $10 by default; `compare` writes its table to `data/experiment/`):
+
+```bash
+uv run python -m doculib.experiment judge --model gpt-6-luna
+uv run python -m doculib.experiment compare --model gpt-6-luna
+```

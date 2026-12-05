@@ -147,14 +147,16 @@ def test_a_dated_model_name_is_priced_as_the_model_asked(caplog):
     assert call_openai(openai_answering(r), p)[1]["served_by"] == "gpt-6-luna-pro"
 
 
-def test_a_policy_rejection_is_a_refusal():
+def test_a_policy_rejection_is_a_refusal(caplog):
     p = params(LUNA, "SYS", "USER", schema_of(Verdict))
     t, info = call_openai(openai_answering(api_error("invalid_prompt")), p)
     assert (t, info["refusal"], info["stop_reason"]) == (None, "openai:policy", "refusal")
     assert (info["input_tokens"], info["output_tokens"]) == (0, 0)
-    with pytest.raises(ModelError) as e:  # a schema OpenAI rejects is an error
+    assert caplog.text == ""  # a refusal is an outcome, not a failure
+    with pytest.raises(ModelError) as e:  # a schema OpenAI rejects is an error, and logged
         call_openai(openai_answering(api_error("invalid_json_schema")), p)
     assert isinstance(e.value.__cause__, openai.BadRequestError)
+    assert LUNA in caplog.text and "invalid_json_schema" in caplog.text
     # the same policy, reported on a response that failed rather than as a 400
     t, info = read_response(response(status="failed", error="bio_policy"))
     assert (t, info["refusal"]) == (None, "openai:policy")
@@ -189,6 +191,9 @@ def test_a_stream_yields_text_then_info():
     cut = response(text("Hel"), status="incomplete", reason="max_output_tokens")
     events[-1] = NS(type="response.incomplete", response=cut)
     assert list(stream_openai(client, p))[-1]["stop_reason"] == "max_tokens"  # a cut-off ends too
+    del events[-1]  # a stream that closes with no completed, incomplete or failed event
+    with pytest.raises(ModelError, match="ended without a final response"):
+        list(stream_openai(client, p))
 
 
 def test_only_the_final_answer_is_read():
