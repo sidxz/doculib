@@ -1,0 +1,81 @@
+"""The one guarded way from search hits to candidate passages, shared by /search and the judge."""
+
+import hashlib
+import json
+import sqlite3
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from doculib.config import DB, PAPERS, QDRANT_URL
+from doculib.db import connect
+from doculib.folders import read_lines
+
+Search = Callable[[str, str, int], list[dict]]
+
+
+@dataclass(frozen=True)
+class Candidate:
+    passage_id: str
+    paper_id: str
+    first: int
+    last: int
+    section: str
+    kind: str
+    score: float
+    sha: str
+    lines: list[str]
+    paper: dict
+
+
+def paper_dict(r: sqlite3.Row) -> dict:
+    return {"id": r["id"], "title": r["title"], "journal": r["journal"], "year": r["year"],
+            "date": r["date"], "doi": r["doi"], "pmid": r["pmid"], "pmcid": r["pmcid"],
+            "license_code": r["license_code"], "has_fulltext": bool(r["has_fulltext"]),
+            "is_retracted": bool(r["is_retracted"]), "pub_types": json.loads(r["pub_types"])}
+
+
+def candidates(hits: list[dict], edition: str, db_path: Path = DB,
+               root: Path = PAPERS) -> list[Candidate]:
+    """Hits SQLite backs, in the edition, whose text still matches its sha; in hit order."""
+    ids = list({h["passage_id"] for h in hits})
+    con = connect(db_path)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = {r["pid"]: r for r in con.execute(
+            "SELECT p.id AS pid, p.sha AS psha, d.* FROM passages p"
+            " JOIN documents d ON d.id = p.paper_id"
+            f" WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
+    finally:
+        con.close()
+    out = []
+    for h in hits:
+        r = rows.get(h["passage_id"])
+        if r is None or edition not in json.loads(r["editions"]):
+            continue  # the vector index is ahead of or behind SQLite: never serve it
+        lines = read_lines(h["paper_id"], h["first"], h["last"], root)
+        sha = hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16]  # passages.py's formula
+        if sha != r["psha"]:
+            continue  # the text on disk is not the text SQLite recorded
+        out.append(Candidate(h["passage_id"], h["paper_id"], h["first"], h["last"], h["section"],
+                             h["kind"], h["score"], sha, lines, paper_dict(r)))
+    return out
+
+
+_real: dict = {}
+_lock = threading.Lock()
+
+
+def real_search() -> Search:
+    """Plan 1's hybrid search; the models and the Qdrant client load once."""
+    with _lock:
+        if "fn" not in _real:
+            from qdrant_client import QdrantClient
+
+            from doculib.index import load_models, search
+
+            dense, sparse = load_models()
+            client = QdrantClient(QDRANT_URL)
+            _real["fn"] = lambda q, edition, limit: search(client, dense, sparse, q, edition, limit)
+    return _real["fn"]

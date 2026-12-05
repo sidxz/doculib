@@ -3,48 +3,26 @@
 import json
 import re
 import sqlite3
-import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 
-from doculib.config import DB, PAPERS, QDRANT_URL
+from doculib.config import DB, PAPERS
 from doculib.db import connect
 from doculib.folders import read_blocks, read_lines
+from doculib.retrieve import Search, candidates, paper_dict, real_search
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
 
 
-def _paper(r: sqlite3.Row) -> dict:
-    return {"id": r["id"], "title": r["title"], "journal": r["journal"], "year": r["year"],
-            "date": r["date"], "doi": r["doi"], "pmid": r["pmid"], "pmcid": r["pmcid"],
-            "license_code": r["license_code"], "has_fulltext": bool(r["has_fulltext"]),
-            "is_retracted": bool(r["is_retracted"]), "pub_types": json.loads(r["pub_types"])}
-
-
-def create_app(search_fn: Callable[[str, str, int], list[dict]] | None = None,
-               db_path: Path = DB, root: Path = PAPERS) -> FastAPI:
+def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS) -> FastAPI:
     app = FastAPI(title="doculib")
-    real: dict = {}
-    lock = threading.Lock()
 
-    def searcher() -> Callable[[str, str, int], list[dict]]:
-        if search_fn is not None:
-            return search_fn
-        with lock:  # the models load once, on the first request
-            if "fn" not in real:
-                from qdrant_client import QdrantClient
-
-                from doculib.index import load_models, search
-
-                dense, sparse = load_models()
-                client = QdrantClient(QDRANT_URL)
-                real["fn"] = lambda q, edition, limit: search(client, dense, sparse, q, edition, limit)
-        return real["fn"]
+    def searcher() -> Search:
+        return search_fn if search_fn is not None else real_search()
 
     def db() -> sqlite3.Connection:
         con = connect(db_path)  # one per request
@@ -59,24 +37,9 @@ def create_app(search_fn: Callable[[str, str, int], list[dict]] | None = None,
         t1 = time.perf_counter()
         hits = fn(q, edition, limit)
         t2 = time.perf_counter()
-        ids = list({h["passage_id"] for h in hits})
-        con = db()
-        try:
-            rows = {r["pid"]: r for r in con.execute(
-                "SELECT p.id AS pid, d.* FROM passages p JOIN documents d ON d.id = p.paper_id"
-                f" WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
-        finally:
-            con.close()
-        results = []
-        for h in hits:
-            r = rows.get(h["passage_id"])
-            if r is None or edition not in json.loads(r["editions"]):
-                continue  # the vector index is ahead of or behind SQLite: never serve it
-            results.append({
-                "passage_id": h["passage_id"], "score": h["score"], "section": h["section"],
-                "kind": h["kind"], "lines": [h["first"], h["last"]],
-                "text": read_lines(h["paper_id"], h["first"], h["last"], root),
-                "paper": _paper(r)})
+        results = [{"passage_id": c.passage_id, "score": c.score, "section": c.section,
+                    "kind": c.kind, "lines": [c.first, c.last], "text": c.lines, "paper": c.paper}
+                   for c in candidates(hits, edition, db_path, root)]
         return {"query": q, "edition": edition,
                 "timing_ms": {"search": round((t2 - t1) * 1000),
                               "total": round((time.perf_counter() - t0) * 1000)},
@@ -93,7 +56,7 @@ def create_app(search_fn: Callable[[str, str, int], list[dict]] | None = None,
             con.close()
         if r is None or edition not in json.loads(r["editions"]):
             raise HTTPException(404)
-        return {"meta": _paper(r), "blocks": read_blocks(paper_id, root),
+        return {"meta": paper_dict(r), "blocks": read_blocks(paper_id, root),
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
 
     return app

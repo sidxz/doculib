@@ -21,6 +21,10 @@ COLLECTION = "passages"
 DENSE_DATATYPE = os.environ.get("DOCULIB_DENSE_DATATYPE", "float32")   # or "float16"
 DISK_BUDGET_GB = 100
 PUBLIC_LICENSES = {"CC0", "CC BY", "CC BY-SA", "CC BY-ND"}
+CANDIDATES = 120
+EXPERIMENT = ROOT / "experiment"
+# credentials live outside the repository: no grep of the project prints them, no rsync removes them
+ENV_FILE = Path(os.environ.get("DOCULIB_ENV", Path.home() / ".config" / "doculib" / "env"))
 
 
 def editions_for(license_code: str | None, source: str, is_manuscript: bool) -> list[str]:
