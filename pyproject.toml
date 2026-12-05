@@ -5,6 +5,7 @@ description = "Passages in the tuberculosis literature that support or refute a 
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.17.0",
+    "docling>=2.156.0",
     "fastapi>=0.165.1",
     "fastembed>=0.9.1",
     "httpx>=0.29.0",
@@ -13,6 +14,7 @@ dependencies = [
     "qdrant-client>=1.20.0",
     "sentence-transformers>=6.3.0",
     "torch>=2.14.1",
+    "torchvision>=0.29.1",
     "uvicorn>=0.55.0",
 ]
 
@@ -25,6 +27,8 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# Docling's layout model needs torchvision built against the same torch, from the same index
+torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
 
 [[tool.uv.index]]
 name = "pytorch-cu126"
