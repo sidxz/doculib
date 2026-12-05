@@ -1,4 +1,4 @@
-"""GET / (the page), /search, /papers/{id}; POST /claims/support (JSON or events), /summarize."""
+"""GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize."""
 
 import json
 import logging

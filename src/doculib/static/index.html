@@ -33,13 +33,18 @@ a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 2px; 
 button, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 [hidden] { display: none !important; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 .masthead h1 { font: 650 1.05rem/1.2 var(--sans); margin: 0; }
 .masthead p { margin: .15rem 0 1.5rem; color: var(--muted); }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
-  display: block; width: 100%; min-height: 5.5rem; resize: vertical;
+  display: block; width: 100%; min-height: 5.5rem; max-height: 18rem; resize: vertical;
+  field-sizing: content;  /* grows with a long claim; older browsers keep the fixed box */
   font: 1.3rem/1.4 var(--serif); padding: .6rem .75rem;
   background: var(--surface); border: 1px solid var(--rule); border-bottom: 2px solid var(--ink);
   border-radius: 4px 4px 0 0;
@@ -136,7 +141,7 @@ select, .plain {
 }
 .passage { margin: 0; font: 1.125rem/1.55 var(--serif); color: var(--ink); }
 .passage.whole { color: var(--soft); }
-.provisional .passage { color: var(--muted); }
+.result.provisional .passage { color: var(--muted); }
 mark {
   background: var(--marker); color: var(--mark-ink); padding: .05em .12em; border-radius: 2px;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
@@ -177,7 +182,8 @@ mark {
       placeholder="Vitamin D speeds sputum culture conversion in pulmonary tuberculosis."></textarea>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
-      <p id="status" role="status"></p>
+      <p id="status"></p>
+      <p id="announce" class="sr-only" role="status"></p>
     </div>
     <p id="claim-help" class="help">Enter searches; Shift+Enter starts a new line. A new claim
       takes about a minute; one asked before comes back at once.</p>
@@ -195,7 +201,7 @@ mark {
     <section id="summary" hidden aria-labelledby="summary-h">
       <h2 id="summary-h">Summary</h2>
       <div id="summary-text"></div>
-      <p id="summary-note"></p>
+      <p id="summary-note" role="status"></p>
     </section>
     <div class="bar">
       <div role="tablist" aria-label="Evidence by side" id="tabs">
@@ -220,7 +226,7 @@ mark {
         <button type="button" class="plain" id="summarize" disabled>Summarize evidence</button>
       </div>
     </div>
-    <div id="panel" role="tabpanel" aria-labelledby="tab-supports"></div>
+    <div id="panel" role="tabpanel" aria-labelledby="tab-supports" tabindex="0"></div>
     <p id="foot" class="foot" hidden></p>
   </section>
 </main>
@@ -268,6 +274,7 @@ const SORTS = {
 const $ = (id) => document.getElementById(id);
 const form = $("ask"), claimBox = $("claim"), goButton = $("go"), statusLine = $("status");
 const reading = $("reading"), errorLine = $("error"), gateLine = $("gate");
+const announcer = $("announce");
 const results = $("results"), panel = $("panel"), foot = $("foot"), sortBox = $("sort");
 const summarizeButton = $("summarize"), summaryBox = $("summary");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
@@ -279,6 +286,7 @@ const openPapers = new Set();     // "<tab> <paper id>" groups showing every pas
 const wholePassages = new Set();  // passage ids showing the whole passage
 let numbered = [];                // numbered[n - 1] = {side, item}: the summary's sources
 let summaryText = "", summaryNote = null, summarizing = false, summaryAbort = null;
+let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
 function reset() {
@@ -295,6 +303,7 @@ function reset() {
   summaryNote = null;
   summarizing = false;
   errorLine.hidden = gateLine.hidden = foot.hidden = true;
+  announcer.textContent = "";
 }
 
 // ---- small helpers
@@ -355,17 +364,25 @@ function outLink(url, text, key) {
 
 // ---- reading the NDJSON streams
 
+// A failure in parsing or handling a line is marked `showing`; any other is the connection's.
 async function readLines(response, onEvent) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let tail = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return;  // an unfinished tail here is a cut line: the caller reports the drop
-    tail += decoder.decode(value, { stream: true });
-    const lines = tail.split("\n");
-    tail = lines.pop();
-    for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;  // an unfinished tail here is a cut line: the caller reports the drop
+      tail += decoder.decode(value, { stream: true });
+      const lines = tail.split("\n");
+      tail = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try { onEvent(JSON.parse(line)); } catch (e) { e.showing = true; throw e; }
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});  // tells the server the reader left, if it has not ended
   }
 }
 
@@ -380,6 +397,7 @@ async function replyDetail(response) {
 
 const DROPPED = "The connection dropped before the answer was complete. Ask again: verdicts "
   + "already paid for come back from the cache.";
+const SHOW_FAILED = "Something went wrong showing the results.";  // the cause goes to the console
 
 // ---- asking
 
@@ -399,13 +417,18 @@ async function ask(claim) {
       showError(await replyDetail(response));
     } else {
       await readLines(response, (ev) => {
-        ended = ended || ev.event === "done" || ev.event === "error";
+        const last = ev.event === "done" || ev.event === "error";
+        ended = ended || last;
         (ON_EVENT[ev.event] || (() => {}))(ev);
-        render();
+        if (last) render(); else scheduleRender();
       });
     }
   } catch (e) {
     console.error(e);
+    if (e.showing) {
+      ended = true;
+      showError(SHOW_FAILED);
+    }
   }
   if (!ended) showError(DROPPED);
   running = false;
@@ -417,12 +440,14 @@ const ON_EVENT = {
   claim(ev) {
     typedClaim = ev.typed_claim;
     setStatus("searching");
+    announce("searching");
   },
   provisional(ev) {
     toJudge = ev.to_judge;
     for (const item of ev.items) lists[tabFor(item, false)].push(item);
     showResults = true;
     setStatus(`verdicts 0 of ${toJudge}`);
+    announce(`judging ${plural(toJudge, "passage", "passages")}`);
     pickTab();
   },
   verdict(ev) {
@@ -439,6 +464,10 @@ const ON_EVENT = {
     };
     showResults = true;
     pickTab();
+    const u = lists.unjudged.length;
+    announce(`done: ${lists.supports.length} supporting, ${lists.refutes.length} refuting, `
+      + plural(lists.near_misses.length, "near miss", "near misses")
+      + (u ? `, ${u} unjudged` : ""));
   },
   error(ev) {
     showError(ev.detail);
@@ -474,8 +503,12 @@ function selectTab(tab) {
   render();
 }
 
-function setStatus(text) {
+function setStatus(text) {  // the visible counter; not a live region
   statusLine.textContent = text;
+}
+
+function announce(text) {  // the phases only, for screen readers
+  announcer.textContent = text;
 }
 
 function showError(text) {
@@ -485,7 +518,14 @@ function showError(text) {
 
 // ---- rendering
 
+// A burst of events (a cached ask sends ~120 at once) is drawn once per frame.
+function scheduleRender() {
+  if (!frame) frame = requestAnimationFrame(render);
+}
+
 function render() {
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
   if (current === "unjudged" && !lists.unjudged.length) current = "supports";
   goButton.disabled = running;
   summarizeButton.disabled = !answer || summarizing || !BUCKETS.some((k) => lists[k].length);
@@ -529,15 +569,16 @@ function renderTabs() {
   panel.dataset.side = current;
 }
 
-// Redraws a container and puts focus back on the control that had it, by its data-key.
+// Redraws a container and puts focus back on the node that had it, by its data-key; when a
+// verdict moved or removed that node, on the selected tab rather than on <body>.
 function keepFocus(container, build) {
   const active = document.activeElement;
-  const had = container.contains(active) ? active.dataset.key : null;
+  const inside = active !== container && container.contains(active);
+  const had = inside ? active.dataset.key : null;
   container.replaceChildren(...build());
-  if (had) {
-    const again = container.querySelector(`[data-key="${CSS.escape(had)}"]`);
-    if (again) again.focus({ preventScroll: true });
-  }
+  if (!inside) return;
+  const again = had && container.querySelector(`[data-key="${CSS.escape(had)}"]`);
+  (again || tabs.find((t) => t.dataset.tab === current)).focus({ preventScroll: true });
 }
 
 function panelNodes() {
@@ -583,11 +624,11 @@ function paperNode(tab, [best, ...rest]) {
 
 // The one place an item becomes a node; `first` adds what belongs to the paper.
 function resultNode(item, first) {
-  const p = item.paper;
   const whole = wholePassages.has(item.passage_id);
   return el("div", {
     className: "result" + (item.provisional ? " provisional" : ""),
     id: item.n ? `src-${item.n}` : null, tabindex: item.n ? "-1" : null,
+    "data-key": item.n ? "result " + item.passage_id : null,  // jumpTo focuses it
   },
     badgesNode(item, first),
     passageNode(item, whole),
@@ -629,14 +670,13 @@ function provisionalTag(item) {
     text);
 }
 
-// The evidence sentences, or the whole passage with them still marked.
+// The evidence sentences as plain text, or the whole passage with them marked.
 function passageNode(item, whole) {
   const context = item.context || [];
   const evidence = new Set(item.evidence_lines || []);
-  const cls = "passage" + (evidence.size ? "" : " bare") + (whole ? " whole" : "");
-  const quote = el("blockquote", { className: cls });
+  const quote = el("blockquote", { className: "passage" + (whole ? " whole" : "") });
   if (!context.length) {
-    if (item.evidence) quote.append(el("mark", {}, item.evidence));
+    if (item.evidence) quote.append(item.evidence);
     return quote;
   }
   let previous = null;
@@ -644,7 +684,7 @@ function passageNode(item, whole) {
     const n = item.lines[0] + i;
     if (evidence.has(n)) {
       if (!whole && previous !== null && n !== previous + 1) quote.append("… ");
-      quote.append(el("mark", {}, line), " ");
+      quote.append(whole ? el("mark", {}, line) : line, " ");
       previous = n;
     } else if (whole || (!evidence.size && i < BARE_LINES)) {
       quote.append(line, " ");
@@ -698,7 +738,7 @@ function renderFoot() {
     + ` ${c.neutral} neutral, ${c.refused} refused`;
   foot.hidden = false;
   const g = answer.gate;
-  gateLine.hidden = !g || g.validated !== false;
+  gateLine.hidden = !g || g.validated !== false || !(g.dropped > 0);
   if (!gateLine.hidden) {
     gateLine.textContent = `${plural(g.dropped, "passage was", "passages were")} dropped by the Jev`
       + ` gate at ${g.threshold}. That threshold has not been hand-checked yet.`;
@@ -720,16 +760,16 @@ function numberSources() {
   return numbered.map(({ side, item }) => source(item, side)).filter((s) => s.text);
 }
 
-// One numbered source, cut to the lengths /claims/summarize accepts.
+// One numbered source, cut to the lengths /claims/summarize accepts; design and evidence kind
+// go as the API's values (rct, own_data), which the summary's prompt describes.
 function source(item, side) {
-  const p = item.paper, kind = item.evidence_kind;
+  const p = item.paper;
   return {
     n: item.n, side,
     text: cut(item.evidence || (item.context || []).join(" "), 4000),
     title: cut(p.title, 1000), authors: cut(authorLine(p.authors), 1000),
     journal: cut(p.journal, 300), year: p.year ?? null,
-    design: cut(p.design && (DESIGN[p.design] || words(p.design)), 300),
-    evidence_kind: cut(kind && (KIND[kind] || words(kind)), 300),
+    design: cut(p.design, 300), evidence_kind: cut(item.evidence_kind, 300),
     reason: side === "near_misses" ? cut(item.reason, 1000) : null,
     retracted: p.is_retracted === true,
   };
@@ -750,8 +790,10 @@ async function summarize() {
       body: JSON.stringify({ claim: answer.claim, sources }),
     });
     if (!response.ok) {
+      const detail = await replyDetail(response);
+      if (abort.signal.aborted) return;  // a new ask replaced this summary while it waited
       ended = true;
-      summaryNote = { text: await replyDetail(response), bad: true };
+      summaryNote = { text: detail, bad: true };
     } else {
       await readLines(response, (ev) => {
         if (ev.event === "delta") summaryText += ev.text;
@@ -764,6 +806,10 @@ async function summarize() {
   } catch (e) {
     if (abort.signal.aborted) return;  // a new ask replaced this summary
     console.error(e);
+    if (e.showing) {
+      ended = true;
+      summaryNote = { text: "Something went wrong showing the summary.", bad: true };
+    }
   }
   if (abort.signal.aborted) return;
   if (!ended) {
@@ -782,8 +828,8 @@ function renderSummary() {
   if (!summaryNote) return;
   const paragraphs = summaryText.split(/\n\s*\n/).filter((s) => s.trim());
   $("summary-text").replaceChildren(...paragraphs.map((t) => el("p", {}, citeLinks(t))));
-  const note = $("summary-note");
-  note.textContent = summaryNote.text;
+  const note = $("summary-note");  // a live region: written only when it changes
+  if (note.textContent !== summaryNote.text) note.textContent = summaryNote.text;
   note.className = summaryNote.bad ? "bad" : "";
 }
 
