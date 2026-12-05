@@ -1,16 +1,30 @@
-"""The user's own PDFs: read one with Docling, check it is the paper its PMID names, and turn
-it into the blocks of a paper folder."""
+"""The user's own PDFs: read one with Docling, check it is the paper its PMID names, turn it
+into a paper folder, and take it out again."""
 
+import hashlib
 import json
+import logging
 import multiprocessing
 import re
+import shutil
+import sqlite3
 import tempfile
 import traceback
 import unicodedata
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
+
+from doculib.config import INBOX, PAPERS
+from doculib.db import put_paper
+from doculib.folders import build_paper, build_pdf_paper, read_meta
 from doculib.jats import Block
+from doculib.meta import classify_designs, fetch_citations
+from doculib.pubmed import efetch, parse_records
+from doculib.rank import design_from_types
+from doculib.retrieve import Indexer
 
 Item = dict  # label (Docling's DocItemLabel value), text, level (headers), page (1-based), rows
 MAX_PAGES, READ_TIMEOUT = 300, 180
@@ -28,8 +42,19 @@ _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\uf
                             "\ufb04": "ffl"})
 
 
+log = logging.getLogger(__name__)
+
+
 class Unreadable(Exception):
     """The PDF could not be read; the message says why, for the person who gave it."""
+
+
+class InboxError(Exception):
+    """A request the inbox refuses, with the HTTP status and a reason a person can act on."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
 
 
 def is_tb(record: dict) -> bool:
@@ -230,3 +255,91 @@ def read_pdf(path: Path, timeout: float = READ_TIMEOUT) -> list[Item]:
         raise Unreadable(f"reading took longer than {timeout:g} s") from None
     except RuntimeError as e:  # the child's traceback ends "<module>.<Exception>: <why>"
         raise Unreadable(str(e).strip().splitlines()[-1].split(": ", 1)[-1]) from None
+
+
+def _ranking(con: sqlite3.Connection, http: httpx.Client, pmid: int, root: Path) -> dict:
+    """Citation count and study design for one paper; a service that fails is logged and left
+    for the next metadata pass. Says which of the two the paper now has."""
+    for name, fetch in (("citations", lambda: fetch_citations(con, http, pause=0, pmids=[pmid])),
+                        ("design", lambda: classify_designs(con, http, root=root, max_usd=0.01,
+                                                            workers=1, pmids=[pmid]))):
+        try:
+            fetch()
+        except Exception:  # the paper is added either way
+            log.exception("inbox: %s for PMID %s", name, pmid)
+    citations, design = con.execute(
+        "SELECT citations, design FROM paper_meta WHERE pmid = ?", (pmid,)).fetchone() or (None, None)
+    types = con.execute("SELECT pub_types FROM documents WHERE pmid = ?", (pmid,)).fetchone()
+    return {"citations": citations is not None,
+            "design": design is not None or design_from_types(json.loads(types[0])) is not None}
+
+
+def add_pdf(pmid: int, pdf: bytes, *, force: bool, con: sqlite3.Connection, http: httpx.Client,
+            indexer: Indexer, read: Callable[[Path], list[Item]], root: Path = PAPERS,
+            inbox: Path = INBOX) -> dict:
+    """Add the paper PMID `pmid` from the user's PDF, or say why not. `force` ("add anyway")
+    overrides only the TB rule and the match check."""
+    if not pdf.startswith(b"%PDF"):
+        raise InboxError(415, "the file is not a PDF")
+    row = con.execute("SELECT id, has_fulltext, source FROM documents WHERE pmid = ?",
+                      (pmid,)).fetchone()
+    if row and row[1]:
+        return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
+                "removable": row[2] == "pdf"}
+    try:
+        rec = next((r for r in parse_records(efetch(http, [pmid])) if r["pmid"] == pmid), None)
+    except httpx.HTTPError as e:
+        raise InboxError(502, "PubMed did not answer; try again in a minute") from e
+    if rec is None:
+        return {"outcome": "unknown_pmid", "pmid": pmid}
+    if row is None and not is_tb(rec) and not force:
+        return {"outcome": "not_tb", "pmid": pmid, "title": rec["title"]}
+
+    inbox.mkdir(parents=True, exist_ok=True)
+    pending = inbox / f"{pmid}.pending.pdf"  # kept as <pmid>.pdf only if the paper is added
+    pending.write_bytes(pdf)
+    try:
+        try:
+            items = read(pending)
+        except Unreadable as e:
+            return {"outcome": "unreadable", "pmid": pmid, "reason": str(e)}
+        blocks = to_blocks(items, rec)
+        if body_words(blocks) < MIN_BODY_WORDS:
+            return {"outcome": "no_text", "pmid": pmid}
+        text = first_pages(items)
+        if not force and not matches(rec, text):
+            return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
+                    "first_lines": [x for x in (y.strip() for y in text.splitlines()) if x][:10]}
+        pending.replace(inbox / f"{pmid}.pdf")
+    finally:
+        pending.unlink(missing_ok=True)
+    (inbox / f"{pmid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    pid = build_pdf_paper(rec, blocks, {"pdf_sha256": hashlib.sha256(pdf).hexdigest(),
+                                        "added_at": datetime.now(UTC).isoformat(),
+                                        "was_abstract": row is not None}, root)
+    n = put_paper(con, pid, root)
+    indexer(con, pid, root)
+    return {"outcome": "added", "pmid": pmid, "id": pid, "title": rec["title"],
+            "was_abstract": row is not None, "lines": read_meta(pid, root)["n_lines"],
+            "passages": n, "ranking": _ranking(con, http, pmid, root)}
+
+
+def remove_pdf(pmid: int, *, con: sqlite3.Connection, indexer: Indexer, root: Path = PAPERS,
+               inbox: Path = INBOX) -> dict:
+    """Take out a paper added from a PDF: back to its abstract if it was abstract-only before,
+    gone if it was new. The PDF and its record stay in the inbox."""
+    row = con.execute("SELECT id, source FROM documents WHERE pmid = ?", (pmid,)).fetchone()
+    if row is None:
+        raise InboxError(404, f"PMID {pmid} is not in the corpus")
+    if row[1] != "pdf":
+        raise InboxError(409, "only a paper added from a PDF can be removed")
+    pid = row[0]
+    was_abstract = read_meta(pid, root).get("was_abstract", False)
+    shutil.rmtree(root / pid)
+    if was_abstract:
+        build_paper(json.loads((inbox / f"{pmid}.json").read_text(encoding="utf-8")), None, None,
+                    root)
+    put_paper(con, pid, root)
+    indexer(con, pid, root)
+    return {"outcome": "removed", "pmid": pmid, "id": pid,
+            "now": "abstract" if was_abstract else "gone"}

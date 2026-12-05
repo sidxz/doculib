@@ -1,4 +1,5 @@
-"""GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize."""
+"""GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize;
+PUT and DELETE /papers/{pmid}/pdf (the user's own PDFs)."""
 
 import json
 import logging
@@ -7,22 +8,26 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Annotated, Literal
 
 import anthropic
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Path as PathParam
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
+from doculib import inbox as pdf_inbox
 from doculib.claims import ClaimError
 from doculib.config import (
     CLAIM_MODEL,
     DB,
     EFFORT,
+    INBOX,
     JUDGE_MODEL,
     PAPERS,
     PRICE,
@@ -34,7 +39,16 @@ from doculib.decisions import open_decisions
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
-from doculib.retrieve import PAPER_COLS, PAPER_FROM, Search, candidates, paper_dict, real_search
+from doculib.retrieve import (
+    PAPER_COLS,
+    PAPER_FROM,
+    Indexer,
+    Search,
+    candidates,
+    paper_dict,
+    real_indexer,
+    real_search,
+)
 from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
@@ -45,6 +59,8 @@ FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic
             ModelError, *INDEX_DOWN)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
+MAX_PDF_BYTES = 100 * 2**20
+BUSY = "another paper is being added or removed; try again when it is done"
 log = logging.getLogger(__name__)
 
 
@@ -177,10 +193,12 @@ def summary_lines(events: Events, con: sqlite3.Connection) -> Iterator[str]:
 
 def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS,
                call: Call | None = None, http: httpx.Client | None = None,
-               stream_call: StreamCall | None = None) -> FastAPI:
+               stream_call: StreamCall | None = None, indexer: Indexer | None = None,
+               read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX) -> FastAPI:
     app = FastAPI(title="doculib")
     real: dict = {}
     lock = threading.Lock()
+    one_paper = threading.Lock()  # one add or remove at a time
 
     def searcher() -> Search:
         return search_fn if search_fn is not None else real_search()
@@ -209,6 +227,29 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                     load_env()
                 real["stream_call"] = stream_call or make_stream_call()
         return real["stream_call"]
+
+    def inboxing() -> dict:
+        """add_pdf's and remove_pdf's keyword arguments; the real ones are built once, if needed."""
+        with lock:
+            if "indexer" not in real:
+                if http is None:
+                    load_env()  # Jev's key and NCBI's optional email
+                real.setdefault("http", http or httpx.Client(timeout=30))
+                real["indexer"] = indexer or real_indexer()
+        return {"indexer": real["indexer"], "root": root, "inbox": inbox}
+
+    def one_at_a_time(work: Callable[[sqlite3.Connection], dict]) -> dict:
+        """`work` on its own connection, refused while another add or remove runs."""
+        if not one_paper.acquire(blocking=False):
+            raise HTTPException(409, BUSY)
+        con = connect(db_path)
+        try:
+            return work(con)
+        except pdf_inbox.InboxError as e:
+            raise HTTPException(e.status, e.detail) from e
+        finally:
+            con.close()
+            one_paper.release()
 
     @app.get("/", include_in_schema=False)
     def page() -> FileResponse:  # no-cache: a redeployed page is picked up on the next load
@@ -247,6 +288,25 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
             raise HTTPException(404)
         return {"meta": paper_dict(r), "blocks": read_blocks(paper_id, root),
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
+
+    @app.put("/papers/{pmid}/pdf")
+    async def add_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], request: Request,
+                               force: bool = False) -> dict:
+        """The user's PDF of paper `pmid`, as the request body; `force` is "add anyway"."""
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_PDF_BYTES:
+                raise HTTPException(413, f"the PDF is larger than {MAX_PDF_BYTES // 2**20} MB")
+        kw = await run_in_threadpool(inboxing)
+        read = read_pdf or pdf_inbox.read_pdf
+        return await run_in_threadpool(one_at_a_time, lambda con: pdf_inbox.add_pdf(
+            pmid, bytes(body), force=force, con=con, http=real["http"], read=read, **kw))
+
+    @app.delete("/papers/{pmid}/pdf")
+    def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
+        kw = inboxing()
+        return one_at_a_time(lambda con: pdf_inbox.remove_pdf(pmid, con=con, **kw))
 
     @app.get("/models")
     def models_endpoint() -> dict:

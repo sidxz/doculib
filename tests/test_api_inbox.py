@@ -1,0 +1,229 @@
+import json
+import threading
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import REC, FakeClaude, answer
+from fastapi.testclient import TestClient
+from qdrant_client import QdrantClient
+from test_index import PMC, dense, sparse
+
+from doculib.api import create_app
+from doculib.db import connect, rebuild
+from doculib.folders import build_paper, read_meta
+from doculib.inbox import Unreadable
+from doculib.index import ensure_collection, index_passages, prune
+from doculib.jats import parse_jats
+
+PDF = b"%PDF-1.7\n" + b"0" * 100
+BODY = "the cells grew slowly in the medium and " * 45  # 360 words of prose
+# PubMed's records: pmid -> (title, abstract XML, doi)
+PUBMED = {
+    111: ("A title.", ('<AbstractText Label="BACKGROUND">One. Two.</AbstractText>'
+                       '<AbstractText Label="RESULTS">Three.</AbstractText>'), "10.1/a"),
+    222: ("A title.", "<AbstractText>One.</AbstractText>", "10.1/pmc"),
+    444: ("Tuberculosis drugs in mice.", "<AbstractText>New drugs.</AbstractText>", "10.1/tb"),
+    555: ("Malaria in Kenya.", "<AbstractText>Plasmodium.</AbstractText>", "10.1/malaria"),
+}
+
+
+def pubmed_xml(pmids: list[int]) -> str:
+    arts = "".join(
+        f"<PubmedArticle><MedlineCitation><PMID>{n}</PMID><Article><Journal>"
+        "<ISOAbbreviation>J Test</ISOAbbreviation><JournalIssue><PubDate><Year>2026</Year>"
+        f"</PubDate></JournalIssue></Journal><ArticleTitle>{PUBMED[n][0]}</ArticleTitle>"
+        f"<Abstract>{PUBMED[n][1]}</Abstract><AuthorList><Author><LastName>Kling</LastName>"
+        "<Initials>A</Initials></Author></AuthorList><PublicationTypeList><PublicationType>"
+        "Journal Article</PublicationType></PublicationTypeList></Article></MedlineCitation>"
+        f'<PubmedData><ArticleIdList><ArticleId IdType="doi">{PUBMED[n][2]}</ArticleId>'
+        "</ArticleIdList></PubmedData></PubmedArticle>" for n in pmids if n in PUBMED)
+    return f"<PubmedArticleSet>{arts}</PubmedArticleSet>"
+
+
+def web(down: tuple[str, ...] = ()):
+    """E-utilities, iCite and Jev; a service named in `down` answers 500."""
+    def handle(r: httpx.Request) -> httpx.Response:
+        url = str(r.url)
+        name = "pubmed" if "eutils" in url else "icite" if "icite" in url else "jev"
+        if name in down:
+            return httpx.Response(500)
+        if name == "pubmed":
+            return httpx.Response(200, text=pubmed_xml([int(x) for x in r.url.params["id"].split(",")]))
+        if name == "icite":
+            ids = [int(x) for x in r.url.params["pmids"].split(",")]
+            return httpx.Response(200, json={"data": [{"pmid": n, "citation_count": 3} for n in ids]})
+        return httpx.Response(200, json={"model": "m", "usage": {"cost": 0.00002}, "answers": {
+            "design": {"type": "choice", "choice": "in_vitro", "probabilities": {"in_vitro": 0.9}}}})
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def reader(first_page: str):
+    """A Docling stand-in: `first_page` (a DOI, say) on page 1, then a body of prose."""
+    def read(path: Path) -> list[dict]:
+        return [{"label": "text", "text": first_page, "level": 0, "page": 1, "rows": []},
+                {"label": "section_header", "text": "Results", "level": 1, "page": 1, "rows": []},
+                {"label": "text", "text": BODY, "level": 0, "page": 2, "rows": []}]
+    return read
+
+
+def by_doi(path: Path) -> list[dict]:  # the PDF carries its own paper's DOI
+    return reader(f"https://doi.org/{PUBMED[int(path.name.split('.')[0])][2]}")(path)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """PMID111 abstract-only and PMC999 (PMID 222) in full, both indexed; `make(**kw)` builds the
+    app with these fakes; `points(pid)` lists a paper's passage ids in Qdrant."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("doculib.pmc.time.sleep", lambda s: None)  # retries and rate limits
+    papers, db, inbox = tmp_path / "papers", tmp_path / "c.sqlite", tmp_path / "inbox"
+    build_paper(REC, None, None, papers)
+    blocks = parse_jats((Path(__file__).parent / "fixtures/article.xml").read_bytes())
+    build_paper(REC | {"pmid": 222, "pmcid": "PMC999"}, PMC, blocks, papers)
+    rebuild(db, papers)
+    client = QdrantClient(":memory:")
+    ensure_collection(client)
+    index_passages(client, connect(db), dense, sparse, papers)
+
+    def indexer(con, pid, root):
+        n = index_passages(client, con, dense, sparse, root, paper_id=pid)
+        prune(client, con, paper_id=pid)
+        return n
+
+    def make(read=by_doi, http=None):
+        return TestClient(create_app(
+            lambda q, e, n: [], db, papers, call=FakeClaude(answer), http=http or web(),
+            indexer=indexer, read_pdf=read, inbox=inbox))
+
+    def points(pid):
+        return sorted(p.payload["passage_id"] for p in client.scroll("passages", limit=1000)[0]
+                      if p.payload["paper_id"] == pid)
+
+    def rows(pid):
+        return [r[0] for r in connect(db).execute(
+            "SELECT id FROM passages WHERE paper_id = ? ORDER BY id", (pid,))]
+
+    return {"make": make, "papers": papers, "db": db, "inbox": inbox, "points": points,
+            "rows": rows}
+
+
+def put(app, pmid, body=PDF, force=False):
+    return app.put(f"/papers/{pmid}/pdf?force={str(force).lower()}", content=body,
+                   headers={"content-type": "application/pdf"})
+
+
+def test_a_pdf_turns_an_abstract_only_paper_into_full_text(world):
+    r = put(world["make"](), 111)
+    assert r.status_code == 200
+    out = r.json()
+    assert out["outcome"] == "added" and out["id"] == "PMID111" and out["was_abstract"] is True
+    assert out["ranking"] == {"citations": True, "design": True} and out["passages"] >= 2
+    m = read_meta("PMID111", world["papers"])
+    assert m["source"] == "pdf" and m["was_abstract"] is True and m["editions"] == ["personal"]
+    # the PubMed abstract keeps its lines (2-4); the body follows it
+    assert world["rows"]("PMID111")[0] == "PMID111:2-4" and len(world["rows"]("PMID111")) >= 2
+    assert world["points"]("PMID111") == world["rows"]("PMID111")
+    assert (world["inbox"] / "111.pdf").read_bytes() == PDF
+    assert json.loads((world["inbox"] / "111.json").read_text())["doi"] == "10.1/a"
+
+
+def test_a_paper_already_in_full_text_is_not_taken_and_force_does_not_change_that(world):
+    app = world["make"]()
+    put(app, 111)
+    again = put(app, 111, force=True).json()
+    assert again["outcome"] == "already_full_text" and again["removable"] is True
+    pmc = put(app, 222, force=True).json()
+    assert pmc == {"outcome": "already_full_text", "pmid": 222, "id": "PMC999", "source": "pmc",
+                   "removable": False}
+
+
+def test_a_new_tb_paper_is_added_and_a_non_tb_one_only_when_forced(world):
+    app = world["make"]()
+    new = put(app, 444).json()
+    assert new["outcome"] == "added" and new["id"] == "PMID444" and new["was_abstract"] is False
+    assert put(app, 555).json() == {"outcome": "not_tb", "pmid": 555, "title": "Malaria in Kenya."}
+    assert not (world["papers"] / "PMID555").exists()
+    assert put(app, 555, force=True).json()["outcome"] == "added"
+
+
+def test_an_unknown_pmid_is_said_to_be_unknown(world):
+    assert put(world["make"](), 999999).json() == {"outcome": "unknown_pmid", "pmid": 999999}
+
+
+def test_a_pdf_of_another_paper_is_refused_with_what_it_reads_unless_forced(world):
+    app = world["make"](read=reader("Rifampicin pharmacokinetics in children"))
+    out = put(app, 111).json()
+    assert out["outcome"] == "mismatch" and out["first_lines"][0] == (
+        "Rifampicin pharmacokinetics in children")
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+    assert not (world["inbox"] / "111.pdf").exists()
+    assert put(app, 111, force=True).json()["outcome"] == "added"
+
+
+def test_a_file_that_is_not_a_pdf_is_refused_before_anything_runs(world):
+    r = put(world["make"](), 111, body=b"PK\x03\x04 a docx")
+    assert r.status_code == 415
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+
+
+def test_a_pdf_the_reader_cannot_read_changes_nothing(world):
+    def broken(path):
+        raise Unreadable("reading took longer than 180 s")
+    out = put(world["make"](read=broken), 111).json()
+    assert out == {"outcome": "unreadable", "pmid": 111, "reason": "reading took longer than 180 s"}
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+    assert world["rows"]("PMID111") == ["PMID111:2-4"]
+
+
+def test_a_pdf_with_almost_no_text_is_refused(world):
+    def scan(path):
+        return [{"label": "text", "text": "https://doi.org/10.1/a", "level": 0, "page": 1, "rows": []}]
+    assert put(world["make"](read=scan), 111).json() == {"outcome": "no_text", "pmid": 111}
+
+
+def test_pubmed_down_writes_nothing_and_ranking_down_still_adds(world):
+    r = put(world["make"](http=web(down=("pubmed",))), 111)
+    assert r.status_code == 502 and "PubMed" in r.json()["detail"]
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+    out = put(world["make"](http=web(down=("icite", "jev"))), 111).json()
+    assert out["outcome"] == "added" and out["ranking"] == {"citations": False, "design": False}
+
+
+def test_a_second_add_while_one_runs_is_told_to_wait(world):
+    started, release = threading.Event(), threading.Event()
+
+    def slow(path):
+        started.set()
+        release.wait(10)
+        return by_doi(path)
+    app = world["make"](read=slow)
+    first = threading.Thread(target=put, args=(app, 111))
+    first.start()
+    assert started.wait(10)
+    r = put(app, 444)
+    release.set()
+    first.join()
+    assert r.status_code == 409 and "another paper is being added" in r.json()["detail"]
+
+
+def test_remove_puts_an_abstract_back_and_deletes_a_new_paper(world):
+    app = world["make"]()
+    put(app, 111)
+    put(app, 444)
+    back = app.delete("/papers/111/pdf").json()
+    assert back == {"outcome": "removed", "pmid": 111, "id": "PMID111", "now": "abstract"}
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+    assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
+    assert (world["inbox"] / "111.pdf").exists()  # the user's PDF is kept
+    gone = app.delete("/papers/444/pdf").json()
+    assert gone["now"] == "gone" and not (world["papers"] / "PMID444").exists()
+    assert world["rows"]("PMID444") == world["points"]("PMID444") == []
+
+
+def test_only_a_paper_added_from_a_pdf_can_be_removed(world):
+    app = world["make"]()
+    assert app.delete("/papers/222/pdf").status_code == 409   # a PMC paper
+    assert app.delete("/papers/111/pdf").status_code == 409   # abstract-only
+    assert app.delete("/papers/999999/pdf").status_code == 404
+    assert app.put("/papers/abc/pdf", content=PDF).status_code == 422
