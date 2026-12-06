@@ -291,3 +291,24 @@ def test_a_database_that_would_not_open_does_not_block_later_adds(world, monkeyp
         put(app, 111)
     monkeypatch.setattr("doculib.api.connect", real)
     assert put(app, 111).json()["outcome"] == "added"
+
+
+def test_a_pmid_can_be_checked_before_a_pdf_is_chosen(world):
+    app = world["make"]()
+
+    def check(pmid, a=app):
+        return a.get(f"/papers/{pmid}/pdf").json()
+    assert check(222) == {"outcome": "already_full_text", "pmid": 222, "id": "PMC999",
+                          "source": "pmc", "removable": False, "title": "A title."}
+    assert check(111) == {"outcome": "abstract_only", "pmid": 111, "id": "PMID111",
+                          "title": "A title."}
+    assert check(444) == {"outcome": "new", "pmid": 444, "title": "Tuberculosis drugs in mice."}
+    assert check(555) == {"outcome": "not_tb", "pmid": 555, "title": "Malaria in Kenya."}
+    assert check(999999) == {"outcome": "unknown_pmid", "pmid": 999999}
+    assert not world["inbox"].exists() and not (world["papers"] / "PMID444").exists()
+    put(app, 111)
+    assert check(111)["outcome"] == "already_full_text" and check(111)["removable"] is True
+    # PubMed is asked only about a PMID the corpus does not have
+    down = world["make"](http=web(down=("pubmed",)))
+    assert check(111, down)["outcome"] == "already_full_text"
+    assert down.get("/papers/444/pdf").status_code == 502

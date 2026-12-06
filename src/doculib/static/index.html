@@ -277,7 +277,8 @@ mark {
         only, and Remove takes it out again.</p>
       <div class="grid">
       <label for="add-pmid">PMID</label>
-      <input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
+      <span><input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
+        <button type="button" class="plain" id="add-check">Check</button></span>
       <label for="add-file">PDF</label>
       <input type="file" id="add-file" accept="application/pdf,.pdf">
       <span></span>
@@ -1312,6 +1313,17 @@ const ADD = {
     + (r.now === "abstract" ? "back to its abstract" : "gone from the corpus")
     + "; your PDF is kept.",
 };
+const CHECK = {  // what Check says, before a PDF is chosen
+  already_full_text: (r) => `We already have the full text of PMID ${r.pmid}`
+    + ` (${r.source === "pdf" ? "from your PDF" : "from PMC"}): ${r.title}`,
+  abstract_only: (r) => `We have only the abstract of PMID ${r.pmid}: ${r.title}`
+    + " Add its PDF for the full text.",
+  new: (r) => `PMID ${r.pmid} is not in the corpus yet: ${r.title}`
+    + " Adding its PDF adds it as a new paper.",
+  not_tb: (r) => `PMID ${r.pmid} does not look like a TB paper: ${r.title}`
+    + " Its PDF can still be added: choose it, Add, then tick Add anyway.",
+  unknown_pmid: ADD.unknown_pmid,
+};
 let addPmid = null;  // the paper the Remove button takes out
 let refusal = null;  // the refusal ("not_tb" or "mismatch") the Add anyway tick is shown for
 const anyway = new Set();  // refusals ticked so far for this PMID and file; each covers only itself
@@ -1344,30 +1356,30 @@ async function inboxCall(method, pmid, body) {
   if (method === "PUT" && $("add-force").checked && refusal) anyway.add(refusal);
   const params = new URLSearchParams();
   for (const x of anyway) params.append("anyway", x);
-  $("add-go").disabled = $("add-remove").disabled = true;
-  showAdd(method === "PUT" ? "reading the PDF" : "removing");
+  $("add-go").disabled = $("add-remove").disabled = $("add-check").disabled = true;
+  showAdd({ PUT: "reading the PDF", DELETE: "removing", GET: "checking" }[method]);
   try {
     const r = await fetch(`/papers/${pmid}/pdf` + (method === "PUT" ? `?${params}` : ""),
       method === "PUT" ? { method: "PUT", headers: { "content-type": "application/pdf" }, body }
-        : { method: "DELETE" });
+        : { method });
     if (!r.ok) {
       showAdd(await replyDetail(r), { bad: true });
       return;
     }
     const out = await r.json();
-    showAdd(ADD[out.outcome](out), {
+    showAdd((method === "GET" ? CHECK : ADD)[out.outcome](out), {
       lines: out.first_lines || [],
-      refuse: ["not_tb", "mismatch"].includes(out.outcome) ? out.outcome : null,
+      refuse: method === "PUT" && ["not_tb", "mismatch"].includes(out.outcome) ? out.outcome : null,
       remove: out.outcome === "added" || (out.outcome === "already_full_text" && out.removable)
         ? pmid : null,
-      bad: !["added", "removed", "already_full_text"].includes(out.outcome),
+      bad: ["not_tb", "mismatch", "unknown_pmid", "unreadable", "no_text"].includes(out.outcome),
     });
     if (!refusal) anyway.clear();  // a new paper starts with nothing ticked
   } catch (e) {
     console.error(e);
     showAdd("The server could not be reached.", { bad: true });
   } finally {
-    $("add-go").disabled = $("add-remove").disabled = false;
+    $("add-go").disabled = $("add-remove").disabled = $("add-check").disabled = false;
   }
 }
 
@@ -1376,6 +1388,11 @@ $("add-go").addEventListener("click", () => {
   if (pmid === null) showAdd("Enter the paper's PMID, a number.", { bad: true });
   else if (!file) showAdd("Choose the PDF.", { bad: true });
   else inboxCall("PUT", pmid, file);
+});
+$("add-check").addEventListener("click", () => {
+  const pmid = pmidOf();
+  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { bad: true });
+  else inboxCall("GET", pmid);
 });
 $("add-remove").addEventListener("click", () => {
   if (addPmid !== null) inboxCall("DELETE", addPmid);

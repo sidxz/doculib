@@ -94,7 +94,10 @@ def test_the_page_adds_and_removes_a_paper():
         assert hook in html
     assert "`/papers/${pmid}/pdf`" in html and 'params.append("anyway", x)' in html
     assert 'method: "PUT", headers: { "content-type": "application/pdf" }' in html
-    assert 'method: "DELETE"' in html
+    assert 'inboxCall("DELETE", addPmid)' in html and 'inboxCall("GET", pmid)' in html
+    assert '<button type="button" class="plain" id="add-check">Check</button>' in html
+    for outcome in ("abstract_only", "new"):  # what Check can answer beyond what Add does
+        assert f"  {outcome}: " in html
     for outcome in ("added", "already_full_text", "not_tb", "mismatch", "unknown_pmid",
                     "unreadable", "no_text", "removed"):
         assert f"  {outcome}: " in html  # a message for every outcome the server gives

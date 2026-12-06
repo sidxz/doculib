@@ -287,6 +287,30 @@ def _ranking(con: sqlite3.Connection, http: httpx.Client, pmid: int, root: Path)
             "design": design is not None or design_from_types(json.loads(types[0])) is not None}
 
 
+def _record(http: httpx.Client, pmid: int) -> dict | None:
+    """PubMed's record of `pmid`; None if PubMed does not know it."""
+    try:
+        return next((r for r in parse_records(efetch(http, [pmid])) if r["pmid"] == pmid), None)
+    except httpx.HTTPError as e:
+        raise InboxError(502, "PubMed did not answer; try again in a minute") from e
+
+
+def check_pmid(pmid: int, *, con: sqlite3.Connection, http: httpx.Client) -> dict:
+    """What we hold for `pmid`, before any PDF is chosen. PubMed is asked only about a PMID the
+    corpus does not have, for its title (so a mistyped PMID shows) and the TB rule."""
+    row = con.execute("SELECT id, has_fulltext, source, title FROM documents WHERE pmid = ?",
+                      (pmid,)).fetchone()
+    if row and row[1]:
+        return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
+                "removable": row[2] == "pdf", "title": row[3]}
+    if row:
+        return {"outcome": "abstract_only", "pmid": pmid, "id": row[0], "title": row[3]}
+    rec = _record(http, pmid)
+    if rec is None:
+        return {"outcome": "unknown_pmid", "pmid": pmid}
+    return {"outcome": "new" if is_tb(rec) else "not_tb", "pmid": pmid, "title": rec["title"]}
+
+
 def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
             con: sqlite3.Connection, http: httpx.Client, indexer: Indexer,
             read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX) -> dict:
@@ -301,10 +325,7 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
             indexer(con, row[0], root)
         return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
                 "removable": row[2] == "pdf"}
-    try:
-        rec = next((r for r in parse_records(efetch(http, [pmid])) if r["pmid"] == pmid), None)
-    except httpx.HTTPError as e:
-        raise InboxError(502, "PubMed did not answer; try again in a minute") from e
+    rec = _record(http, pmid)
     if rec is None:
         return {"outcome": "unknown_pmid", "pmid": pmid}
     if row is None and not is_tb(rec) and "not_tb" not in anyway:

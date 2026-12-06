@@ -215,7 +215,8 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 if call is None or http is None:
                     load_env()
                 real["call"] = call or make_call()
-                real["http"] = http or httpx.Client(timeout=30)
+                if "http" not in real:  # web() may have built it for the inbox
+                    real["http"] = http or httpx.Client(timeout=30)
         return {"search_fn": searcher(), "db_path": db_path, "root": root,
                 "call": real["call"], "http": real["http"]}
 
@@ -228,13 +229,20 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 real["stream_call"] = stream_call or make_stream_call()
         return real["stream_call"]
 
-    def inboxing() -> dict:
-        """add_pdf's and remove_pdf's keyword arguments; the real ones are built once, if needed."""
+    def web() -> httpx.Client:
+        """The client for PubMed, iCite and Jev; built once, if needed."""
         with lock:
-            if "indexer" not in real:
+            if "http" not in real:
                 if http is None:
                     load_env()  # Jev's key and NCBI's optional email
-                real.setdefault("http", http or httpx.Client(timeout=30))
+                real["http"] = http or httpx.Client(timeout=30)
+        return real["http"]
+
+    def inboxing() -> dict:
+        """add_pdf's and remove_pdf's keyword arguments; the real ones are built once, if needed."""
+        web()
+        with lock:
+            if "indexer" not in real:
                 real["indexer"] = indexer or real_indexer()
         return {"indexer": real["indexer"], "root": root, "inbox": inbox}
 
@@ -290,6 +298,17 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
             raise HTTPException(404)
         return {"meta": paper_dict(r), "blocks": read_blocks(paper_id, root),
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
+
+    @app.get("/papers/{pmid}/pdf")
+    def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
+        """What we hold for paper `pmid`, before a PDF is chosen; not held up by an add."""
+        con = connect(db_path)
+        try:
+            return pdf_inbox.check_pmid(pmid, con=con, http=web())
+        except pdf_inbox.InboxError as e:
+            raise HTTPException(e.status, e.detail) from e
+        finally:
+            con.close()
 
     @app.put("/papers/{pmid}/pdf")
     async def add_pdf_endpoint(
