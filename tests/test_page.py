@@ -171,3 +171,32 @@ def test_the_more_evidence_tab_follows_the_sort():
     html = PAGE.read_text(encoding="utf-8")
     rows = html[html.index("function wanted()"):html.index("function wantedNode")]
     assert "pairs.sort(([, a], [, b]) => SORTS[sortBy](a, b));" in rows  # across every side
+
+
+def test_remove_is_hidden_for_now():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<button type="button" class="plain" id="add-remove" hidden>Remove</button>' in html
+    assert '$("add-remove").hidden = remove === null;' not in html  # never shown
+    assert "Remove takes it out again" not in html
+
+
+def test_ask_again_closes_the_panel_and_asks_in_view():
+    html = PAGE.read_text(encoding="utf-8")
+    again = html[html.index("function askAgain()"):]
+    again = again[:again.index("\n}\n")]
+    for step in ('$("add-paper").open = false;', "claimBox.value = answer.claim;",
+                 'form.scrollIntoView({ block: "start" });', "ask(answer.claim);"):
+        assert step in again
+    assert '$("add-again").addEventListener("click", askAgain);' in html
+    assert 'button("Ask again", "again", askAgain)' in html
+
+
+def test_the_add_panel_opens_the_pdf_of_the_pmid_entered():
+    html = PAGE.read_text(encoding="utf-8")
+    row = html[html.index('id="add-check">Check</button>'):html.index('id="add-drop"')]
+    assert 'id="add-open">Open PDF' in row
+    assert '<span class="exp" aria-hidden="true" title="Experimental">!</span>' in row
+    assert '<span class="sr-only">(experimental)</span>' in row
+    handler = html[html.index('$("add-open").addEventListener("click"'):]
+    handler = handler[:handler.index("\n});\n")]
+    assert "pmidOf()" in handler and "openPdf(pmid)" in handler

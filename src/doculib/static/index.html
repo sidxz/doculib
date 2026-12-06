@@ -123,6 +123,10 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 #add-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }  /* a paragraph each */
 #add-remove, #add-again { margin-top: .75rem; }
+.exp {
+  display: inline-grid; place-items: center; width: 1.1em; height: 1.1em; margin-left: .3rem;
+  border-radius: 50%; background: var(--near); color: var(--surface); font-size: .75em;
+}
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
@@ -356,11 +360,13 @@ mark {
       <summary class="plain">Add a paper</summary>
       <div class="add-card">
         <p class="help">A TB paper you have as a PDF, found by its PMID. It joins your personal
-          edition only, and Remove takes it out again.</p>
+          edition only.</p>
         <label class="field" for="add-pmid">PMID</label>
         <div class="add-row">
           <input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
           <button type="button" class="plain" id="add-check">Check</button>
+          <button type="button" class="plain" id="add-open">Open PDF
+            <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
         </div>
         <label class="drop" id="add-drop" for="add-file">
           <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
@@ -1069,7 +1075,7 @@ function wantedNode({ paper, items }) {
       button("Add its PDF", "add", () => addFor(pmid)),
       button("Open PDF", "open", () => openPdf(pmid)),
       el("span", { className: "tag" }, "experimental"),
-      added ? button("Ask again", "again", () => { if (!running && answer) ask(answer.claim); })
+      added ? button("Ask again", "again", askAgain)
         : null),
     added ? el("p", { className: "found" }, "Added.")
       : note ? el("p", { className: "found" + (note.bad ? " bad" : "") }, note.text,
@@ -1628,7 +1634,6 @@ function showAdd(text, { label = "", tone = "", title = "", lines = [], refuse =
   $("add-force").checked = false;  // "add anyway" is ticked anew for each refusal
   refusal = refuse;
   addPmid = remove;
-  $("add-remove").hidden = remove === null;
   $("add-again").hidden = true;
 }
 
@@ -1761,13 +1766,24 @@ $("add-check").addEventListener("click", () => {
   if (pmid === null) showAdd("Enter the paper's PMID, a number.", { tone: "bad" });
   else inboxCall("GET", pmid);
 });
+$("add-open").addEventListener("click", () => {
+  const pmid = pmidOf();
+  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { tone: "bad" });
+  else openPdf(pmid);
+});
 $("add-pmid").addEventListener("keydown", (e) => {  // Enter in the PMID box checks it
   if (e.key === "Enter") $("add-check").click();
 });
-$("add-again").addEventListener("click", () => {
+// After an add: the answered claim asked again where it can be seen, as Find evidence would.
+function askAgain() {
+  if (running || !answer) return;
   $("add-again").hidden = true;
-  if (!running && answer) ask(answer.claim);
-});
+  $("add-paper").open = false;
+  claimBox.value = answer.claim;
+  form.scrollIntoView({ block: "start" });
+  ask(answer.claim);
+}
+$("add-again").addEventListener("click", askAgain);
 $("add-remove").addEventListener("click", () => {
   if (addPmid !== null) inboxCall("DELETE", addPmid);
 });
