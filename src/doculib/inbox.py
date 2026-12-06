@@ -1,5 +1,6 @@
 """A user's own PDFs: read one with Docling, check it is the paper its PMID names, turn it
-into an upload that user alone sees, apart from the corpus, and take it out again."""
+into an upload apart from the corpus that only its owners see, and take it out again. One copy
+per distinct text: whoever adds the same text joins that copy as an owner."""
 
 import hashlib
 import itertools
@@ -19,7 +20,7 @@ import httpx
 
 from doculib.config import INBOX, PAPERS, check_viewer
 from doculib.db import Db, copy_for, corpus_by_pmid, put_paper
-from doculib.folders import build_upload, paper_dir, read_meta
+from doculib.folders import build_upload, copy_id, paper_dir, read_meta, update_meta
 from doculib.jats import Block
 from doculib.meta import classify_designs, fetch_citations
 from doculib.pubmed import efetch, parse_records
@@ -43,6 +44,9 @@ _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\uf
 
 
 log = logging.getLogger(__name__)
+# a copy whose record has no passages is being taken down (its last owner's remove stopped
+# partway): it is made afresh, not joined
+_LIVE = {"passages.0": {"$exists": True}}
 
 
 class Unreadable(Exception):
@@ -315,15 +319,42 @@ def check_pmid(pmid: int, *, viewer: str, db: Db, http: httpx.Client) -> dict:
 STEPS = ("pubmed", "read", "match", "index", "ranking")  # add_pdf's steps, in order
 
 
+def _plus(xs: list[str], x: str) -> list[str]:
+    return xs if x in xs else [*xs, x]
+
+
+def _sync(db: Db, own: dict, root: Path, indexer: Indexer) -> None:
+    """The copy's meta.json and points put back in line with its record, which says who owns
+    it: finishes an add, a join or a leave that stopped partway."""
+    if (paper_dir(own["id"], root) / "meta.json").exists():
+        update_meta(own["id"], root, owners=own["owners"], pdf_shas=own["pdf_shas"])
+    indexer(db, own["id"], root)
+
+
+def _join(db: Db, pid: str, viewer: str, sha: str, root: Path, indexer: Indexer) -> int:
+    """`viewer` an owner of the copy `pid`, and `sha` one of its PDFs: meta.json, then the
+    record (from which on `viewer` sees the copy), then the points, so no point carries an owner
+    the record lacks. Stopped before the record, the next add joins again; after it, the next
+    add finds `viewer` an owner and _sync finishes it. Returns the copy's passage count."""
+    rec = db.uploads.find_one({"_id": pid}, {"owners": 1, "pdf_shas": 1, "passages.id": 1})
+    update_meta(pid, root, owners=_plus(rec["owners"], viewer),
+                pdf_shas=_plus(rec["pdf_shas"], sha))
+    db.uploads.update_one({"_id": pid}, {"$addToSet": {"owners": viewer, "pdf_shas": sha}})
+    indexer(db, pid, root)
+    return len(rec["passages"])
+
+
 def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = frozenset(),
             db: Db, http: httpx.Client, indexer: Indexer,
             read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX,
             step: Callable[[str], None] = lambda name: None) -> dict:
-    """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only `viewer` sees, or say why
-    not; the corpus is never changed. `anyway` names the refusals the user ticked "Add anyway"
-    for, each on its own: "not_tb" and "mismatch". `step(name)` is called as each of STEPS
-    starts, for a page that shows progress. Writes the folder, then the record, then the
-    points: an add that stopped between them is finished by adding again."""
+    """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only its owners see, or say
+    why not; the corpus is never changed. `anyway` names the refusals the user ticked "Add
+    anyway" for, each on its own: "not_tb" and "mismatch". `viewer` joins an existing copy of
+    `pmid`, unread, if it was added from these bytes past refusals `anyway` covers, or else if
+    the PDF reads to its text; the answer is the one a new copy gets. `step(name)` is called as
+    each of STEPS starts, for a page that shows progress. A new copy is written folder, then
+    record, then points: an add that stopped between them is finished by adding again."""
     inbox = inbox / check_viewer(viewer)  # a path is never made from an unchecked id
     if not pdf.startswith(b"%PDF"):
         raise InboxError(415, "the file is not a PDF")
@@ -332,7 +363,7 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
         return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
                 "source": row["source"], "removable": False}
     if own := copy_for(db, pmid, viewer):
-        indexer(db, own["id"], root)  # finishes an add whose indexing failed; points kept
+        _sync(db, own, root, indexer)
         return {"outcome": "already_full_text", "pmid": pmid, "id": own["id"], "source": "pdf",
                 "removable": True}
     step("pubmed")
@@ -347,36 +378,47 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
 
     step("read")
     inbox.mkdir(parents=True, exist_ok=True)
-    pending = inbox / f"{pmid}.pending.pdf"  # kept as <pmid>.pdf only if the paper is added
-    pending.write_bytes(pdf)
-    try:
+    sha = hashlib.sha256(pdf).hexdigest()
+    same = db.uploads.find_one({"pmid": pmid, "pdf_shas": sha, **_LIVE}, {"anyway": 1})
+    if same and set(same["anyway"]) <= anyway:  # these bytes were read and checked before
+        step("match")  # the steps a read shows, so the page cannot tell
+        (inbox / f"{pmid}.pdf").write_bytes(pdf)
+        pid, join = same["_id"], True
+    else:
+        pending = inbox / f"{pmid}.pending.pdf"  # kept as <pmid>.pdf only if the paper is added
+        pending.write_bytes(pdf)
         try:
-            items = read(pending)
-        except Unreadable as e:
-            return {"outcome": "unreadable", "pmid": pmid, "reason": str(e)}
-        blocks = to_blocks(items, rec)
-        if body_words(blocks) < MIN_BODY_WORDS:
-            return {"outcome": "no_text", "pmid": pmid}
-        step("match")
-        text = first_pages(items)
-        if not matches(rec, text):
-            if "mismatch" not in anyway:
-                return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
-                        "first_lines": [x for x in (y.strip() for y in text.splitlines())
-                                        if x][:10]}
-            passed.add("mismatch")
-        pending.replace(inbox / f"{pmid}.pdf")
-    finally:
-        pending.unlink(missing_ok=True)
+            try:
+                items = read(pending)
+            except Unreadable as e:
+                return {"outcome": "unreadable", "pmid": pmid, "reason": str(e)}
+            blocks = to_blocks(items, rec)
+            if body_words(blocks) < MIN_BODY_WORDS:
+                return {"outcome": "no_text", "pmid": pmid}
+            step("match")
+            text = first_pages(items)
+            if not matches(rec, text):
+                if "mismatch" not in anyway:
+                    return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
+                            "first_lines": [x for x in (y.strip() for y in text.splitlines())
+                                            if x][:10]}
+                passed.add("mismatch")
+            pending.replace(inbox / f"{pmid}.pdf")
+        finally:
+            pending.unlink(missing_ok=True)
+        pid = copy_id(rec, blocks)  # the same text as a copy: join it, the read is discarded
+        join = db.uploads.find_one({"_id": pid, **_LIVE}, {"_id": 1}) is not None
     step("index")
     (inbox / f"{pmid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-    pid = build_upload(rec, blocks, {"owners": [viewer],
-                                     "pdf_shas": [hashlib.sha256(pdf).hexdigest()],
-                                     "anyway": sorted(passed),
-                                     "added_at": datetime.now(UTC).isoformat(),
-                                     "was_abstract": row is not None}, root)
-    n = put_paper(db, pid, root)
-    indexer(db, pid, root)
+    if join:
+        n = _join(db, pid, viewer, sha, root, indexer)
+    else:
+        build_upload(rec, blocks, {"owners": [viewer], "pdf_shas": [sha],
+                                   "anyway": sorted(passed),
+                                   "added_at": datetime.now(UTC).isoformat(),
+                                   "was_abstract": row is not None}, root)
+        n = put_paper(db, pid, root)
+        indexer(db, pid, root)
     step("ranking")
     return {"outcome": "added", "pmid": pmid, "id": pid, "title": rec["title"],
             "was_abstract": row is not None, "lines": read_meta(pid, root)["n_lines"],
@@ -385,20 +427,29 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
 
 def remove_pdf(pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS,
                inbox: Path = INBOX) -> dict:
-    """Take out `viewer`'s upload of paper `pmid`: its points, then its folder, then its record,
-    the reverse of an add. The record is how a repeated remove finds the copy, so it goes last,
-    and a remove that stopped anywhere is finished by the next one. The corpus was never changed,
-    so an abstract-only paper is back as it was; the PDF and its record stay in the inbox."""
+    """Take `viewer` out of the owners of their upload of paper `pmid`, and the copy itself out
+    when no owner is left. The record is how a repeated remove finds the copy, so it is written
+    last, and a remove that stopped anywhere is finished by the next one. A leave: meta.json,
+    then the points (the indexer drops an owner meta.json no longer names), then the record. The
+    last owner: the points, the folder, the copy's cached decisions, then the record; the record
+    of paid calls is kept. The corpus was never changed, so an abstract-only paper is back as it
+    was; the PDF and its record stay in the inbox."""
     own = copy_for(db, pmid, viewer)
     if own is None:
         if corpus_by_pmid(db, pmid) is None:
             raise InboxError(404, f"PMID {pmid} is not in the corpus")
         raise InboxError(409, "only a paper added from a PDF can be removed")
     pid = own["id"]
-    db.uploads.update_one({"_id": pid}, {"$set": {"passages": []}})  # the indexer drops them all
-    indexer(db, pid, root)
-    if (folder := paper_dir(pid, root)).exists():
-        shutil.rmtree(folder)
-    put_paper(db, pid, root)  # the folder is gone, so the record goes
+    if rest := [o for o in own["owners"] if o != viewer]:
+        update_meta(pid, root, owners=rest, pdf_shas=own["pdf_shas"])
+        indexer(db, pid, root)
+        db.uploads.update_one({"_id": pid}, {"$pull": {"owners": viewer}})
+    else:
+        db.uploads.update_one({"_id": pid}, {"$set": {"passages": []}})  # the indexer drops all
+        indexer(db, pid, root)
+        if (folder := paper_dir(pid, root)).exists():
+            shutil.rmtree(folder)
+        db.decisions.delete_many({"passage_id": {"$regex": f"^{re.escape(pid)}:"}})
+        put_paper(db, pid, root)  # the folder is gone, so the record goes
     return {"outcome": "removed", "pmid": pmid, "id": pid,
             "now": "abstract" if corpus_by_pmid(db, pmid) else "gone"}

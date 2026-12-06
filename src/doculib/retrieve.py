@@ -8,7 +8,7 @@ from pathlib import Path
 
 from doculib.config import PAPERS, QDRANT_URL
 from doculib.db import Db, uploads_of
-from doculib.folders import read_lines
+from doculib.folders import paper_dir, read_lines, read_meta
 from doculib.rank import design_from_types
 
 Search = Callable[[str, str, int, str | None], list[dict]]  # (query, edition, limit, viewer)
@@ -119,7 +119,10 @@ def real_search(db: Db) -> Search:
 
 def real_indexer() -> Indexer:
     """Index one paper's passages, then drop its points the database no longer holds; an
-    upload's points then get its owners."""
+    upload's points then get the owners both its record and its meta.json name. The record
+    grants (it is what the guard reads) and an owner change writes meta.json first, so a point
+    never carries an owner the record does not have, and a leaving owner is off the points
+    before the record lets them go."""
     from doculib.index import index_passages, prune, set_owners
 
     r = _load()
@@ -127,8 +130,10 @@ def real_indexer() -> Indexer:
     def index_one(db: Db, pid: str, root: Path) -> int:
         n = index_passages(r["client"], db, r["dense"], r["sparse"], root, paper_id=pid)
         prune(r["client"], db, paper_id=pid)
-        if pid.startswith("UP") and (u := db.uploads.find_one({"_id": pid}, {"owners": 1})):
-            set_owners(r["client"], pid, u["owners"])
+        if (pid.startswith("UP") and (u := db.uploads.find_one({"_id": pid}, {"owners": 1}))
+                and (paper_dir(pid, root) / "meta.json").exists()):
+            mirrored = set(read_meta(pid, root)["owners"])
+            set_owners(r["client"], pid, [o for o in u["owners"] if o in mirrored])
         return n
 
     return index_one

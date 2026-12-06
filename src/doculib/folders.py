@@ -152,6 +152,11 @@ def build_upload(record: dict, blocks: list[Block], extra: dict, root: Path = PA
     }, lines, sections, root)
 
 
+def copy_id(record: dict, blocks: list[Block]) -> str:
+    """The id build_upload would give these blocks, without writing anything."""
+    return upload_id(record["pmid"], _layout(_with_front(record, blocks))[0])
+
+
 def update_meta(pid: str, root: Path = PAPERS, **fields) -> dict:
     """meta.json with `fields` set, replaced whole (never half written); returns it."""
     meta = read_meta(pid, root) | fields

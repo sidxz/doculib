@@ -1,5 +1,5 @@
-"""Uploads: a paper added from a PDF is a copy apart from the corpus, seen only by its owner,
-through every route."""
+"""Uploads: a paper added from a PDF is a copy apart from the corpus, seen only by its owners,
+through every route; one copy per distinct text, shared by everyone who added it."""
 
 import gzip
 import os
@@ -12,9 +12,10 @@ from types import SimpleNamespace
 import pytest
 from conftest import HIT, REC, FakeClaude, answer, corpus, keeping_jev, no_sleep
 from fastapi.testclient import TestClient
+from pymongo.collection import Collection
 from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
-from test_api_inbox import PDF, by_doi, put, web
+from test_api_inbox import PDF, by_doi, put, reader, web
 from test_index import dense, sparse
 
 from doculib.api import create_app, current_viewer
@@ -248,3 +249,231 @@ def test_claims_search_as_the_viewer(world):
     bob.post("/claims/support/stream", json={"claim": "Is DnaN a target?"})
     bob.get("/search", params={"q": "DnaN"})
     assert asked == ["bob", "bob", "bob"]
+
+
+OTHER = PDF + b"%%x\n"  # other bytes, the same text when read
+CLAIM_Q = {"claim": "Is DnaN a target?"}
+
+
+def counting(read=by_doi):
+    """`read`, recording each path it is given in `.calls`."""
+    def r(path):
+        r.calls.append(path)
+        return read(path)
+    r.calls = []
+    return r
+
+
+def owners(world, uid):
+    """Who owns copy `uid`: in its record, in its meta.json and on its points."""
+    return (world.db.uploads.find_one(uid)["owners"], read_meta(uid, world.papers)["owners"],
+            {o for _, o in world.points(uid)})
+
+
+def test_same_bytes_join_without_a_read(world):
+    read = counting()
+    first = put(world.app("local", read_pdf=read), 111).json()
+    second = put(world.app("bob", read_pdf=read), 111).json()
+    assert len(read.calls) == 1 and first["outcome"] == "added"
+    assert second == first  # nothing says someone else had it
+    [rec] = world.db.uploads.find()
+    assert rec["_id"] == first["id"] and len(rec["pdf_shas"]) == 1
+    assert owners(world, rec["_id"]) == (["local", "bob"], ["local", "bob"], {("local", "bob")})
+    assert (world.inbox / "bob" / "111.pdf").read_bytes() == PDF
+    assert (world.inbox / "bob" / "111.json").exists()
+    assert world.ids(world.app("bob"), "cells grew slowly") == {rec["_id"]}
+
+
+def test_same_text_from_other_bytes_is_one_copy(world):
+    read = counting()
+    first = put(world.app("local", read_pdf=read), 111).json()
+    second = put(world.app("bob", read_pdf=read), 111, body=OTHER).json()
+    assert len(read.calls) == 2 and second == first
+    [rec] = world.db.uploads.find()
+    assert rec["owners"] == ["local", "bob"] and len(set(rec["pdf_shas"])) == 2
+    assert read_meta(rec["_id"], world.papers)["pdf_shas"] == rec["pdf_shas"]
+    assert (world.inbox / "bob" / "111.pdf").read_bytes() == OTHER
+
+
+def test_different_text_makes_two_copies(world):
+    def other(path):
+        return [*by_doi(path)[:2], {"label": "text", "level": 0, "page": 2, "rows": [],
+                                    "text": "the mice were treated daily with the drug " * 40}]
+    a = put(world.app("local"), 111).json()
+    b = put(world.app("bob", read_pdf=other), 111, body=OTHER).json()
+    assert a["outcome"] == b["outcome"] == "added" and a["id"] != b["id"]
+    assert sorted((d["_id"], d["owners"]) for d in world.db.uploads.find()) == sorted(
+        [(a["id"], ["local"]), (b["id"], ["bob"])])
+    assert world.ids(world.app("local"), "cells grew slowly") == {a["id"]}
+    assert world.ids(world.app("bob"), "mice treated daily") == {b["id"]}
+
+
+def test_ticks_follow_the_viewers_own_pdf(world):
+    def stamped(who):  # the reader's first page: no DOI, not the title, so the match fails
+        return reader(f"Downloaded by {who}")
+    first = put(world.app("local", read_pdf=stamped("local")), 111, anyway=("mismatch",)).json()
+    uid = first["id"]
+    assert first["outcome"] == "added" and world.db.uploads.find_one(uid)["anyway"] == ["mismatch"]
+    read = counting(stamped("bob"))
+    bob = world.app("bob", read_pdf=read)
+    refused = put(bob, 111).json()  # the same bytes, but not the tick the copy was added with
+    assert refused["outcome"] == "mismatch" and refused["first_lines"][0] == "Downloaded by bob"
+    assert world.db.uploads.find_one(uid)["owners"] == ["local"]
+    assert not (world.inbox / "bob" / "111.pdf").exists()
+    assert put(bob, 111, anyway=("mismatch",)).json() == first
+    assert len(read.calls) == 1  # with the tick, the same bytes are not read again
+    # other bytes of the same text, whose match passes: carol needs no tick
+    assert put(world.app("carol"), 111, body=OTHER).json() == first
+    assert world.db.uploads.count_documents({}) == 1
+    assert world.db.uploads.find_one(uid)["owners"] == ["local", "bob", "carol"]
+
+
+def test_remove_by_one_keeps_it_for_the_other(world):
+    local, bob = world.app("local"), world.app("bob")
+    uid = put(local, 111).json()["id"]
+    put(bob, 111)
+    out = local.delete("/papers/111/pdf").json()
+    assert out == {"outcome": "removed", "pmid": 111, "id": uid, "now": "abstract"}
+    assert owners(world, uid) == (["bob"], ["bob"], {("bob",)})
+    assert world.ids(bob, "cells grew slowly") == {uid}
+    assert world.ids(local, "three") == {"PMID111"}
+    assert local.get(f"/papers/{uid}").status_code == 404
+    assert bob.get(f"/papers/{uid}").status_code == 200
+    assert (world.inbox / "local" / "111.pdf").exists()
+
+
+def test_last_owner_removes_everything(world):
+    fake = FakeClaude(answer)
+    local, bob = world.app("local"), world.app("bob")
+    uid = put(local, 111).json()["id"]
+    put(bob, 111)
+    for v in ("local", "carol"):  # carol's verdicts are on the abstract
+        assert world.app(v, call=fake, http=keeping_jev()).post(
+            "/claims/support", json=CLAIM_Q).status_code == 200
+
+    def mine():
+        return [d for d in world.db.decisions.find() if d["passage_id"].startswith(f"{uid}:")]
+    rest = [d for d in world.db.decisions.find() if not d["passage_id"].startswith(f"{uid}:")]
+    assert mine() and any(d["passage_id"].startswith("PMID111:") for d in rest)
+    calls = world.db.calls.count_documents({})
+    assert local.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert mine()  # bob still holds the copy
+    assert bob.delete("/papers/111/pdf").json() == {"outcome": "removed", "pmid": 111, "id": uid,
+                                                    "now": "abstract"}
+    assert not (world.uploads / uid).exists() and world.db.uploads.find_one(uid) is None
+    assert world.points(uid) == [] and mine() == []
+    assert list(world.db.decisions.find()) == rest
+    assert world.db.calls.count_documents({}) == calls
+    assert world.ids(bob, "three") == world.ids(local, "three") == {"PMID111"}
+
+
+def test_co_owners_share_verdicts(world):
+    fake = FakeClaude(answer)
+
+    def ask(v):
+        r = world.app(v, call=fake, http=keeping_jev()).post("/claims/support", json=CLAIM_Q)
+        return {e["passage_id"] for e in r.json()["supports"]}
+    uid = put(world.app("local"), 111).json()["id"]
+    seen = ask("local")
+    n = len(fake.calls)
+    assert n and {p.partition(":")[0] for p in seen} == {uid}
+    put(world.app("bob"), 111)
+    assert ask("bob") == seen and len(fake.calls) == n
+
+
+DOWN = AutoReconnect("the database went away")  # any failure; this one answers 503
+
+
+def _down(*a, **k):
+    raise DOWN
+
+
+def stop_at(m, boundary):
+    """The next join or leave fails as it writes `boundary`: the copy's folder (meta.json), its
+    record, or its points."""
+    if boundary == "folder":
+        m.setattr("doculib.inbox.update_meta", _down)
+    elif boundary == "record":
+        real = Collection.update_one
+
+        def update_one(self, flt, update, *a, **k):
+            if self.name == "uploads" and {"$addToSet", "$pull"} & update.keys():
+                raise DOWN
+            return real(self, flt, update, *a, **k)
+        m.setattr(Collection, "update_one", update_one)
+    else:
+        m.setattr("doculib.index.set_owners", _down)  # read when an app builds its indexer
+
+
+@pytest.mark.parametrize("boundary", ["folder", "record", "points"])
+def test_a_join_that_stopped_is_finished_by_adding_again(world, monkeypatch, boundary):
+    first = put(world.app("local"), 111).json()
+    uid = first["id"]
+    with monkeypatch.context() as m:
+        stop_at(m, boundary)
+        assert put(world.app("bob"), 111, body=OTHER).status_code == 503
+    carol, bob = world.app("carol"), world.app("bob")
+    granted = boundary == "points"  # the record, which decides who sees it, was written
+    assert world.db.uploads.find_one(uid)["owners"] == (["local", "bob"] if granted else ["local"])
+    assert all("bob" not in o for _, o in world.points(uid))  # no tag the record does not grant
+    assert bob.get(f"/papers/{uid}").status_code == (200 if granted else 404)
+    assert carol.get(f"/papers/{uid}").status_code == 404
+    assert world.ids(carol, "cells grew slowly") == {"PMID111"}
+
+    again = put(bob, 111, body=OTHER).json()
+    assert again == ({"outcome": "already_full_text", "pmid": 111, "id": uid, "source": "pdf",
+                      "removable": True} if granted else first)
+    assert owners(world, uid) == (["local", "bob"], ["local", "bob"], {("local", "bob")})
+    assert world.ids(bob, "cells grew slowly") == {uid}
+    assert world.ids(carol, "cells grew slowly") == {"PMID111"}
+
+
+@pytest.mark.parametrize("boundary", ["folder", "points", "record"])
+def test_a_leave_that_stopped_is_finished_by_removing_again(world, monkeypatch, boundary):
+    uid = put(world.app("local"), 111).json()["id"]
+    put(world.app("bob"), 111)
+    with monkeypatch.context() as m:
+        stop_at(m, boundary)
+        assert world.app("local").delete("/papers/111/pdf").status_code == 503
+    local, bob, carol = world.app("local"), world.app("bob"), world.app("carol")
+    assert world.db.uploads.find_one(uid)["owners"] == ["local", "bob"]  # the handle
+    assert world.ids(bob, "cells grew slowly") == {uid}
+    assert bob.get(f"/papers/{uid}").status_code == 200
+    assert carol.get(f"/papers/{uid}").status_code == 404
+
+    assert local.delete("/papers/111/pdf").json() == {"outcome": "removed", "pmid": 111,
+                                                      "id": uid, "now": "abstract"}
+    assert owners(world, uid) == (["bob"], ["bob"], {("bob",)})
+    assert world.ids(local, "three") == {"PMID111"} and world.ids(bob, "cells grew slowly") == {uid}
+    assert local.get(f"/papers/{uid}").status_code == 404
+
+
+def test_adding_again_after_a_stopped_leave_mends_the_copy(world, monkeypatch):
+    """The record still names local, so local still owns the copy: the add puts the folder and
+    the points back in line with it."""
+    uid = put(world.app("local"), 111).json()["id"]
+    put(world.app("bob"), 111)
+    with monkeypatch.context() as m:
+        stop_at(m, "record")
+        assert world.app("local").delete("/papers/111/pdf").status_code == 503
+    assert read_meta(uid, world.papers)["owners"] == ["bob"]
+    local = world.app("local")
+    assert put(local, 111).json()["outcome"] == "already_full_text"
+    assert owners(world, uid) == (["local", "bob"], ["local", "bob"], {("local", "bob")})
+    assert world.ids(local, "cells grew slowly") == {uid}
+
+
+def test_a_copy_being_taken_down_is_not_joined(world):
+    """local's last-owner remove stopped after emptying the record; bob's add of the same text
+    makes the copy afresh instead of joining a copy with no passages."""
+    uid = put(world.app("local"), 111).json()["id"]
+    with pytest.raises(RuntimeError):
+        world.app("local", indexer=lambda *a: (_ for _ in ()).throw(RuntimeError("down"))).delete(
+            "/papers/111/pdf")
+    assert world.db.uploads.find_one(uid)["passages"] == []
+    bob = world.app("bob")
+    out = put(bob, 111).json()
+    assert out["outcome"] == "added" and out["id"] == uid and out["passages"] >= 2
+    assert owners(world, uid) == (["bob"], ["bob"], {("bob",)})
+    assert world.ids(bob, "cells grew slowly") == {uid}
+    assert world.ids(world.app("local"), "three") == {"PMID111"}
