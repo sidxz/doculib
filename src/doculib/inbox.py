@@ -385,19 +385,20 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
 
 def remove_pdf(pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS,
                inbox: Path = INBOX) -> dict:
-    """Take out `viewer`'s upload of paper `pmid`: its folder, then its record, then its points;
-    a remove that stopped between them is finished by the next one. The corpus was never
-    changed, so an abstract-only paper is back as it was; the PDF and its record stay in the
-    inbox."""
+    """Take out `viewer`'s upload of paper `pmid`: its points, then its folder, then its record,
+    the reverse of an add. The record is how a repeated remove finds the copy, so it goes last,
+    and a remove that stopped anywhere is finished by the next one. The corpus was never changed,
+    so an abstract-only paper is back as it was; the PDF and its record stay in the inbox."""
     own = copy_for(db, pmid, viewer)
     if own is None:
         if corpus_by_pmid(db, pmid) is None:
             raise InboxError(404, f"PMID {pmid} is not in the corpus")
         raise InboxError(409, "only a paper added from a PDF can be removed")
     pid = own["id"]
+    db.uploads.update_one({"_id": pid}, {"$set": {"passages": []}})  # the indexer drops them all
+    indexer(db, pid, root)
     if (folder := paper_dir(pid, root)).exists():
         shutil.rmtree(folder)
-    put_paper(db, pid, root)
-    indexer(db, pid, root)
+    put_paper(db, pid, root)  # the folder is gone, so the record goes
     return {"outcome": "removed", "pmid": pmid, "id": pid,
             "now": "abstract" if corpus_by_pmid(db, pmid) else "gone"}

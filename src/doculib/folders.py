@@ -142,14 +142,13 @@ def build_upload(record: dict, blocks: list[Block], extra: dict, root: Path = PA
     """The folder uploads/<copy id> for a paper read from a user's PDF, and its id: full text,
     personal only, the title and abstract from the PubMed record, then `blocks`. `extra` (owners,
     pdf_shas, anyway, added_at, was_abstract) joins meta.json, with content_sha, the hash of the
-    lines the copy id starts with."""
+    lines the copy id starts with. What the lines and the record decide wins over `extra`."""
     lines, sections = _layout(_with_front(record, blocks))
     return _write({
-        "id": upload_id(record["pmid"], lines), **_record_meta(record), "source": "pdf",
+        **extra, "id": upload_id(record["pmid"], lines), **_record_meta(record), "source": "pdf",
         "has_fulltext": True, "license_code": None, "is_manuscript": False,
         "is_retracted": "Retracted Publication" in record["pub_types"], "version": None,
-        "editions": editions_for(None, "pdf", False),
-        "content_sha": _content_sha(lines), **extra,
+        "editions": editions_for(None, "pdf", False), "content_sha": _content_sha(lines),
     }, lines, sections, root)
 
 

@@ -121,6 +121,8 @@ def test_an_upload_is_full_text_personal_only_under_its_copy_id(tmp_path):
     assert lines[-2:] == ["Griselimycin binds DnaN.", "It kills cells."]
     other = build_upload(PDF_REC, [Block("para", (), "Other text.")], {}, papers)
     assert other != pid and other.startswith("UP111-")  # other text, another copy
+    forged = build_upload(PDF_REC, blocks, {"content_sha": "f" * 64, "id": "PMID111"}, papers)
+    assert forged == pid and read_meta(pid, papers)["content_sha"] == m["content_sha"]
 
 
 def test_the_corpus_builds_never_touch_an_upload(tmp_path):

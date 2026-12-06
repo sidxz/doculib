@@ -213,9 +213,25 @@ def test_repeating_finishes_a_half_done_add_and_remove(world, monkeypatch):
         AutoReconnect("the database went away")))
     assert local.delete("/papers/111/pdf").status_code == 503
     assert not (world.uploads / uid).exists() and world.db.uploads.find_one(uid) is not None
+    assert world.points(uid) == []  # the points went first
     monkeypatch.setattr("doculib.inbox.put_paper", real)
     assert local.delete("/papers/111/pdf").json()["now"] == "abstract"
     assert world.db.uploads.find_one(uid) is None and world.points(uid) == []
+    assert world.ids(local, "three") == {"PMID111"}
+
+
+def test_a_remove_whose_points_failed_is_finished_by_removing_again(world):
+    local = world.app("local")
+    uid = put(local, 111).json()["id"]
+
+    def down(d, pid, root):
+        raise RuntimeError("qdrant down")
+    with pytest.raises(RuntimeError):
+        world.app("local", indexer=down).delete("/papers/111/pdf")
+    assert world.db.uploads.find_one(uid) is not None  # the handle the next remove finds
+    assert local.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert world.points(uid) == [] and not (world.uploads / uid).exists()
+    assert world.db.uploads.find_one(uid) is None
     assert world.ids(local, "three") == {"PMID111"}
 
 
