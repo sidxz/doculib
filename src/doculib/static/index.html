@@ -850,7 +850,7 @@ function renderReading() {
   reading.hidden = !typedClaim;
   if (!typedClaim) return;
   const c = typedClaim;
-  $("reading-claim").textContent = c.claim + (c.is_question ? " (asked as a question)" : "");
+  $("reading-claim").textContent = c.claim;
   const chip = (k, cls, ...value) => el("li", { className: "chip " + cls },
     el("span", { className: "chip-k" }, k), " ", ...value);
   const also = (e) => (e.synonyms.length
