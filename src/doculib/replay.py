@@ -8,8 +8,8 @@ from contextlib import closing
 from pathlib import Path
 
 from doculib.api import SupportRequest, support_body
-from doculib.claims import Claim, claim_key, claim_sha
-from doculib.config import JUDGE_MODEL, PAPERS, ROOT
+from doculib.claims import Claim, claim_key, claim_prompt_sha, claim_sha
+from doculib.config import JUDGE_MODEL, PAPERS
 from doculib.decisions import get, open_decisions
 from doculib.judge import judge
 from doculib.llm import load_env
@@ -20,7 +20,6 @@ ITEM_KEYS = ("passage_id", "bucket", "evidence_lines", "flagged", "reason", "pro
              "decided_by", "strength")
 PAPER_KEYS = ("id", "title", "design", "citations", "is_retracted")
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
-SKIP = ("papers", "raw")
 
 
 class Blocked(Exception):
@@ -31,33 +30,20 @@ def _blocked(*_a, **_k):
     raise Blocked("replay reads only the cache")
 
 
-def claim_texts(data: Path) -> list[str]:
-    """Every claim text under `data`, first spelling kept, deduped on its whitespace-normalised form."""
-    found: list[str] = []
-    run = data / "experiment" / "run.json"
-    if run.exists():
-        found += [c["text"] for c in json.loads(run.read_text())["claims"]]
-    for p in sorted(data.rglob("*")):
-        if p.suffix not in (".json", ".ndjson") or p.name == "run.json" or not p.is_file() \
-                or p.relative_to(data).parts[0] in SKIP:
-            continue
+def stored_texts(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(text, claim model) of each claim answer stored under today's prompt, oldest first; an
+    answer under an older prompt would be typed again by today's code, so it cannot be replayed."""
+    out: dict[tuple[str, str], None] = {}
+    for model, prompt_sha, text in con.execute(
+            "SELECT model, prompt_sha, json_extract(response, '$.text') FROM decisions"
+            " WHERE stage = 'claim' AND json_extract(response, '$.text') IS NOT NULL"
+            " ORDER BY created_at"):
         try:
-            if p.suffix == ".json":
-                d = json.loads(p.read_text())
-                if isinstance(d, dict) and "supports" in d and "claim" in d:
-                    found.append(d["claim"])
-            else:
-                for line in p.read_text().splitlines():
-                    d = json.loads(line)
-                    if isinstance(d, dict) and d.get("event") == "done":
-                        found.append(d["response"]["claim"])
-        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            if prompt_sha == claim_prompt_sha(model):
+                out[(text, model)] = None
+        except KeyError:  # a model no longer configured
             continue
-    seen: dict[str, str] = {}
-    for t in found:
-        if isinstance(t, str):
-            seen.setdefault(" ".join(t.split()), t)
-    return list(seen.values())
+    return list(out)
 
 
 def normalize(body: dict) -> dict:
@@ -70,50 +56,37 @@ def normalize(body: dict) -> dict:
     return out
 
 
-def _models(con: sqlite3.Connection, text: str) -> list[tuple[str, Claim, list[str]]]:
-    """(claim model, typed claim, judge models) for each claim model that stored an answer."""
-    cs = claim_key(text).claim_sha
-    out = []
-    for (model,) in con.execute(
-            "SELECT DISTINCT model FROM decisions WHERE stage = 'claim' AND claim_sha = ?"
-            " ORDER BY model", (cs,)).fetchall():
-        hit = get(con, claim_key(text, model))
-        if hit is None or "claim" not in hit["response"]:
-            continue  # a refusal: no typed claim to judge
-        claim = Claim.model_validate(hit["response"]["claim"])
-        judges = [m for (m,) in con.execute(
-            "SELECT DISTINCT model FROM decisions WHERE stage = 'claude' AND claim_sha = ?"
-            " ORDER BY model", (claim_sha(claim),))]
-        out.append((model, claim, judges or [JUDGE_MODEL]))
-    return out
-
-
-def capture(texts: list[str], *, con: sqlite3.Connection, search_fn: Search, root: Path,
-            out: Path) -> int:
-    """Append one JSON line per (text, claim model, judge model, reread); returns the lines."""
+def capture(texts: list[tuple[str, str]], *, con: sqlite3.Connection, search_fn: Search,
+            root: Path, out: Path) -> int:
+    """Write (truncating `out`) one JSON line per (text, claim model, judge model, reread) of
+    `texts`, a list of (text, claim model); returns the lines."""
     db = Path(con.execute("PRAGMA database_list").fetchone()[2])
     n = 0
-    with out.open("a") as f:
-        for text in texts:
-            rows = _models(con, text)
-            keys = [(cm, jm, rr) for cm, _, jms in rows for jm in jms for rr in (False, True)]
-            for cm, jm, rr in keys or [(None, None, None)]:
-                line = {"text": text, "claim_model": cm, "judge_model": jm, "reread": rr}
-                try:
-                    if cm is None:
-                        raise LookupError("claim not stored")
-                    with closing(_blocked_http()) as http:
-                        j = judge(text, "personal", con=con, search_fn=search_fn, http=http,
-                                  call=_blocked, model=jm, claim_model=cm, reread=rr,
-                                  db_path=db, root=root)
-                    req = SupportRequest(claim=text, claim_model=cm, judge_model=jm,
-                                         reread_flagged=rr)
-                    line["answer"] = normalize(support_body(j, req, root))
-                except Exception as e:  # noqa: BLE001 - one claim's failure must not stop the run
-                    line["error"] = str(e) if isinstance(e, LookupError) else \
-                        f"{type(e).__name__}: {e}"
-                f.write(json.dumps(line) + "\n")
-                n += 1
+    with out.open("w") as f:
+        for text, cm in texts:
+            hit = get(con, claim_key(text, cm))
+            claim = Claim.model_validate(hit["response"]["claim"]) if hit else None
+            judges = [m for (m,) in con.execute(
+                "SELECT DISTINCT model FROM decisions WHERE stage = 'claude' AND claim_sha = ?"
+                " ORDER BY model", (claim_sha(claim),))] if claim else []
+            for jm in judges or [JUDGE_MODEL]:
+                for rr in ((False, True) if claim else (False,)):
+                    line = {"text": text, "claim_model": cm, "judge_model": jm, "reread": rr}
+                    try:
+                        if claim is None:
+                            raise LookupError("claim not stored")
+                        with closing(_blocked_http()) as http:
+                            j = judge(text, "personal", con=con, search_fn=search_fn, http=http,
+                                      call=_blocked, model=jm, claim_model=cm, reread=rr,
+                                      db_path=db, root=root)
+                        req = SupportRequest(claim=text, claim_model=cm, judge_model=jm,
+                                             reread_flagged=rr)
+                        line["answer"] = normalize(support_body(j, req, root))
+                    except Exception as e:  # noqa: BLE001 - one claim's failure must not stop the run
+                        line["error"] = str(e) if isinstance(e, LookupError) else \
+                            f"{type(e).__name__}: {e}"
+                    f.write(json.dumps(line) + "\n")
+                    n += 1
     return n
 
 
@@ -147,7 +120,8 @@ def _ids(answer: dict, name: str) -> list[str]:
 
 
 def diff(before: Path, after: Path, id_map: dict[str, str]) -> str:
-    """Markdown: per line key identical or not, and what differs."""
+    """Markdown: per line key identical or not, and what differs. `id_map` is keyed by paper id
+    (PMID111 -> UP111-abc) and renames the first run's passage and paper ids."""
     b, a = _load(before), _load(after)
     out, same = [], 0
     for k in sorted(b.keys() | a.keys(), key=str):
@@ -199,7 +173,7 @@ def main(argv: list[str] | None = None) -> None:
         load_env()  # judge checks its keys are set; no call is ever made
         a.out.parent.mkdir(parents=True, exist_ok=True)
         with closing(open_decisions(a.db)) as con:
-            n = capture(claim_texts(ROOT), con=con, search_fn=real_search(), root=PAPERS,
+            n = capture(stored_texts(con), con=con, search_fn=real_search(), root=PAPERS,
                         out=a.out)
         print(f"{n} lines written to {a.out}")
     else:

@@ -1,25 +1,25 @@
 """Replay: the stored claims asked again from the cache alone, and two runs compared."""
 
 import json
+from dataclasses import replace
 
-from conftest import FakeClaude, answer, hits_on, keeping_jev
+from conftest import CLAIM, FakeClaude, answer, hits_on, keeping_jev
 
 from doculib.api import SupportRequest, support_body
-from doculib.config import JUDGE_MODEL
-from doculib.decisions import open_decisions
+from doculib.claims import claim_key, parse_claim
+from doculib.config import CLAIM_MODEL, JUDGE_MODEL
+from doculib.decisions import open_decisions, put
 from doculib.judge import judge
-from doculib.replay import capture, claim_texts, diff, normalize
+from doculib.replay import capture, diff, normalize, stored_texts
 
 
-def test_claim_texts_from_saved_answers(tmp_path):
-    (tmp_path / "experiment").mkdir()
-    (tmp_path / "experiment" / "run.json").write_text(json.dumps({"claims": [{"text": "A claim."}]}))
-    (tmp_path / "x.json").write_text(json.dumps({"claim": "B claim.", "supports": []}))
-    (tmp_path / "y.ndjson").write_text(
-        json.dumps({"event": "done", "response": {"claim": "A  claim."}}) + "\n")
-    (tmp_path / "papers").mkdir()
-    (tmp_path / "papers" / "z.json").write_text(json.dumps({"claim": "C.", "supports": []}))
-    assert claim_texts(tmp_path) == ["A claim.", "B claim."]
+def test_stored_texts_from_claim_decisions(tmp_path):
+    con = open_decisions(tmp_path / "d.sqlite")
+    parse_claim(con, FakeClaude(answer), "Is  DnaN a target?")
+    old = claim_key("Old one.")
+    put(con, replace(old, prompt_sha="old"), {"text": "Old one.", "claim": CLAIM.model_dump(),
+                                              "claim_sha": "x"}, None, None)
+    assert stored_texts(con) == [("Is DnaN a target?", CLAIM_MODEL)]
 
 
 def _first(three_passages):
@@ -47,7 +47,7 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
     papers, _db, con, body = _first(three_passages)
     calls = con.execute("SELECT count(*) FROM calls").fetchone()[0]
     out = tmp_path / "out.jsonl"
-    n = capture(["Is DnaN a target?"], con=con, search_fn=lambda q, e, n: hits_on(111, 222, 333),
+    n = capture([("Is DnaN a target?", CLAIM_MODEL)], con=con, search_fn=lambda q, e, n: hits_on(111, 222, 333),
                 root=papers, out=out)
     lines = [json.loads(x) for x in out.read_text().splitlines()]
     assert n == len(lines) == 2  # reread False and True
@@ -60,7 +60,7 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
 def test_capture_unstored_claim(three_passages, tmp_path):
     papers, db, _ = three_passages
     out = tmp_path / "out.jsonl"
-    capture(["Never typed."], con=open_decisions(db), search_fn=lambda q, e, n: [], root=papers,
+    capture([("Never typed.", CLAIM_MODEL)], con=open_decisions(db), search_fn=lambda q, e, n: [], root=papers,
             out=out)
     assert json.loads(out.read_text())["error"] == "claim not stored"
 
