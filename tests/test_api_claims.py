@@ -27,7 +27,7 @@ from doculib.decisions import open_decisions
 from doculib.llm import ModelError, make_call
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
-LISTS = ("supports", "refutes", "near_misses", "provisional")
+LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 
 
 def lines(c: TestClient, body: dict) -> list[dict]:
@@ -187,7 +187,7 @@ def test_the_stream_ends_with_the_same_answer(claims_app, opened):
 
 def test_nothing_retrieved_is_an_empty_answer(claims_app):
     r = TestClient(claims_app()).post("/claims/support", json=ASK | {"edition": "public"}).json()
-    assert [r[k] for k in LISTS] == [[], [], [], []]
+    assert [r[k] for k in LISTS] == [[]] * len(LISTS)
     assert set(r["counts"].values()) == {0}
     by_stage = r["cost"]["by_stage"]
     assert by_stage["jev"]["calls"] == 0
@@ -310,11 +310,16 @@ def test_a_verdict_claude_did_not_give_carries_its_item_whatever_jev_guessed(cla
         verdict["passage_id"]]
 
 
-def test_a_neutral_verdict_claude_gave_carries_no_item(claims_app):
-    neutral = FakeClaude(partial(answer, verdict=VERDICT | {"label": "neutral"}))
-    [verdict] = [e for e in lines(TestClient(claims_app(call=neutral)), ASK)
-                 if e["event"] == "verdict"]
-    assert (verdict["bucket"], verdict["item"]) == ("neutral", None)
+def test_a_neutral_verdict_carries_its_item_and_the_answer_lists_it(claims_app):
+    neutral = FakeClaude(partial(answer, verdict=VERDICT | {"label": "neutral",
+                                                             "evidence_lines": []}))
+    events = lines(TestClient(claims_app(call=neutral)), ASK)
+    [verdict] = [e for e in events if e["event"] == "verdict"]
+    assert (verdict["bucket"], verdict["item"]["bucket"]) == ("neutral", "neutral")
+    assert verdict["item"]["flagged"] is False  # no evidence sentence is what neutral means
+    r = events[-1]["response"]
+    assert [i["passage_id"] for i in r["neutral"]] == [verdict["passage_id"]]
+    assert (r["counts"]["neutral"], r["supports"]) == (1, [])
 
 
 @pytest.mark.parametrize("organism,shown", [(None, "not_stated"), (CLAIM.organism, "no")])

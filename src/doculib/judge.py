@@ -71,6 +71,7 @@ class Judgement:
     supports: list[Item]
     refutes: list[Item]
     near_misses: list[Item]
+    neutral: list[Item]
     provisional: list[Item]
     counts: dict
     timing_ms: dict
@@ -81,7 +82,7 @@ class Judgement:
     def to_json(self) -> dict:
         return {"claim": self.claim.model_dump(),
                 **{k: [asdict(i) for i in getattr(self, k)]
-                   for k in ("supports", "refutes", "near_misses", "provisional")},
+                   for k in ("supports", "refutes", "near_misses", "neutral", "provisional")},
                 "counts": self.counts, "timing_ms": self.timing_ms, "model": self.model,
                 "cost": self.cost, "gate": self.gate}
 
@@ -109,7 +110,7 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
     if isinstance(result, Checked):
         r = route(result.verdict, organism_named=organism_named)
         return Item(**base, evidence=result.evidence, evidence_text=evidence_text(result, c),
-                    bucket=r.bucket, flagged=r.flagged or not result.evidence, reason=r.reason,
+                    bucket=r.bucket, flagged=r.flagged or (r.bucket != "neutral" and not result.evidence), reason=r.reason,
                     provisional=False, decided_by="claude", verdict=result.verdict.model_dump())
     if jd is None:
         return Item(**base, evidence=[], evidence_text=[], bucket="undecided", flagged=True,
@@ -218,20 +219,14 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
         t.append(time.perf_counter())
 
     lists: dict[str, list[Item]] = {"supports": [], "refutes": [], "near_misses": [],
-                                    "provisional": []}
-    neutral = 0
+                                    "neutral": [], "provisional": []}
     for item in items:
-        if item.provisional:
-            lists["provisional"].append(item)
-        elif item.bucket == "neutral":
-            neutral += 1
-        else:
-            lists[item.bucket].append(item)
+        lists["provisional" if item.provisional else item.bucket].append(item)
     lists = {k: ranked(v) for k, v in lists.items()}
     counts = {"candidates": len(cands), "dropped": len(cands) - len(kept),
               "jev_failed": sum(d is None for d in jev.values()),
               "claude_failed": sum(r is None for r in results),
-              "refused": sum(isinstance(r, Refusal) for r in results), "neutral": neutral,
+              "refused": sum(isinstance(r, Refusal) for r in results),
               **{k: len(v) for k, v in lists.items()},
               **{f"{k}_retracted": sum(i.paper["is_retracted"] for i in lists[k])
                  for k in ("supports", "refutes")}}

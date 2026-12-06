@@ -188,7 +188,9 @@ button, select, textarea { font: inherit; color: inherit; }
 #tab-supports[aria-selected="true"] { border-bottom-color: var(--supports); }
 #tab-refutes[aria-selected="true"] { border-bottom-color: var(--refutes); }
 #tab-near_misses[aria-selected="true"] { border-bottom-color: var(--near); }
-#tab-more[aria-selected="true"] { border-bottom-color: var(--muted); }
+#tab-more[aria-selected="true"], #tab-neutral[aria-selected="true"] {
+  border-bottom-color: var(--muted);
+}
 .count { font-weight: 400; font-variant-numeric: tabular-nums; }
 .tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding-bottom: .4rem;
@@ -262,7 +264,7 @@ select, .plain {
 #panel[data-side="refutes"] { --side: var(--refutes); }
 #panel[data-side="near_misses"] { --side: var(--near); }
 #panel[data-side="unjudged"] { --side: var(--muted); }
-#panel[data-side="more"] { --side: var(--muted); }
+#panel[data-side="more"], #panel[data-side="neutral"] { --side: var(--muted); }
 .wanted .sides { margin: .4rem 0 0; padding-left: 1.2rem; font-size: .875rem; color: var(--soft); }
 .wanted .actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin: .5rem 0 0;
@@ -440,6 +442,8 @@ mark {
           aria-selected="false" tabindex="-1">More evidence required <span class="count"></span></button>
         <button type="button" role="tab" id="tab-unjudged" data-tab="unjudged" aria-controls="panel"
           aria-selected="false" tabindex="-1" hidden>Unjudged <span class="count"></span></button>
+        <button type="button" role="tab" id="tab-neutral" data-tab="neutral" aria-controls="panel"
+          aria-selected="false" tabindex="-1">Neutral <span class="count"></span></button>
       </div>
       <div class="tools">
         <label for="sort">Sort</label>
@@ -490,6 +494,7 @@ const EMPTY_TAB = {
   supports: "No passage supports the claim.", refutes: "No passage refutes the claim.",
   near_misses: "No near misses.", unjudged: "Every passage was judged.",
   more: "Every paper behind this answer has its full text.",
+  neutral: "No passage was judged neutral.",
 };
 const SORTS = {
   suggested: () => 0,
@@ -535,7 +540,7 @@ let frame = 0;                    // a render waiting for the next animation fra
 reset();
 
 function reset() {
-  lists = { supports: [], refutes: [], near_misses: [], unjudged: [] };
+  lists = { supports: [], refutes: [], near_misses: [], unjudged: [], neutral: [] };
   typedClaim = answer = null;
   toJudge = judged = rereadDone = rereadTotal = rereadPapers = rereadExpected = 0;
   current = "supports";
@@ -735,6 +740,7 @@ const ON_EVENT = {
     lists = {
       supports: answer.supports, refutes: answer.refutes, near_misses: answer.near_misses,
       unjudged: answer.provisional,
+      neutral: answer.neutral,
     };
     showResults = true;
     pickTab();
@@ -750,7 +756,7 @@ const ON_EVENT = {
 
 // A provisional item waits in the tab Jev guessed; one Claude could not judge is unjudged.
 function tabFor(item, judgedByNow) {
-  return (item.provisional && judgedByNow) || !BUCKETS.includes(item.bucket)
+  return (item.provisional && judgedByNow) || ![...BUCKETS, "neutral"].includes(item.bucket)
     ? "unjudged" : item.bucket;
 }
 
@@ -892,7 +898,7 @@ function panelNodes() {
   }
   const items = lists[current];
   if (items.length) return groups(sorted(items)).map((g) => paperNode(current, g));
-  if (answer && !Object.values(lists).some((l) => l.length)) {
+  if (answer && ![...BUCKETS, "unjudged"].some((k) => lists[k].length)) {
     return [el("p", { className: "empty" }, "No evidence found: none of the passages retrieved "
       + "for this claim supports, refutes or nearly matches it. Try naming the drug, gene or "
       + "outcome another way.")];

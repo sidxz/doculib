@@ -56,7 +56,7 @@ from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+")
-LISTS = ("supports", "refutes", "near_misses", "provisional")
+LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
 FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic.APIError,
             ModelError, *INDEX_DOWN)
@@ -154,8 +154,7 @@ def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
                         "items": [evidence(i, req.include_context, root) for i in x["items"]]})
                 elif name in ("verdict", "reread"):
                     yield _line(event=name, bucket=x.bucket, passage_id=x.passage_id,
-                                item=None if x.bucket == "neutral" and not x.provisional
-                                else evidence(x, req.include_context, root))
+                                item=evidence(x, req.include_context, root))
                 elif name == "rereading":
                     yield _line(event="rereading", **x)
                 elif name == "done":

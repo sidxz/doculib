@@ -200,3 +200,13 @@ def test_the_add_panel_opens_the_pdf_of_the_pmid_entered():
     handler = html[html.index('$("add-open").addEventListener("click"'):]
     handler = handler[:handler.index("\n});\n")]
     assert "pmidOf()" in handler and "openPdf(pmid)" in handler
+
+
+def test_neutral_passages_have_the_last_tab():
+    html = PAGE.read_text(encoding="utf-8")
+    assert (html.index('id="tab-more"') < html.index('id="tab-unjudged"')
+            < html.index('id="tab-neutral" data-tab="neutral"'))
+    assert 'neutral: "No passage was judged neutral."' in html
+    assert "neutral: answer.neutral," in html
+    assert '![...BUCKETS, "neutral"].includes(item.bucket)' in html  # its own tab, not unjudged
+    assert '![...BUCKETS, "unjudged"].some((k) => lists[k].length)' in html  # still "no evidence"
