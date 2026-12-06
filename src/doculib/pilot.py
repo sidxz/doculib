@@ -27,6 +27,7 @@ from doculib.config import (
     OA_FILTER,
     PAPERS,
     PMC_FILTER,
+    QDRANT_KEY,
     QDRANT_URL,
     RAW,
     ROOT,
@@ -189,7 +190,7 @@ def index(db: Db, root: Path = PAPERS) -> dict:
     from doculib.index import ensure_collection, index_passages, load_models, prune
 
     dense, sparse = load_models()
-    client = QdrantClient(QDRANT_URL, timeout=300)
+    client = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300)
     ensure_collection(client)
     t = time.perf_counter()
     added = index_passages(client, db, dense, sparse, root, batch=256)
@@ -327,7 +328,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
     # measurements that need the models and Qdrant
     speed = json.loads((PILOT / "index.json").read_text()) if (PILOT / "index.json").exists() else {}
-    client = QdrantClient(QDRANT_URL, timeout=300)
+    client = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300)
     points = client.count(COLLECTION).count
     du = subprocess.run(["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],
                         capture_output=True, text=True, check=True)
@@ -419,7 +420,7 @@ def main(argv: list[str] | None = None) -> None:
 
             from doculib.index import sync_editions
 
-            sync_editions(QdrantClient(QDRANT_URL, timeout=300), connect())
+            sync_editions(QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300), connect())
             res["editions_synced"] = True
     else:  # the full slice's report does not overwrite the pilot's
         full = (RAW / "roster-full.json.gz").exists()

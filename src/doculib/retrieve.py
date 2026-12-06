@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from doculib.config import PAPERS, QDRANT_URL
+from doculib.config import PAPERS, QDRANT_KEY, QDRANT_URL
 from doculib.db import Db, uploads_of
 from doculib.folders import paper_dir, read_lines, read_meta
 from doculib.rank import design_from_types
@@ -99,7 +99,7 @@ def _load() -> dict:
             from doculib.index import load_models
 
             _real["dense"], _real["sparse"] = load_models()
-            _real["client"] = QdrantClient(QDRANT_URL)
+            _real["client"] = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY)
     return _real
 
 

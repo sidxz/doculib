@@ -7,10 +7,14 @@ in SQLite and in Qdrant for hybrid (dense and BM25) passage search.
 
 ## Run
 
-Qdrant, in its own container on localhost only:
+Qdrant, MongoDB and the API run as the `doculib` compose project, every port on 127.0.0.1
+only. Start them with `scripts/compose.sh` (never plain `docker compose`, never `docker stack
+deploy`); it needs `~/.config/doculib/env`:
 
 ```bash
-docker run -d --name doculib-qdrant -p 127.0.0.1:6343:6333 -v doculib-qdrant:/qdrant/storage qdrant/qdrant:v1.20.3
+scripts/compose.sh up -d --build doculib-api     # build and (re)start; brings up Qdrant and MongoDB
+scripts/compose.sh run --rm doculib-api python -m doculib.pilot report   # a job
+docker logs doculib-api
 ```
 
 The pilot, in order (each step can be rerun and continues where it stopped):

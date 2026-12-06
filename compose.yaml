@@ -25,6 +25,69 @@ services:
       timeout: 5s
       retries: 5
 
+  doculib-qdrant:
+    container_name: doculib-qdrant
+    image: qdrant/qdrant:v1.20.3
+    environment:
+      QDRANT__SERVICE__API_KEY: ${DOCULIB_QDRANT_KEY:?set it in ~/.config/doculib/env}
+    volumes:
+      - doculib-qdrant:/qdrant/storage
+    ports:
+      - "127.0.0.1:6343:6333"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 50m, max-file: "5"}
+    healthcheck:  # the image has no curl; a bare TCP connect to the HTTP port is enough
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Exactly one uvicorn worker: adding and removing papers serialize on a lock inside the
+  # process (one_paper), so a second worker would break it. Do not add --workers.
+  doculib-api:
+    container_name: doculib-api
+    build: .
+    image: doculib-api
+    user: "1002:1002"
+    depends_on:
+      doculib-mongo: {condition: service_healthy}
+      doculib-qdrant: {condition: service_healthy}
+    environment:
+      DOCULIB_ENV: /run/doculib/env
+      HF_HOME: /hf
+      FASTEMBED_CACHE_PATH: /cache/fastembed
+      DOCULIB_MONGO_URL: mongodb://doculib:${DOCULIB_MONGO_PASSWORD}@doculib-mongo:27017/?authSource=admin
+      DOCULIB_QDRANT_URL: http://doculib-qdrant:6333
+      DOCULIB_QDRANT_KEY: ${DOCULIB_QDRANT_KEY}
+    volumes:
+      - ./data:/app/data
+      - ${HOME}/.config/doculib/env:/run/doculib/env:ro
+      - ${HOME}/.cache/huggingface:/hf
+      - doculib-fastembed:/cache/fastembed
+    ports:
+      - "127.0.0.1:8100:8100"
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 50m, max-file: "5"}
+    healthcheck:  # python, not curl: the slim image has neither curl nor wget
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/models', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+
 volumes:
   doculib-mongo:
     name: doculib-mongo
+  doculib-qdrant:
+    name: doculib-qdrant
+    external: true  # made by hand before compose; holds the live index
+  doculib-fastembed:
+    name: doculib-fastembed

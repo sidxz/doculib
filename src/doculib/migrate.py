@@ -18,7 +18,7 @@ from pymongo.collection import Collection
 from pymongo.errors import BulkWriteError
 from qdrant_client import QdrantClient
 
-from doculib.config import MONGO_DB, QDRANT_URL, ROOT, USER, check_viewer
+from doculib.config import MONGO_DB, QDRANT_KEY, QDRANT_URL, ROOT, USER, check_viewer
 from doculib.db import Db, connect, put_paper, rebuild, record_of
 from doculib.folders import (
     _content_sha,
@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> None:
         elif step == "papers":
             ok = papers(con, db, ROOT)
         elif step == "qdrant":
-            ok = qdrant(db, ROOT, QdrantClient(QDRANT_URL, timeout=300), real_indexer())
+            ok = qdrant(db, ROOT, QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300), real_indexer())
         else:
             ok = check(con, db, a.user, ROOT, real_search(db))
         if not ok:

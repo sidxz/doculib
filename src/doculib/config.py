@@ -49,6 +49,7 @@ MONGO_URL = setting("DOCULIB_MONGO_URL", "mongodb://doculib:"
                     + quote_plus(setting("DOCULIB_MONGO_PASSWORD", ""))
                     + "@127.0.0.1:27027/?authSource=admin")
 MONGO_DB = setting("DOCULIB_MONGO_DB", "doculib")
+QDRANT_KEY = setting("DOCULIB_QDRANT_KEY", "") or None  # None: a keyless Qdrant, and no key is sent
 LOG_LEVEL = setting("DOCULIB_LOG_LEVEL", "INFO")
 _VIEWER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
