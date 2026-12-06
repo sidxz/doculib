@@ -1,8 +1,9 @@
-"""Qdrant collection, embedding, upsert and hybrid search over passages."""
+"""Qdrant collection, embedding, upsert and hybrid search over passages. The corpus and the
+uploads share one collection; only upload points carry `owners`."""
 
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from itertools import batched
 from pathlib import Path
 
@@ -36,16 +37,20 @@ def load_models(device: str = "cuda") -> tuple[Dense, Sparse]:
 
 def ensure_collection(client: QdrantClient, name: str = COLLECTION,
                       datatype: str = DENSE_DATATYPE) -> None:
-    if client.collection_exists(name):
-        return
-    client.create_collection(
-        name,
-        vectors_config={"dense": models.VectorParams(
-            size=EMBED_DIM, distance=models.Distance.COSINE, datatype=models.Datatype(datatype))},
-        sparse_vectors_config={"sparse": models.SparseVectorParams(modifier=models.Modifier.IDF)},
-    )
-    for field in ("editions", "paper_id"):
-        client.create_payload_index(name, field, models.PayloadSchemaType.KEYWORD)
+    """The collection and its keyword indexes; an existing collection gains the owners index."""
+    if not client.collection_exists(name):
+        client.create_collection(
+            name,
+            vectors_config={"dense": models.VectorParams(
+                size=EMBED_DIM, distance=models.Distance.COSINE,
+                datatype=models.Datatype(datatype))},
+            sparse_vectors_config={"sparse": models.SparseVectorParams(
+                modifier=models.Modifier.IDF)},
+        )
+        for field in ("editions", "paper_id"):
+            client.create_payload_index(name, field, models.PayloadSchemaType.KEYWORD)
+    if "owners" not in client.get_collection(name).payload_schema:
+        client.create_payload_index(name, "owners", models.PayloadSchemaType.KEYWORD)
 
 
 def embed_text(title: str, section: str, text: str) -> str:
@@ -57,11 +62,13 @@ def _point_id(passage_id: str) -> str:
 
 
 def _passages(db: Db, paper_id: str | None) -> Iterator[tuple[dict, dict]]:
-    """(paper, passage) for every passage, of one paper when `paper_id` is given."""
+    """(paper, passage) for every corpus passage, or for one paper's (corpus or upload) when
+    `paper_id` is given."""
     # a getMore every 100 papers, so the cursor never idles out while a batch is embedded
     only = {} if paper_id is None else {"_id": paper_id}
-    for d in db.papers.find(only, {"title": 1, "editions": 1, "year": 1, "passages": 1}
-                            ).sort("_id").batch_size(100):
+    coll = db.uploads if paper_id and paper_id.startswith("UP") else db.papers
+    for d in coll.find(only, {"title": 1, "editions": 1, "year": 1, "owners": 1, "passages": 1}
+                       ).sort("_id").batch_size(100):
         for p in d["passages"]:
             yield d, p
 
@@ -87,7 +94,8 @@ def index_passages(client: QdrantClient, db: Db, dense: Dense, sparse: Sparse,
                 vector={"dense": dv, "sparse": models.SparseVector(indices=s[0], values=s[1])},
                 payload={"passage_id": p["id"], "paper_id": d["_id"], "first": p["first"],
                          "last": p["last"], "section": p["section"], "kind": p["kind"],
-                         "editions": d["editions"], "year": d["year"], "sha": p["sha"]})
+                         "editions": d["editions"], "year": d["year"], "sha": p["sha"],
+                         **({"owners": d["owners"]} if "owners" in d else {})})
             for (i, d, p), dv, s in zip(todo, dense(texts), sparse(texts))
         ]
         client.upsert(COLLECTION, points=points)
@@ -99,6 +107,8 @@ def prune(client: QdrantClient, db: Db, paper_id: str | None = None) -> int:
     """Delete points whose passage the database no longer holds, of one paper when `paper_id`
     is given; return how many."""
     keep = {p["id"] for _, p in _passages(db, paper_id)}
+    if paper_id is None:  # the uploads' passages too: they share the collection
+        keep |= {p["id"] for d in db.uploads.find({}, {"passages.id": 1}) for p in d["passages"]}
     only = None if paper_id is None else models.Filter(must=[models.FieldCondition(
         key="paper_id", match=models.MatchValue(value=paper_id))])
     stale, offset = [], None
@@ -127,11 +137,26 @@ def sync_editions(client: QdrantClient, db: Db) -> None:
                     key="paper_id", match=models.MatchAny(any=pids[i:i + 1000]))]))
 
 
+def set_owners(client: QdrantClient, paper_id: str, owners: list[str]) -> None:
+    """`owners` on every point of the upload `paper_id`."""
+    client.set_payload(COLLECTION, payload={"owners": owners}, points=models.Filter(must=[
+        models.FieldCondition(key="paper_id", match=models.MatchValue(value=paper_id))]))
+
+
 def search(client: QdrantClient, dense: Dense, sparse: Sparse, query: str,
-           edition: str = "personal", limit: int = 20) -> list[dict]:
-    """Dense and BM25 prefetches, each filtered to one edition, fused by reciprocal rank."""
-    only = models.Filter(must=[models.FieldCondition(
-        key="editions", match=models.MatchValue(value=edition))])
+           edition: str = "personal", limit: int = 20, viewer: str | None = None,
+           hidden: Sequence[str] = ()) -> list[dict]:
+    """Dense and BM25 prefetches fused by reciprocal rank, each over the edition's corpus points
+    but the papers in `hidden` and, given a viewer, the viewer's own upload points. The filter
+    keeps others' uploads from taking places; the guard in retrieve.candidates protects them."""
+    ed = models.FieldCondition(key="editions", match=models.MatchValue(value=edition))
+    only = models.Filter(
+        must=[ed, models.IsEmptyCondition(is_empty=models.PayloadField(key="owners"))],
+        must_not=[models.FieldCondition(key="paper_id", match=models.MatchAny(any=list(hidden)))]
+        if hidden else None)
+    if viewer is not None:
+        only = models.Filter(should=[only, models.Filter(must=[ed, models.FieldCondition(
+            key="owners", match=models.MatchValue(value=viewer))])])
     n = max(limit, 100)
     (dv,), ((si, sv),) = dense([query]), sparse([query], query=True)
     res = client.query_points(

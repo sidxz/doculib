@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 import anthropic
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -35,8 +35,10 @@ from doculib.config import (
     PRICE,
     STEP_MODELS,
     SUMMARY_MODEL,
+    USER,
+    check_viewer,
 )
-from doculib.db import Db, connect, find_paper
+from doculib.db import Db, connect
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
@@ -47,11 +49,12 @@ from doculib.retrieve import (
     paper_dict,
     real_indexer,
     real_search,
+    visible,
 )
 from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
-_ID = re.compile(r"(PMC|PMID)[0-9]+")
+_ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
 FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic.APIError,
@@ -61,6 +64,18 @@ PAGE = Path(__file__).parent / "static" / "index.html"
 MAX_PDF_BYTES = 100 * 2**20
 BUSY = "another paper is being added or removed; try again when it is done"
 log = logging.getLogger(__name__)
+
+
+def current_viewer() -> str:
+    """Who is asking: the setting DOCULIB_USER until there are logins. Checked here as at
+    start, so an id from a login will be too."""
+    try:
+        return check_viewer(USER)
+    except ValueError:
+        raise HTTPException(403, "not a valid user id") from None
+
+
+Viewer = Annotated[str, Depends(current_viewer)]
 
 
 class SupportRequest(BaseModel):
@@ -266,30 +281,31 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         return FileResponse(PAGE, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/search")
-    def search_endpoint(q: Annotated[str, Query(min_length=1)], edition: Edition = "personal",
+    def search_endpoint(q: Annotated[str, Query(min_length=1)], viewer: Viewer,
+                        edition: Edition = "personal",
                         limit: Annotated[int, Query(ge=1, le=1000)] = 20) -> dict:
         t0 = time.perf_counter()
         fn = searcher()
         t1 = time.perf_counter()
         try:
-            hits = fn(q, edition, limit)
+            hits = fn(q, edition, limit, viewer)
         except INDEX_DOWN as e:
             raise HTTPException(*failure(e)) from e
         t2 = time.perf_counter()
         results = [{"passage_id": c.passage_id, "score": c.score, "section": c.section,
                     "kind": c.kind, "lines": [c.first, c.last], "text": c.lines, "paper": c.paper}
-                   for c in candidates(hits, edition, store(), root)]
+                   for c in candidates(hits, edition, store(), root, viewer)]
         return {"query": q, "edition": edition,
                 "timing_ms": {"search": round((t2 - t1) * 1000),
                               "total": round((time.perf_counter() - t0) * 1000)},
                 "results": results}
 
     @app.get("/papers/{paper_id}")
-    def paper_endpoint(paper_id: str, edition: Edition = "personal") -> dict:
+    def paper_endpoint(paper_id: str, viewer: Viewer, edition: Edition = "personal") -> dict:
         if not _ID.fullmatch(paper_id):
             raise HTTPException(404)
         d = store()
-        r = find_paper(d, paper_id)
+        r = visible(d, paper_id, viewer)  # another user's upload is not found, not forbidden
         if r is None or edition not in r["editions"]:
             raise HTTPException(404)
         return {"meta": paper_dict(r, d.paper_meta.find_one({"_id": r["pmid"]})),
@@ -297,14 +313,14 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
 
     @app.get("/papers/{pmid}/pdf")
-    def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
+    def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
         """What we hold for paper `pmid`, before a PDF is chosen; not held up by an add."""
         try:
-            return pdf_inbox.check_pmid(pmid, db=store(), http=web())
+            return pdf_inbox.check_pmid(pmid, viewer=viewer, db=store(), http=web())
         except pdf_inbox.InboxError as e:
             raise HTTPException(e.status, e.detail) from e
 
-    async def adding(pmid: int, request: Request, anyway: list[str],
+    async def adding(pmid: int, request: Request, anyway: list[str], viewer: str,
                      step: Callable[[str], None] = lambda name: None) -> Callable[[], dict]:
         """The add, ready to run: the body read here (at most MAX_PDF_BYTES), the work for
         one_at_a_time."""
@@ -316,26 +332,28 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         kw = await run_in_threadpool(inboxing)
         read = read_pdf or pdf_inbox.read_pdf
         return lambda: one_at_a_time(lambda d: pdf_inbox.add_pdf(
-            pmid, bytes(body), anyway=frozenset(anyway), db=d, http=real["http"], read=read,
-            step=step, **kw))
+            pmid, bytes(body), viewer=viewer, anyway=frozenset(anyway), db=d, http=real["http"],
+            read=read, step=step, **kw))
 
     Anyway = Annotated[list[Literal["not_tb", "mismatch"]], Query()]
 
     @app.put("/papers/{pmid}/pdf")
     async def add_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], request: Request,
+                               viewer: Viewer,
                                anyway: Anyway = []) -> dict:  # noqa: B006 - FastAPI copies it
         """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
         user ticked "Add anyway" for."""
-        return await run_in_threadpool(await adding(pmid, request, anyway))
+        return await run_in_threadpool(await adding(pmid, request, anyway, viewer))
 
     @app.put("/papers/{pmid}/pdf/stream")
     async def add_pdf_stream(pmid: Annotated[int, PathParam(ge=1)], request: Request,
+                             viewer: Viewer,
                              anyway: Anyway = []) -> StreamingResponse:  # noqa: B006
         """As PUT /papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),
         then `done` with the answer, or `error` with a status and a detail. The add runs to the
         end even if the reader leaves."""
         events: queue.Queue[str | None] = queue.Queue()
-        work = await adding(pmid, request, anyway,
+        work = await adding(pmid, request, anyway, viewer,
                             step=lambda name: events.put(_line(event="step", step=name)))
 
         def run() -> None:
@@ -365,9 +383,9 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         return found
 
     @app.delete("/papers/{pmid}/pdf")
-    def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
+    def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
         kw = inboxing()
-        return one_at_a_time(lambda d: pdf_inbox.remove_pdf(pmid, db=d, **kw))
+        return one_at_a_time(lambda d: pdf_inbox.remove_pdf(pmid, viewer=viewer, db=d, **kw))
 
     @app.get("/models")
     def models_endpoint() -> dict:
@@ -378,18 +396,19 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL}}
 
     @app.post("/claims/support")
-    def support_endpoint(req: SupportRequest) -> dict:
+    def support_endpoint(req: SupportRequest, viewer: Viewer) -> dict:
         kw = judging()
         try:
-            j = judge(req.claim, req.edition, fresh=req.fresh, **kw, **req.models())
+            j = judge(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
+                      **req.models())
         except FAILURES as e:
             raise HTTPException(*failure(e)) from e
         return support_body(j, req, root)
 
     @app.post("/claims/support/stream")
-    def support_stream(req: SupportRequest) -> StreamingResponse:
-        events = judge_events(req.claim, req.edition, fresh=req.fresh, **judging(),
-                              **req.models())
+    def support_stream(req: SupportRequest, viewer: Viewer) -> StreamingResponse:
+        events = judge_events(req.claim, req.edition, fresh=req.fresh, viewer=viewer,
+                              **judging(), **req.models())
         return StreamingResponse(support_lines(events, req, root),
                                  media_type="application/x-ndjson")
 

@@ -297,7 +297,7 @@ def preflight(db: Db, http: httpx.Client, call: Call, search_fn: Search,
     if status["OPENROUTER_API_KEY"] == "missing" or status["anthropic"] != "ok":
         raise ExperimentError("credentials are not ready")
     claim = parse_claim(db, call, DNAN, model=REFERENCE_MODEL)
-    cands = candidates(search_fn(search_query(claim), "personal", CANDIDATES), "personal",
+    cands = candidates(search_fn(search_query(claim), "personal", CANDIDATES, None), "personal",
                        db, root)[:n]
     jev = jev_all(db, http, claim, cands, tries=5)
     out = {"claim": claim.model_dump(), "candidates": len(cands),
@@ -322,7 +322,7 @@ def prepare(specs: list[dict], run: dict, db: Db, http: httpx.Client,
             summary.append({"id": spec["id"], "error": str(e)})
             continue
         q = search_query(claim)
-        cands = candidates(search_fn(q, "personal", CANDIDATES), "personal", db, root)
+        cands = candidates(search_fn(q, "personal", CANDIDATES, None), "personal", db, root)
         t0 = time.perf_counter()
         jev = jev_all(db, http, claim, cands, tries=5)
         entry |= {"claim": claim.model_dump(), "claim_sha": claim_sha(claim), "query": q,

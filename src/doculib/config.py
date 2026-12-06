@@ -1,6 +1,7 @@
 """Paths, constants and the editions rule."""
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote_plus
@@ -8,6 +9,7 @@ from urllib.parse import quote_plus
 ROOT = Path(os.environ.get("DOCULIB_DATA", "data"))
 RAW, PAPERS = ROOT / "raw", ROOT / "papers"
 INBOX = ROOT / "inbox"  # the user's PDFs and their PubMed records, kept apart from the folders
+UPLOADS = ROOT / "uploads"  # papers read from a user's PDF, kept apart from the corpus
 TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
 PMC_FILTER = "pubmed pmc[sb]"                       # has full text in PMC
 OA_FILTER = "pubmed pmc open access[filter]"        # PMC open-access subset
@@ -47,6 +49,20 @@ MONGO_URL = setting("DOCULIB_MONGO_URL", "mongodb://doculib:"
                     + quote_plus(setting("DOCULIB_MONGO_PASSWORD", ""))
                     + "@127.0.0.1:27027/?authSource=admin")
 MONGO_DB = setting("DOCULIB_MONGO_DB", "doculib")
+_VIEWER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def check_viewer(v: str) -> str:
+    """`v`, if it can be a viewer id (and so a folder name under inbox/); else ValueError."""
+    if not _VIEWER.fullmatch(v):
+        raise ValueError(f"{v!r} is not a user id: 1 to 64 letters, digits, '-' or '_'")
+    return v
+
+
+try:  # checked at start, as the model settings are
+    USER = check_viewer(setting("DOCULIB_USER", "local"))  # the one viewer until there are logins
+except ValueError as e:
+    raise ValueError(f"DOCULIB_USER: {e}") from None
 
 
 def provider(model: str) -> Literal["anthropic", "openai"]:

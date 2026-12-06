@@ -48,11 +48,17 @@ class ICiteError(Exception):
 
 def _papers(db: Db, pmids: list[int] | None, *fields: str) -> list[tuple[dict, dict]]:
     """(paper, its paper_meta or {}) for every corpus paper, of the papers in `pmids` when
-    given; each paper with `fields` only."""
+    given, where one upload stands in for a PMID the corpus lacks (ranking metadata is per
+    PMID); each paper with `fields` only."""
     only = None if pmids is None else {"$in": [int(n) for n in pmids]}
     meta = {m["_id"]: m for m in db.paper_meta.find({} if only is None else {"_id": only})}
-    return [(d, meta.get(d["pmid"], {})) for d in db.papers.find(
-        {} if only is None else {"pmid": only}, {"pmid": 1, **dict.fromkeys(fields, 1)})]
+    proj = {"pmid": 1, **dict.fromkeys(fields, 1)}
+    docs = list(db.papers.find({} if only is None else {"pmid": only}, proj))
+    if only is not None:
+        held = {d["pmid"] for d in docs}
+        docs += {d["pmid"]: d for d in db.uploads.find({"pmid": only}, proj)
+                 if d["pmid"] not in held}.values()
+    return [(d, meta.get(d["pmid"], {})) for d in docs]
 
 
 def _store(db: Db, rows: list[tuple[int, dict]]) -> None:

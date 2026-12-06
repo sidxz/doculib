@@ -2,8 +2,8 @@ import shutil
 
 from conftest import REC, mongo_db
 
-from doculib.db import put_paper, rebuild
-from doculib.folders import build_paper, build_pdf_paper
+from doculib.db import copy_for, put_paper, rebuild, uploads_of
+from doculib.folders import build_paper, build_upload
 from doculib.jats import Block
 
 
@@ -53,11 +53,31 @@ def test_put_paper_replaces_one_and_drops_a_gone_folder(tmp_path):
     for r in (REC, REC | {"pmid": 222}):
         build_paper(r, None, None, papers)
     rebuild(db, papers)
-    build_pdf_paper(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], {}, papers)
-    assert put_paper(db, "PMID111", papers) == 2  # the abstract and the body
-    assert db.papers.find_one("PMID111")["source"] == "pdf"
+    build_paper(REC | {"title": "Another title."}, None, None, papers)
+    assert put_paper(db, "PMID111", papers) == 1
+    assert db.papers.find_one("PMID111")["title"] == "Another title."
     assert db.papers.count_documents({}) == 2
     assert len(db.papers.find_one("PMID222")["passages"]) == 1
     shutil.rmtree(papers / "PMID111")
     assert put_paper(db, "PMID111", papers) == 0
     assert db.papers.find_one("PMID111") is None
+
+
+def test_put_paper_keeps_an_upload_in_uploads_with_its_owners(tmp_path):
+    papers, db = tmp_path / "papers", mongo_db(tmp_path)
+    build_paper(REC, None, None, papers)
+    rebuild(db, papers)
+    extra = {"owners": ["local"], "pdf_shas": ["ab"], "anyway": ["mismatch"], "added_at": "t",
+             "was_abstract": True}
+    uid = build_upload(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], extra,
+                       papers)
+    assert put_paper(db, uid, papers) == 2  # the abstract and the body
+    rec = db.uploads.find_one(uid)
+    assert {k: rec[k] for k in extra} == extra and rec["content_sha"].startswith(uid[-12:])
+    assert rec["source"] == "pdf" and db.papers.count_documents({}) == 1
+    assert copy_for(db, 111, "local")["_id"] == uid and "passages" not in copy_for(db, 111, "local")
+    assert copy_for(db, 111, "bob") is None and copy_for(db, 222, "local") is None
+    assert [u["_id"] for u in uploads_of(db, "local")] == [uid] and uploads_of(db, "bob") == []
+    assert {"pmid_1", "owners_1"} <= set(db.uploads.index_information())
+    shutil.rmtree(tmp_path / "uploads" / uid)
+    assert put_paper(db, uid, papers) == 0 and db.uploads.find_one(uid) is None

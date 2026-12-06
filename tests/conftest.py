@@ -28,6 +28,7 @@ os.environ["DOCULIB_MONGO_DB"] = "doculib_test_default"  # never the live databa
 os.environ.pop("DOCULIB_CLAIM_MODEL", None)
 os.environ.pop("DOCULIB_JUDGE_MODEL", None)
 os.environ.pop("DOCULIB_SUMMARY_MODEL", None)
+os.environ.pop("DOCULIB_USER", None)  # the viewer is "local"
 # fake keys: a judge's key check passes, and no real key can reach a model from a test
 os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
@@ -186,7 +187,7 @@ def claims_app(tiny_corpus, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     def make(**kw):
-        return create_app(**{"search_fn": lambda q, e, n: [HIT], "db": db, "root": papers,
+        return create_app(**{"search_fn": lambda q, e, n, v: [HIT], "db": db, "root": papers,
                              "call": FakeClaude(answer), "http": keeping_jev()} | kw)
 
     return make
@@ -202,7 +203,7 @@ def three_passages(tmp_path, monkeypatch):
 
     def events(call):
         return judge_events("Is DnaN a target?", "personal", db=db,
-                            search_fn=lambda q, e, n: hits_on(111, 222, 333), http=keeping_jev(),
+                            search_fn=lambda q, e, n, v: hits_on(111, 222, 333), http=keeping_jev(),
                             call=call, root=papers)
 
     return papers, db, events

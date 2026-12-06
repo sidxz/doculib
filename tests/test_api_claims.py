@@ -230,14 +230,14 @@ def test_bad_requests_are_rejected_before_any_call(claims_app):
 
 def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
     papers, db = corpus(tmp_path / "two", REC, REC | {"pmid": 222})
-    app = claims_app(search_fn=lambda q, e, n: hits_on(111, 222), db=db, root=papers)
+    app = claims_app(search_fn=lambda q, e, n, v: hits_on(111, 222), db=db, root=papers)
     r = TestClient(app).post("/claims/support", json=ASK | {"limit": 1}).json()
     assert len(r["supports"]) == 1 and r["counts"]["supports"] == 2
 
 
 
 def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, caplog):
-    def search(q, edition, limit):
+    def search(q, edition, limit, viewer):
         raise Exception("boom")  # noqa: TRY002 - any failure outside the mapped classes
 
     events = lines(TestClient(claims_app(search_fn=search)), ASK)
@@ -311,7 +311,7 @@ def test_jevs_organism_answer_shows_only_when_the_claim_names_one(claims_app, ti
     ResponseHandlingException(httpx.ConnectError("connection refused")),
     UnexpectedResponse(500, "Internal Server Error", b"", httpx.Headers())])
 def test_a_search_index_that_does_not_answer_is_a_503_that_says_what_to_start(claims_app, down):
-    def search(q, edition, limit):
+    def search(q, edition, limit, viewer):
         raise down
 
     detail = "the search index is not reachable; start the doculib-qdrant container"
@@ -366,7 +366,7 @@ def _flagging(p):
 @pytest.mark.parametrize("ask,want", [(True, True), (False, False), (None, False)])
 def test_the_stream_rereads_flagged_passages_only_when_asked(claims_app, full_corpus, ask, want):
     papers, db = full_corpus
-    c = TestClient(claims_app(search_fn=lambda q, e, n: [BODY_HIT], db=db, root=papers,
+    c = TestClient(claims_app(search_fn=lambda q, e, n, v: [BODY_HIT], db=db, root=papers,
                               call=FakeClaude(_flagging)))
     body = ASK if ask is None else ASK | {"reread_flagged": ask}  # off unless asked
     events = lines(c, body)

@@ -10,7 +10,7 @@ PAGE = Path(__file__).parent.parent / "src" / "doculib" / "static" / "index.html
 
 
 def test_the_page_is_served(tmp_path):
-    r = TestClient(create_app(lambda q, e, n: [], mongo_db(tmp_path), tmp_path)).get("/")
+    r = TestClient(create_app(lambda q, e, n, v: [], mongo_db(tmp_path), tmp_path)).get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     for hook in ('id="claim"', "/claims/support/stream", "/claims/summarize", 'role="tab"'):
         assert hook in r.text

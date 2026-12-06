@@ -10,7 +10,7 @@ import httpx
 
 from doculib.api import SupportRequest, support_body
 from doculib.claims import Claim, claim_key, claim_prompt_sha, claim_sha
-from doculib.config import JUDGE_MODEL, MONGO_DB, MONGO_URL, PAPERS
+from doculib.config import JUDGE_MODEL, MONGO_DB, MONGO_URL, PAPERS, USER
 from doculib.db import Db, connect
 from doculib.decisions import get
 from doculib.judge import judge
@@ -77,7 +77,7 @@ def capture(texts: list[tuple[str, str]], *, db: Db, search_fn: Search, root: Pa
                         with closing(_blocked_http()) as http:
                             j = judge(text, "personal", db=db, search_fn=search_fn, http=http,
                                       call=_blocked, model=jm, claim_model=cm, reread=rr,
-                                      root=root)
+                                      root=root, viewer=USER)  # as the server asks
                         req = SupportRequest(claim=text, claim_model=cm, judge_model=jm,
                                              reread_flagged=rr)
                         line["answer"] = normalize(support_body(j, req, root))

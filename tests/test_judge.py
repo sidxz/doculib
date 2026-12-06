@@ -44,7 +44,7 @@ def world(tiny_corpus, monkeypatch):
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
     def run(edition="personal", fn=judge, **kw):
-        return fn(TEXT, edition, db=db, search_fn=lambda q, e, n: [HIT], http=http,
+        return fn(TEXT, edition, db=db, search_fn=lambda q, e, n, v: [HIT], http=http,
                   call=w["fake"], root=papers, **kw)
 
     w["run"] = run
@@ -260,7 +260,7 @@ def paper_world(full_corpus, monkeypatch):
     w["fake"] = FakeClaude(reply)
 
     def run(fn=judge_events, call=None, **kw):
-        return fn(TEXT, "personal", db=db, search_fn=lambda q, e, n: [BODY_HIT],
+        return fn(TEXT, "personal", db=db, search_fn=lambda q, e, n, v: [BODY_HIT],
                   http=keeping_jev(), call=call or w["fake"], root=papers, drop=None, **kw)
 
     w["run"] = run

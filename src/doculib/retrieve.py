@@ -7,11 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from doculib.config import PAPERS, QDRANT_URL
-from doculib.db import Db
+from doculib.db import Db, uploads_of
 from doculib.folders import read_lines
 from doculib.rank import design_from_types
 
-Search = Callable[[str, str, int], list[dict]]
+Search = Callable[[str, str, int, str | None], list[dict]]  # (query, edition, limit, viewer)
 
 
 @dataclass(frozen=True)
@@ -41,11 +41,29 @@ def paper_dict(doc: dict, meta: dict | None) -> dict:
             "citations": (meta or {}).get("citations")}
 
 
-def candidates(hits: list[dict], edition: str, db: Db, root: Path = PAPERS) -> list[Candidate]:
-    """Hits the database backs, in the edition, whose text still matches its sha; in hit
-    order."""
+def _visible(db: Db, pids: list[str], viewer: str | None) -> dict[str, dict]:
+    """The records of the papers in `pids` that `viewer` may see: a corpus paper always, an
+    upload only when `viewer` is one of its owners. With no viewer, the corpus only."""
+    ups = [p for p in pids if p.startswith("UP")]
+    docs = list(db.papers.find({"_id": {"$in": [p for p in pids if not p.startswith("UP")]}}))
+    if viewer is not None and ups:
+        docs += db.uploads.find({"_id": {"$in": ups}, "owners": viewer})
+    return {d["_id"]: d for d in docs}
+
+
+def visible(db: Db, pid: str, viewer: str | None) -> dict | None:
+    """Paper `pid`'s record if `viewer` may see it, else None: the one rule every route that
+    reads a paper follows."""
+    return _visible(db, [pid], viewer).get(pid)
+
+
+def candidates(hits: list[dict], edition: str, db: Db, root: Path = PAPERS,
+               viewer: str | None = None) -> list[Candidate]:
+    """Hits on papers `viewer` may see, the database backs, in the edition, whose folder is
+    still there and whose text still matches its sha; in hit order. What the index says about
+    owners is never trusted."""
     pids = list({h["passage_id"].partition(":")[0] for h in hits})  # <paper id>:<first>-<last>
-    docs = list(db.papers.find({"_id": {"$in": pids}}))
+    docs = list(_visible(db, pids, viewer).values())
     pmids = list({d["pmid"] for d in docs})
     meta = {m["_id"]: m for m in db.paper_meta.find({"_id": {"$in": pmids}})}
     passages = {p["id"]: (p, d) for d in docs for p in d["passages"]}
@@ -54,7 +72,10 @@ def candidates(hits: list[dict], edition: str, db: Db, root: Path = PAPERS) -> l
         p, d = passages.get(h["passage_id"], (None, None))
         if p is None or edition not in d["editions"]:
             continue  # the vector index is ahead of or behind the database: never serve it
-        lines = read_lines(h["paper_id"], h["first"], h["last"], root)
+        try:
+            lines = read_lines(h["paper_id"], h["first"], h["last"], root)
+        except FileNotFoundError:
+            continue  # an upload removed since the search
         sha = hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16]  # passages.py's formula
         if sha != p["sha"]:
             continue  # the text on disk is not the text the database recorded
@@ -83,22 +104,31 @@ def _load() -> dict:
 
 
 def real_search(db: Db) -> Search:
-    """Plan 1's hybrid search."""
+    """Plan 1's hybrid search, over the corpus and the viewer's own uploads; the abstract of a
+    paper the viewer has a copy of is left out."""
     from doculib.index import search
 
     r = _load()
-    return lambda q, edition, limit: search(r["client"], r["dense"], r["sparse"], q, edition, limit)
+
+    def run(q: str, edition: str, limit: int, viewer: str | None) -> list[dict]:
+        hidden = [] if viewer is None else [f"PMID{u['pmid']}" for u in uploads_of(db, viewer)]
+        return search(r["client"], r["dense"], r["sparse"], q, edition, limit, viewer, hidden)
+
+    return run
 
 
 def real_indexer() -> Indexer:
-    """Index one paper's passages, then drop its points the database no longer holds."""
-    from doculib.index import index_passages, prune
+    """Index one paper's passages, then drop its points the database no longer holds; an
+    upload's points then get its owners."""
+    from doculib.index import index_passages, prune, set_owners
 
     r = _load()
 
     def index_one(db: Db, pid: str, root: Path) -> int:
         n = index_passages(r["client"], db, r["dense"], r["sparse"], root, paper_id=pid)
         prune(r["client"], db, paper_id=pid)
+        if pid.startswith("UP") and (u := db.uploads.find_one({"_id": pid}, {"owners": 1})):
+            set_owners(r["client"], pid, u["owners"])
         return n
 
     return index_one

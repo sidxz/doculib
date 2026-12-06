@@ -1,5 +1,5 @@
-"""The user's own PDFs: read one with Docling, check it is the paper its PMID names, turn it
-into a paper folder, and take it out again."""
+"""A user's own PDFs: read one with Docling, check it is the paper its PMID names, turn it
+into an upload that user alone sees, apart from the corpus, and take it out again."""
 
 import hashlib
 import itertools
@@ -17,9 +17,9 @@ from pathlib import Path
 
 import httpx
 
-from doculib.config import INBOX, PAPERS
-from doculib.db import Db, corpus_by_pmid, put_paper
-from doculib.folders import build_paper, build_pdf_paper, read_meta
+from doculib.config import INBOX, PAPERS, check_viewer
+from doculib.db import Db, copy_for, corpus_by_pmid, put_paper
+from doculib.folders import build_upload, paper_dir, read_meta
 from doculib.jats import Block
 from doculib.meta import classify_designs, fetch_citations
 from doculib.pubmed import efetch, parse_records
@@ -269,9 +269,10 @@ def read_pdf(path: Path, timeout: float = READ_TIMEOUT) -> list[Item]:
         raise Unreadable(str(e).strip().splitlines()[-1].split(": ", 1)[-1]) from None
 
 
-def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path) -> dict:
-    """Citation count and study design for one paper; a service that fails is logged and left
-    for the next metadata pass. Says which of the two the paper now has."""
+def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]) -> dict:
+    """Citation count and study design for one paper (PubMed types `types`); a service that
+    fails is logged and left for the next metadata pass. Says which of the two the paper now
+    has."""
     for name, fetch in (("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid])),
                         ("design", lambda: classify_designs(db, http, root=root, max_usd=0.01,
                                                             workers=1, pmids=[pmid]))):
@@ -280,7 +281,6 @@ def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path) -> dict:
         except Exception:  # the paper is added either way
             log.exception("inbox: %s for PMID %s", name, pmid)
     m = db.paper_meta.find_one({"_id": pmid}) or {}
-    types = corpus_by_pmid(db, pmid)["pub_types"]
     return {"citations": m.get("citations") is not None,
             "design": m.get("design") is not None or design_from_types(types) is not None}
 
@@ -293,14 +293,17 @@ def _record(http: httpx.Client, pmid: int) -> dict | None:
         raise InboxError(502, "PubMed did not answer; try again in a minute") from e
 
 
-def check_pmid(pmid: int, *, db: Db, http: httpx.Client) -> dict:
-    """What we hold for `pmid`, before any PDF is chosen. PubMed is asked only about a PMID the
-    corpus does not have, for its title (so a mistyped PMID shows) and the TB rule."""
+def check_pmid(pmid: int, *, viewer: str, db: Db, http: httpx.Client) -> dict:
+    """What `viewer` may see we hold for `pmid`, before any PDF is chosen; another user's copy
+    is never mentioned. PubMed is asked only about a PMID neither the corpus nor the viewer has,
+    for its title (so a mistyped PMID shows) and the TB rule."""
     row = corpus_by_pmid(db, pmid)
     if row and row["has_fulltext"]:
         return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
-                "source": row["source"], "removable": row["source"] == "pdf",
-                "title": row["title"]}
+                "source": row["source"], "removable": False, "title": row["title"]}
+    if own := copy_for(db, pmid, viewer):
+        return {"outcome": "already_full_text", "pmid": pmid, "id": own["id"], "source": "pdf",
+                "removable": True, "title": own["title"]}
     if row:
         return {"outcome": "abstract_only", "pmid": pmid, "id": row["id"], "title": row["title"]}
     rec = _record(http, pmid)
@@ -312,27 +315,35 @@ def check_pmid(pmid: int, *, db: Db, http: httpx.Client) -> dict:
 STEPS = ("pubmed", "read", "match", "index", "ranking")  # add_pdf's steps, in order
 
 
-def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
+def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = frozenset(),
             db: Db, http: httpx.Client, indexer: Indexer,
             read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX,
             step: Callable[[str], None] = lambda name: None) -> dict:
-    """Add the paper PMID `pmid` from the user's PDF, or say why not. `anyway` names the
-    refusals the user ticked "Add anyway" for, each on its own: "not_tb" and "mismatch".
-    `step(name)` is called as each of STEPS starts, for a page that shows progress."""
+    """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only `viewer` sees, or say why
+    not; the corpus is never changed. `anyway` names the refusals the user ticked "Add anyway"
+    for, each on its own: "not_tb" and "mismatch". `step(name)` is called as each of STEPS
+    starts, for a page that shows progress. Writes the folder, then the record, then the
+    points: an add that stopped between them is finished by adding again."""
+    inbox = inbox / check_viewer(viewer)  # a path is never made from an unchecked id
     if not pdf.startswith(b"%PDF"):
         raise InboxError(415, "the file is not a PDF")
     row = corpus_by_pmid(db, pmid)
     if row and row["has_fulltext"]:
-        if row["source"] == "pdf":  # finishes an add whose indexing failed; points kept
-            indexer(db, row["id"], root)
         return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
-                "source": row["source"], "removable": row["source"] == "pdf"}
+                "source": row["source"], "removable": False}
+    if own := copy_for(db, pmid, viewer):
+        indexer(db, own["id"], root)  # finishes an add whose indexing failed; points kept
+        return {"outcome": "already_full_text", "pmid": pmid, "id": own["id"], "source": "pdf",
+                "removable": True}
     step("pubmed")
     rec = _record(http, pmid)
     if rec is None:
         return {"outcome": "unknown_pmid", "pmid": pmid}
-    if row is None and not is_tb(rec) and "not_tb" not in anyway:
-        return {"outcome": "not_tb", "pmid": pmid, "title": rec["title"]}
+    passed = set()  # the refusals this PDF is added past
+    if row is None and not is_tb(rec):
+        if "not_tb" not in anyway:
+            return {"outcome": "not_tb", "pmid": pmid, "title": rec["title"]}
+        passed.add("not_tb")
 
     step("read")
     inbox.mkdir(parents=True, exist_ok=True)
@@ -348,49 +359,45 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
             return {"outcome": "no_text", "pmid": pmid}
         step("match")
         text = first_pages(items)
-        if "mismatch" not in anyway and not matches(rec, text):
-            return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
-                    "first_lines": [x for x in (y.strip() for y in text.splitlines()) if x][:10]}
+        if not matches(rec, text):
+            if "mismatch" not in anyway:
+                return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
+                        "first_lines": [x for x in (y.strip() for y in text.splitlines())
+                                        if x][:10]}
+            passed.add("mismatch")
         pending.replace(inbox / f"{pmid}.pdf")
     finally:
         pending.unlink(missing_ok=True)
     step("index")
     (inbox / f"{pmid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-    pid = build_pdf_paper(rec, blocks, {"pdf_sha256": hashlib.sha256(pdf).hexdigest(),
-                                        "added_at": datetime.now(UTC).isoformat(),
-                                        "was_abstract": row is not None}, root)
+    pid = build_upload(rec, blocks, {"owners": [viewer],
+                                     "pdf_shas": [hashlib.sha256(pdf).hexdigest()],
+                                     "anyway": sorted(passed),
+                                     "added_at": datetime.now(UTC).isoformat(),
+                                     "was_abstract": row is not None}, root)
     n = put_paper(db, pid, root)
     indexer(db, pid, root)
     step("ranking")
     return {"outcome": "added", "pmid": pmid, "id": pid, "title": rec["title"],
             "was_abstract": row is not None, "lines": read_meta(pid, root)["n_lines"],
-            "passages": n, "ranking": _ranking(db, http, pmid, root)}
+            "passages": n, "ranking": _ranking(db, http, pmid, root, rec["pub_types"])}
 
 
-def remove_pdf(pmid: int, *, db: Db, indexer: Indexer, root: Path = PAPERS,
+def remove_pdf(pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS,
                inbox: Path = INBOX) -> dict:
-    """Take out a paper added from a PDF: back to its abstract if it was abstract-only before,
-    gone if it was new. The PDF and its record stay in the inbox. Safe to repeat: a remove that
-    failed partway is finished by the next one."""
-    row = corpus_by_pmid(db, pmid)
-    if row is None:
-        raise InboxError(404, f"PMID {pmid} is not in the corpus")
-    if row["source"] != "pdf":
+    """Take out `viewer`'s upload of paper `pmid`: its folder, then its record, then its points;
+    a remove that stopped between them is finished by the next one. The corpus was never
+    changed, so an abstract-only paper is back as it was; the PDF and its record stay in the
+    inbox."""
+    own = copy_for(db, pmid, viewer)
+    if own is None:
+        if corpus_by_pmid(db, pmid) is None:
+            raise InboxError(404, f"PMID {pmid} is not in the corpus")
         raise InboxError(409, "only a paper added from a PDF can be removed")
-    pid = row["id"]
-    folder = root / pid
-    meta = read_meta(pid, root) if (folder / "meta.json").exists() else {}
-    if meta.get("source") == "pdf":  # else an earlier remove changed the folder and then failed
-        saved = inbox / f"{pmid}.json"
-        if meta.get("was_abstract") and not saved.exists():
-            raise InboxError(409, f"the PubMed record kept with the PDF ({saved.name} in the "
-                                  "inbox) is missing, so the abstract cannot be put back; "
-                                  "nothing was changed")
-        record = json.loads(saved.read_text(encoding="utf-8")) if meta.get("was_abstract") else None
+    pid = own["id"]
+    if (folder := paper_dir(pid, root)).exists():
         shutil.rmtree(folder)
-        if record:
-            build_paper(record, None, None, root)
     put_paper(db, pid, root)
     indexer(db, pid, root)
     return {"outcome": "removed", "pmid": pmid, "id": pid,
-            "now": "abstract" if (folder / "meta.json").exists() else "gone"}
+            "now": "abstract" if corpus_by_pmid(db, pmid) else "gone"}

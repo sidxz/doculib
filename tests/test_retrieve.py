@@ -2,7 +2,7 @@ from conftest import HIT, REC
 
 from doculib.db import rebuild
 from doculib.folders import build_paper
-from doculib.retrieve import candidates
+from doculib.retrieve import candidates, visible
 
 
 def test_candidates_keep_only_backed_hits_in_the_edition(tiny_corpus):
@@ -49,3 +49,13 @@ def test_rebuild_keeps_the_ranking_metadata(tiny_corpus):
     db.paper_meta.insert_one({"_id": 111, "design": "animal", "design_p": 0.8, "citations": 7})
     rebuild(db, papers)
     assert [(m["design"], m["citations"]) for m in db.paper_meta.find()] == [("animal", 7)]
+
+
+def test_a_viewer_sees_the_corpus_and_its_own_uploads_only(tiny_corpus):
+    _, db = tiny_corpus
+    up = "UP111-0123456789ab"
+    db.uploads.insert_one({"_id": up, "owners": ["local", "carol"]})
+    assert visible(db, "PMID111", None)["_id"] == visible(db, "PMID111", "bob")["_id"] == "PMID111"
+    assert visible(db, up, "local")["_id"] == visible(db, up, "carol")["_id"] == up
+    assert visible(db, up, "bob") is None and visible(db, up, None) is None
+    assert visible(db, "PMID222", "local") is None

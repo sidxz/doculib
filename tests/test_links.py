@@ -104,7 +104,7 @@ def test_a_pmid_outside_the_corpus_has_no_link(tiny_corpus):
 
 def test_the_endpoint_answers_with_the_link_or_404(tmp_path):
     papers, db = corpus(tmp_path, REC | {"pmcid": "PMC123"})
-    c = TestClient(create_app(lambda q, e, n: [], db, papers, http=httpx.Client(
+    c = TestClient(create_app(lambda q, e, n, v: [], db, papers, http=httpx.Client(
         transport=httpx.MockTransport(lambda r: httpx.Response(404)))))
     assert c.get("/papers/111/pdf-link").json() == {
         "pmid": 111, "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/", "source": "pmc"}

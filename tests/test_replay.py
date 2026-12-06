@@ -25,7 +25,7 @@ def test_stored_texts_from_claim_decisions(tmp_path):
 def _first(three_passages):
     papers, db, _ = three_passages
     fake = FakeClaude(answer)
-    j = judge("Is DnaN a target?", "personal", db=db, search_fn=lambda q, e, n: hits_on(111, 222, 333),
+    j = judge("Is DnaN a target?", "personal", db=db, search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
               http=keeping_jev(), call=fake, root=papers)
     body = support_body(j, SupportRequest(claim="Is DnaN a target?"), papers)
     return papers, db, body
@@ -46,7 +46,7 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
     papers, db, body = _first(three_passages)
     calls = db.calls.count_documents({})
     out = tmp_path / "out.jsonl"
-    n = capture([("Is DnaN a target?", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n: hits_on(111, 222, 333),
+    n = capture([("Is DnaN a target?", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
                 root=papers, out=out)
     lines = [json.loads(x) for x in out.read_text().splitlines()]
     assert n == len(lines) == 2  # reread False and True
@@ -56,10 +56,18 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
     assert db.calls.count_documents({}) == calls
 
 
+def test_capture_asks_as_the_server_does(three_passages, tmp_path):
+    papers, db, _ = _first(three_passages)
+    seen = set()
+    capture([("Is DnaN a target?", CLAIM_MODEL)], db=db, root=papers, out=tmp_path / "out.jsonl",
+            search_fn=lambda q, e, n, v: seen.add(v) or hits_on(111, 222, 333))
+    assert seen == {"local"}  # its uploads are in the answers the server gives
+
+
 def test_capture_unstored_claim(three_passages, tmp_path):
     papers, db, _ = three_passages
     out = tmp_path / "out.jsonl"
-    capture([("Never typed.", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n: [], root=papers,
+    capture([("Never typed.", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n, v: [], root=papers,
             out=out)
     assert json.loads(out.read_text())["error"] == "claim not stored"
 

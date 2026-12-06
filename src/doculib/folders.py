@@ -1,5 +1,6 @@
 """Sentence splitting, and each paper as a folder: meta.json, content.lines, sections.json."""
 
+import hashlib
 import json
 import re
 import shutil
@@ -12,7 +13,7 @@ _ABBR = {"fig", "figs", "al", "vs", "ca", "cf", "no", "nos", "ref", "refs", "eq"
          "dr", "prof", "sp", "spp", "subsp", "var", "approx", "resp", "vol", "suppl", "ed", "eds"}
 _BREAK = re.compile(r"([.?!][\"')\]]*)\s+(?=[\"'(\[]*[A-Z0-9])")
 _INITIALS = re.compile(r"(?:[A-Za-z]\.)+[A-Za-z]?")  # i.e  e.g  U.S
-_ID = re.compile(r"(PMC|PMID)[0-9]+")
+_ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
 
 
 def split_sentences(text: str) -> list[str]:
@@ -35,10 +36,20 @@ def split_sentences(text: str) -> list[str]:
 
 
 def paper_dir(pid: str, root: Path = PAPERS) -> Path:
-    """The one place that knows the folder layout. Refuses anything that is not a paper id."""
+    """The one place that knows the folder layout: an upload (UP...) beside the corpus, under
+    uploads/. Refuses anything that is not a paper id."""
     if not _ID.fullmatch(pid):
         raise ValueError(f"not a paper id: {pid!r}")
-    return root / pid
+    return root.parent / "uploads" / pid if pid.startswith("UP") else root / pid
+
+
+def _content_sha(lines: list[str]) -> str:
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def upload_id(pmid: int, lines: list[str]) -> str:
+    """An upload's copy id: the same text under the same PMID always gets the same id."""
+    return f"UP{pmid}-{_content_sha(lines)[:12]}"
 
 
 def _lines(b: Block) -> list[str]:
@@ -66,23 +77,32 @@ def _with_front(record: dict, blocks: list[Block]) -> list[Block]:
     return blocks
 
 
-def _write(meta: dict, blocks: list[Block], root: Path) -> str:
-    """The folder for meta["id"]: content.lines, sections.json, then meta.json (with n_lines)."""
+def _layout(blocks: list[Block]) -> tuple[list[str], list[dict]]:
+    """The paper's lines, and its sections as line ranges."""
     lines, sections = [], []
     for b in blocks:
         if new := _lines(b):
             sections.append({"kind": b.kind, "section": list(b.section), "label": b.label,
                              "first": len(lines) + 1, "last": len(lines) + len(new)})
             lines += new
+    return lines, sections
+
+
+def _put_meta(d: Path, meta: dict) -> None:
+    tmp = d / "meta.json.tmp"
+    tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(d / "meta.json")
+
+
+def _write(meta: dict, lines: list[str], sections: list[dict], root: Path) -> str:
+    """The folder for meta["id"]: content.lines, sections.json, then meta.json (with n_lines)."""
     meta = meta | {"n_lines": len(lines)}
     d = paper_dir(meta["id"], root)
     d.mkdir(parents=True, exist_ok=True)
     (d / "meta.json").unlink(missing_ok=True)  # incomplete until the new one lands
     (d / "content.lines").write_text("".join(x + "\n" for x in lines), encoding="utf-8")
     (d / "sections.json").write_text(json.dumps(sections), encoding="utf-8")
-    tmp = d / "meta.json.tmp"
-    tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(d / "meta.json")
+    _put_meta(d, meta)
     return meta["id"]
 
 
@@ -93,16 +113,13 @@ def _record_meta(record: dict) -> dict:
 
 def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
                 root: Path = PAPERS) -> str:
-    """Write the paper's folder (meta.json last) and return its id. An abstract-only build
-    leaves a folder read from the user's PDF as it is."""
+    """Write the paper's corpus folder (meta.json last) and return its id."""
     full = pmc_meta is not None and blocks is not None
     if full:
         pid, source = record["pmcid"], "pmc"
         blocks = _with_front(record, blocks)
     else:
         pid, source, pmc_meta = f"PMID{record['pmid']}", "pubmed", {}
-        if (paper_dir(pid, root) / "meta.json").exists() and read_meta(pid, root)["source"] == "pdf":
-            return pid
         blocks = [Block("title", (), record["title"]), *_abstract_blocks(record["abstract"])]
 
     is_manuscript = bool(pmc_meta.get("is_manuscript"))
@@ -114,22 +131,33 @@ def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
         or "Retracted Publication" in record["pub_types"],
         "version": pmc_meta.get("version"),
         "editions": editions_for(license_code, source, is_manuscript),
-    }, blocks, root)
+    }, *_layout(blocks), root)
 
     if full and (old := paper_dir(f"PMID{record['pmid']}", root)).exists():
-        shutil.rmtree(old)  # this record was abstract-only, or read from a PDF, on an earlier run
+        shutil.rmtree(old)  # this record was abstract-only on an earlier run
     return pid
 
 
-def build_pdf_paper(record: dict, blocks: list[Block], extra: dict, root: Path = PAPERS) -> str:
-    """The folder PMID<n> for a paper read from the user's PDF: full text, personal only, the
-    title and abstract from the PubMed record, then `blocks`; `extra` joins meta.json."""
+def build_upload(record: dict, blocks: list[Block], extra: dict, root: Path = PAPERS) -> str:
+    """The folder uploads/<copy id> for a paper read from a user's PDF, and its id: full text,
+    personal only, the title and abstract from the PubMed record, then `blocks`. `extra` (owners,
+    pdf_shas, anyway, added_at, was_abstract) joins meta.json, with content_sha, the hash of the
+    lines the copy id starts with."""
+    lines, sections = _layout(_with_front(record, blocks))
     return _write({
-        "id": f"PMID{record['pmid']}", **_record_meta(record), "source": "pdf",
+        "id": upload_id(record["pmid"], lines), **_record_meta(record), "source": "pdf",
         "has_fulltext": True, "license_code": None, "is_manuscript": False,
         "is_retracted": "Retracted Publication" in record["pub_types"], "version": None,
-        "editions": editions_for(None, "pdf", False), **extra,
-    }, _with_front(record, blocks), root)
+        "editions": editions_for(None, "pdf", False),
+        "content_sha": _content_sha(lines), **extra,
+    }, lines, sections, root)
+
+
+def update_meta(pid: str, root: Path = PAPERS, **fields) -> dict:
+    """meta.json with `fields` set, replaced whole (never half written); returns it."""
+    meta = read_meta(pid, root) | fields
+    _put_meta(paper_dir(pid, root), meta)
+    return meta
 
 
 def read_meta(pid: str, root: Path = PAPERS) -> dict:

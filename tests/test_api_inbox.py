@@ -11,11 +11,12 @@ from qdrant_client import QdrantClient
 from test_index import PMC, dense, sparse
 
 from doculib.api import create_app
-from doculib.db import find_paper, rebuild
+from doculib.db import rebuild
 from doculib.folders import build_paper, read_meta
 from doculib.inbox import STEPS, Unreadable
-from doculib.index import ensure_collection, index_passages, prune
+from doculib.index import ensure_collection, index_passages
 from doculib.jats import parse_jats
+from doculib.retrieve import real_indexer
 
 PDF = b"%PDF-1.7\n" + b"0" * 100
 BODY = "the cells grew slowly in the medium and " * 45  # 360 words of prose
@@ -75,7 +76,8 @@ def by_doi(path: Path) -> list[dict]:  # the PDF carries its own paper's DOI
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """PMID111 abstract-only and PMC999 (PMID 222) in full, both indexed; `make(**kw)` builds the
-    app with these fakes; `points(pid)` lists a paper's passage ids in Qdrant."""
+    app with these fakes and the real indexer, acting for "local", whose PDFs are in `mine`;
+    `points(pid)` lists a paper's passage ids in Qdrant."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")  # retries, rate limits
     papers, db, inbox = tmp_path / "papers", mongo_db(tmp_path), tmp_path / "inbox"
@@ -86,15 +88,13 @@ def world(tmp_path, monkeypatch):
     client = QdrantClient(":memory:")
     ensure_collection(client)
     index_passages(client, db, dense, sparse, papers)
-
-    def indexer(d, pid, root):
-        n = index_passages(client, d, dense, sparse, root, paper_id=pid)
-        prune(client, d, paper_id=pid)
-        return n
+    monkeypatch.setattr("doculib.retrieve._real", {"client": client, "dense": dense,
+                                                   "sparse": sparse})
+    indexer = real_indexer()
 
     def make(read=by_doi, http=None, index=indexer):
         return TestClient(create_app(
-            lambda q, e, n: [], db, papers, call=FakeClaude(answer), http=http or web(),
+            lambda q, e, n, v: [], db, papers, call=FakeClaude(answer), http=http or web(),
             indexer=index, read_pdf=read, inbox=inbox))
 
     def points(pid):
@@ -102,10 +102,11 @@ def world(tmp_path, monkeypatch):
                       if p.payload["paper_id"] == pid)
 
     def rows(pid):
-        return sorted(p["id"] for p in (find_paper(db, pid) or {"passages": []})["passages"])
+        rec = db.papers.find_one(pid) or db.uploads.find_one(pid) or {"passages": []}
+        return sorted(p["id"] for p in rec["passages"])
 
-    return {"make": make, "papers": papers, "db": db, "inbox": inbox, "points": points,
-            "rows": rows}
+    return {"make": make, "papers": papers, "db": db, "inbox": inbox, "mine": inbox / "local",
+            "uploads": tmp_path / "uploads", "points": points, "rows": rows}
 
 
 def put(app, pmid, body=PDF, anyway=()):
@@ -121,22 +122,26 @@ def test_a_pdf_turns_an_abstract_only_paper_into_full_text(world):
     r = put(world["make"](), 111)
     assert r.status_code == 200
     out = r.json()
-    assert out["outcome"] == "added" and out["id"] == "PMID111" and out["was_abstract"] is True
+    uid = out["id"]  # an upload, for its uploader; the corpus keeps the abstract
+    assert out["outcome"] == "added" and uid.startswith("UP111-") and out["was_abstract"] is True
     assert out["ranking"] == {"citations": True, "design": True} and out["passages"] >= 2
-    m = read_meta("PMID111", world["papers"])
+    m = read_meta(uid, world["papers"])
     assert m["source"] == "pdf" and m["was_abstract"] is True and m["editions"] == ["personal"]
     # the PubMed abstract keeps its lines (2-4); the body follows it
-    assert world["rows"]("PMID111")[0] == "PMID111:2-4" and len(world["rows"]("PMID111")) >= 2
-    assert world["points"]("PMID111") == world["rows"]("PMID111")
-    assert (world["inbox"] / "111.pdf").read_bytes() == PDF
-    assert json.loads((world["inbox"] / "111.json").read_text())["doi"] == "10.1/a"
+    assert world["rows"](uid)[0] == f"{uid}:2-4" and len(world["rows"](uid)) >= 2
+    assert world["points"](uid) == world["rows"](uid)
+    assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
+    assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
+    assert (world["mine"] / "111.pdf").read_bytes() == PDF
+    assert json.loads((world["mine"] / "111.json").read_text())["doi"] == "10.1/a"
 
 
 def test_a_paper_already_in_full_text_is_not_taken_and_force_does_not_change_that(world):
     app = world["make"]()
-    put(app, 111)
+    uid = put(app, 111).json()["id"]
     again = put(app, 111, anyway=BOTH).json()
-    assert again["outcome"] == "already_full_text" and again["removable"] is True
+    assert again == {"outcome": "already_full_text", "pmid": 111, "id": uid, "source": "pdf",
+                     "removable": True}
     pmc = put(app, 222, anyway=BOTH).json()
     assert pmc == {"outcome": "already_full_text", "pmid": 222, "id": "PMC999", "source": "pmc",
                    "removable": False}
@@ -145,9 +150,10 @@ def test_a_paper_already_in_full_text_is_not_taken_and_force_does_not_change_tha
 def test_a_new_tb_paper_is_added_and_a_non_tb_one_only_when_forced(world):
     app = world["make"]()
     new = put(app, 444).json()
-    assert new["outcome"] == "added" and new["id"] == "PMID444" and new["was_abstract"] is False
+    assert new["outcome"] == "added" and new["id"].startswith("UP444-")
+    assert new["was_abstract"] is False and not (world["papers"] / "PMID444").exists()
     assert put(app, 555).json() == {"outcome": "not_tb", "pmid": 555, "title": "Malaria in Kenya."}
-    assert not (world["papers"] / "PMID555").exists()
+    assert world["db"].uploads.count_documents({"pmid": 555}) == 0
     assert put(app, 555, anyway=("not_tb",)).json()["outcome"] == "added"
 
 
@@ -161,7 +167,7 @@ def test_a_pdf_of_another_paper_is_refused_with_what_it_reads_unless_forced(worl
     assert out["outcome"] == "mismatch" and out["first_lines"][0] == (
         "Rifampicin pharmacokinetics in children")
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
-    assert not (world["inbox"] / "111.pdf").exists()
+    assert not (world["mine"] / "111.pdf").exists()
     assert put(app, 111, anyway=("mismatch",)).json()["outcome"] == "added"
 
 
@@ -177,7 +183,7 @@ def test_a_pdf_the_reader_cannot_read_changes_nothing(world):
     out = put(world["make"](read=broken), 111).json()
     assert out == {"outcome": "unreadable", "pmid": 111, "reason": "reading took longer than 180 s"}
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
-    assert world["rows"]("PMID111") == ["PMID111:2-4"]
+    assert world["rows"]("PMID111") == ["PMID111:2-4"] and not world["uploads"].exists()
 
 
 def test_a_pdf_with_almost_no_text_is_refused(world):
@@ -213,16 +219,17 @@ def test_a_second_add_while_one_runs_is_told_to_wait(world):
 
 def test_remove_puts_an_abstract_back_and_deletes_a_new_paper(world):
     app = world["make"]()
-    put(app, 111)
-    put(app, 444)
+    uid, new = put(app, 111).json()["id"], put(app, 444).json()["id"]
     back = app.delete("/papers/111/pdf").json()
-    assert back == {"outcome": "removed", "pmid": 111, "id": "PMID111", "now": "abstract"}
+    assert back == {"outcome": "removed", "pmid": 111, "id": uid, "now": "abstract"}
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
     assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
-    assert (world["inbox"] / "111.pdf").exists()  # the user's PDF is kept
+    assert world["rows"](uid) == world["points"](uid) == []
+    assert not (world["uploads"] / uid).exists()
+    assert (world["mine"] / "111.pdf").exists()  # the user's PDF is kept
     gone = app.delete("/papers/444/pdf").json()
-    assert gone["now"] == "gone" and not (world["papers"] / "PMID444").exists()
-    assert world["rows"]("PMID444") == world["points"]("PMID444") == []
+    assert gone["now"] == "gone" and not (world["uploads"] / new).exists()
+    assert world["rows"](new) == world["points"](new) == []
 
 
 def test_only_a_paper_added_from_a_pdf_can_be_removed(world):
@@ -237,6 +244,7 @@ def test_adding_anyway_a_paper_that_is_not_tb_still_checks_the_pdf_is_that_paper
     app = world["make"](read=reader("Rifampicin pharmacokinetics in children"))  # a mistyped PMID
     out = put(app, 555, anyway=("not_tb",)).json()
     assert out["outcome"] == "mismatch" and not (world["papers"] / "PMID555").exists()
+    assert not world["uploads"].exists()
     assert put(app, 555, anyway=BOTH).json()["outcome"] == "added"
     assert put(app, 111, anyway=("bogus",)).status_code == 422
 
@@ -246,27 +254,26 @@ def test_an_add_whose_indexing_failed_is_finished_by_adding_again(world):
         raise RuntimeError("qdrant down")
     with pytest.raises(RuntimeError):
         put(world["make"](index=down), 111)
-    assert world["points"]("PMID111") == ["PMID111:2-4"]  # the body is not searchable yet
+    uid = world["db"].uploads.find_one({"pmid": 111})["_id"]
+    assert world["points"](uid) == []  # the body is not searchable yet
     again = put(world["make"](), 111).json()
     assert again["outcome"] == "already_full_text" and again["removable"] is True
-    assert world["points"]("PMID111") == world["rows"]("PMID111") != ["PMID111:2-4"]
+    assert world["points"](uid) == world["rows"](uid) != []
 
 
-def test_remove_without_the_saved_record_changes_nothing(world):
+def test_remove_no_longer_needs_the_saved_record(world):
+    """The corpus's abstract was never replaced, so nothing is put back from 111.json."""
     app = world["make"]()
-    put(app, 111)
-    before = world["rows"]("PMID111")
-    (world["inbox"] / "111.json").unlink()
-    r = app.delete("/papers/111/pdf")
-    assert r.status_code == 409 and "111.json" in r.json()["detail"]
-    assert read_meta("PMID111", world["papers"])["source"] == "pdf"
-    assert world["rows"]("PMID111") == world["points"]("PMID111") == before
+    uid = put(app, 111).json()["id"]
+    (world["mine"] / "111.json").unlink()
+    assert app.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
+    assert world["rows"](uid) == world["points"](uid) == []
 
 
 def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monkeypatch):
     app = world["make"]()
-    put(app, 111)
-    put(app, 444)
+    uid, new = put(app, 111).json()["id"], put(app, 444).json()["id"]
     real = __import__("doculib.inbox", fromlist=["put_paper"]).put_paper
     monkeypatch.setattr("doculib.inbox.put_paper", lambda *a, **k: (_ for _ in ()).throw(
         AutoReconnect("the database went away")))
@@ -276,8 +283,9 @@ def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monke
     assert app.delete("/papers/111/pdf").json()["now"] == "abstract"
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
     assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
+    assert world["rows"](uid) == world["points"](uid) == []
     assert app.delete("/papers/444/pdf").json()["now"] == "gone"
-    assert world["rows"]("PMID444") == world["points"]("PMID444") == []
+    assert world["rows"](new) == world["points"](new) == []
 
 
 def test_a_database_that_would_not_answer_does_not_block_later_adds(world, monkeypatch):

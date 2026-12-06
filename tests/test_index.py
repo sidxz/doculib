@@ -8,7 +8,7 @@ from conftest import mongo_db
 from qdrant_client import QdrantClient
 
 from doculib.db import put_paper, rebuild
-from doculib.folders import build_paper, build_pdf_paper
+from doculib.folders import build_paper, build_upload
 from doculib.index import (
     SEARCH_MARGIN,
     embed_text,
@@ -16,6 +16,7 @@ from doculib.index import (
     index_passages,
     prune,
     search,
+    set_owners,
     sync_editions,
 )
 from doculib.jats import Block, parse_jats
@@ -58,6 +59,14 @@ def setup(tmp_path):
     ensure_collection(client)
     ensure_collection(client)  # a second call is harmless
     return client, db, papers
+
+
+def add_upload(db, papers, owners=("local",)):
+    """An upload of PMID111 with a body of its own, recorded: (its id, its passage count)."""
+    uid = build_upload(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")],
+                       {"owners": list(owners), "pdf_shas": [], "anyway": [], "added_at": "t",
+                        "was_abstract": True}, papers)
+    return uid, put_paper(db, uid, papers)
 
 
 def n_passages(db, **only) -> int:
@@ -140,12 +149,65 @@ def test_results_come_back_in_a_fixed_order():
 
 def test_one_paper_is_indexed_and_pruned_alone(tmp_path):
     client, db, papers = setup(tmp_path)
-    build_pdf_paper(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], {}, papers)
-    n = put_paper(db, "PMID111", papers)  # the PubMed abstract (2-4) and the body
-    assert index_passages(client, db, dense, sparse, papers, paper_id="PMID111") == n
-    assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {"PMID111"}
-    index_passages(client, db, dense, sparse, papers)  # now PMC999 too
-    shutil.rmtree(papers / "PMID111")
-    put_paper(db, "PMID111", papers)
-    assert prune(client, db, paper_id="PMID111") == n
-    assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {"PMC999"}
+    uid, n = add_upload(db, papers)  # the PubMed abstract (2-4) and the body
+    assert index_passages(client, db, dense, sparse, papers, paper_id=uid) == n
+    pts = client.scroll("passages", limit=100)[0]
+    assert {p.payload["paper_id"] for p in pts} == {uid}
+    assert all(p.payload["owners"] == ["local"] for p in pts)
+    index_passages(client, db, dense, sparse, papers)  # now the corpus too, never the upload
+    assert all("owners" not in p.payload for p in client.scroll("passages", limit=100)[0]
+               if p.payload["paper_id"] != uid)
+    assert prune(client, db) == 0  # the whole-collection prune keeps the upload
+    shutil.rmtree(tmp_path / "uploads" / uid)
+    put_paper(db, uid, papers)
+    assert prune(client, db, paper_id=uid) == n
+    assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {
+        "PMID111", "PMC999"}
+
+
+def test_the_search_shows_a_viewer_its_own_uploads_in_place_of_their_abstracts(tmp_path):
+    client, db, papers = setup(tmp_path)
+    uid, _ = add_upload(db, papers)
+    index_passages(client, db, dense, sparse, papers)
+    index_passages(client, db, dense, sparse, papers, paper_id=uid)
+
+    def papers_found(**kw):
+        return {h["paper_id"] for h in search(client, dense, sparse, "three", "personal", 50, **kw)}
+    assert papers_found() == {"PMID111", "PMC999"}  # no viewer: the corpus only
+    assert papers_found(viewer="bob") == {"PMID111", "PMC999"}
+    assert papers_found(viewer="local", hidden=["PMID111"]) == {uid, "PMC999"}
+    assert uid not in {h["paper_id"] for h in search(client, dense, sparse, "three", "public", 50,
+                                                     viewer="local")}
+    set_owners(client, uid, ["bob"])
+    assert uid in papers_found(viewer="bob") and uid not in papers_found(viewer="local")
+
+
+def test_the_viewer_filter_applies_to_both_prefetches_and_the_fusion():
+    client = Stub(POINTS)
+    search(client, dense, sparse, "q", viewer="local", hidden=["PMID1"])
+    f = client.kwargs["query_filter"]
+    assert [p.filter for p in client.kwargs["prefetch"]] == [f, f] and len(f.should) == 2
+
+
+class Collection:
+    """Stands in for an existing Qdrant collection (the local one keeps no payload indexes)."""
+
+    def __init__(self, *fields):
+        self.schema, self.made = dict.fromkeys(fields), []
+
+    def collection_exists(self, name):
+        return True
+
+    def get_collection(self, name):
+        return SimpleNamespace(payload_schema=self.schema)
+
+    def create_payload_index(self, name, field, schema):
+        self.made.append(field)
+        self.schema[field] = schema
+
+
+def test_an_existing_collection_gains_the_owners_index_once():
+    live = Collection("editions", "paper_id")
+    ensure_collection(live)
+    ensure_collection(live)
+    assert live.made == ["owners"]

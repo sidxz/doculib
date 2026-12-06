@@ -146,12 +146,13 @@ def judge_events(text: str, edition: str, *, db: Db, search_fn: Search,
                  claim_model: str = CLAIM_MODEL,
                  fresh: bool = False, reread: bool = False,
                  drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
-                 root: Path = PAPERS) -> Events:
+                 root: Path = PAPERS, viewer: str | None = None) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
     verdict lands; with `reread`, when the judge flagged any, ("rereading", dict) and ("reread",
     Item) per flagged passage as its re-read with the whole paper lands (the first item when it
     failed); ("done", Judgement). `fresh` reads nothing from the cache: every step is asked again
-    and its answers stored in place of the old ones."""
+    and its answers stored in place of the old ones. Searches as `viewer` (None: the corpus
+    only)."""
     since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
     claim = parse_claim(db, call, text, claim_model, fresh)
@@ -160,7 +161,8 @@ def judge_events(text: str, edition: str, *, db: Db, search_fn: Search,
                              "yardstick; reword it to ask it afresh")
     t.append(time.perf_counter())
     yield "claim", claim
-    cands = candidates(search_fn(search_query(claim), edition, limit), edition, db, root)
+    cands = candidates(search_fn(search_query(claim), edition, limit, viewer), edition, db,
+                       root, viewer)
     t.append(time.perf_counter())
     jev = jev_all(db, http, claim, cands, fresh=fresh) if cands else {}
     t.append(time.perf_counter())
@@ -251,11 +253,12 @@ def judge(text: str, edition: str, *, db: Db, search_fn: Search,
           claim_model: str = CLAIM_MODEL,
           fresh: bool = False, reread: bool = False,
           drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
-          root: Path = PAPERS) -> Judgement:
+          root: Path = PAPERS, viewer: str | None = None) -> Judgement:
     """The Judgement that ends judge_events."""
     *_, (_, judgement) = judge_events(text, edition, db=db, search_fn=search_fn, http=http,
                                       call=call, model=model, claim_model=claim_model, fresh=fresh,
-                                      reread=reread, drop=drop, limit=limit, root=root)
+                                      reread=reread, drop=drop, limit=limit, root=root,
+                                      viewer=viewer)
     return judgement
 
 
