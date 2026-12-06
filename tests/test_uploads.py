@@ -309,8 +309,6 @@ def test_different_text_makes_two_copies(world):
 
 
 def test_ticks_follow_the_viewers_own_pdf(world):
-    def stamped(who):  # the reader's first page: no DOI, not the title, so the match fails
-        return reader(f"Downloaded by {who}")
     first = put(world.app("local", read_pdf=stamped("local")), 111, anyway=("mismatch",)).json()
     uid = first["id"]
     assert first["outcome"] == "added" and world.db.uploads.find_one(uid)["anyway"] == ["mismatch"]
@@ -465,8 +463,17 @@ def test_adding_again_after_a_stopped_leave_mends_the_copy(world, monkeypatch):
 
 def test_a_copy_being_taken_down_is_not_joined(world):
     """local's last-owner remove stopped after emptying the record; bob's add of the same text
-    makes the copy afresh instead of joining a copy with no passages."""
+    makes the copy afresh instead of joining a copy with no passages, and none of local's cached
+    verdicts on it pass to bob."""
+    fake = FakeClaude(answer)
+
+    def ask(v):
+        r = world.app(v, call=fake, http=keeping_jev()).post("/claims/support", json=CLAIM_Q)
+        assert r.status_code == 200
     uid = put(world.app("local"), 111).json()["id"]
+    ask("local")
+    on_copy = {"passage_id": {"$regex": f"^{uid}:"}}
+    assert world.db.decisions.count_documents(on_copy)
     with pytest.raises(RuntimeError):
         world.app("local", indexer=lambda *a: (_ for _ in ()).throw(RuntimeError("down"))).delete(
             "/papers/111/pdf")
@@ -475,5 +482,44 @@ def test_a_copy_being_taken_down_is_not_joined(world):
     out = put(bob, 111).json()
     assert out["outcome"] == "added" and out["id"] == uid and out["passages"] >= 2
     assert owners(world, uid) == (["bob"], ["bob"], {("bob",)})
+    assert world.db.decisions.count_documents(on_copy) == 0
+    n = len(fake.calls)
+    ask("bob")
+    assert len(fake.calls) > n  # judged afresh
     assert world.ids(bob, "cells grew slowly") == {uid}
     assert world.ids(world.app("local"), "three") == {"PMID111"}
+
+
+def stamped(who):
+    """A reader whose first page has no DOI and not the title, so the match fails."""
+    return reader(f"Downloaded by {who}")
+
+
+def test_bytes_added_past_a_refusal_the_copy_lacks_are_checked_again(world):
+    """Bob's bytes needed a tick local's did not: they are not trusted unread for anyone after
+    him, who would otherwise learn that someone holds the paper."""
+    first = put(world.app("local"), 111).json()  # the match passes, no tick
+    uid = first["id"]
+    bob = world.app("bob", read_pdf=stamped("bob"))
+    assert put(bob, 111, body=OTHER, anyway=("mismatch",)).json() == first
+    assert world.db.uploads.find_one(uid)["owners"] == ["local", "bob"]
+    carol = put(world.app("carol", read_pdf=stamped("carol")), 111, body=OTHER).json()
+    assert carol["outcome"] == "mismatch" and carol["first_lines"][0] == "Downloaded by carol"
+    assert bob.delete("/papers/111/pdf").json()["outcome"] == "removed"
+    again = put(bob, 111, body=OTHER).json()
+    assert again["outcome"] == "mismatch" and again["first_lines"][0] == "Downloaded by bob"
+    assert world.db.uploads.find_one(uid)["owners"] == ["local"]
+
+
+def test_bytes_needing_fewer_ticks_than_the_copy_still_join(world):
+    """Bob's bytes needed no tick where local's needed one: they are not recorded either (step 3
+    would ask the next adder of them for local's tick), and whoever adds them next is read and
+    joins with no tick."""
+    first = put(world.app("local", read_pdf=stamped("local")), 111, anyway=("mismatch",)).json()
+    uid = first["id"]
+    assert put(world.app("bob"), 111, body=OTHER).json() == first  # the match passes
+    assert len(world.db.uploads.find_one(uid)["pdf_shas"]) == 1
+    read = counting()
+    assert put(world.app("carol", read_pdf=read), 111, body=OTHER).json() == first
+    assert len(read.calls) == 1
+    assert world.db.uploads.find_one(uid)["owners"] == ["local", "bob", "carol"]

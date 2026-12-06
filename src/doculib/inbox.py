@@ -331,15 +331,22 @@ def _sync(db: Db, own: dict, root: Path, indexer: Indexer) -> None:
     indexer(db, own["id"], root)
 
 
-def _join(db: Db, pid: str, viewer: str, sha: str, root: Path, indexer: Indexer) -> int:
-    """`viewer` an owner of the copy `pid`, and `sha` one of its PDFs: meta.json, then the
-    record (from which on `viewer` sees the copy), then the points, so no point carries an owner
-    the record lacks. Stopped before the record, the next add joins again; after it, the next
-    add finds `viewer` an owner and _sync finishes it. Returns the copy's passage count."""
+def _forget(db: Db, pid: str) -> None:
+    """The cached decisions on copy `pid`'s passages, deleted; paid calls are kept."""
+    db.decisions.delete_many({"passage_id": {"$regex": f"^{re.escape(pid)}:"}})
+
+
+def _join(db: Db, pid: str, viewer: str, shas: list[str], root: Path, indexer: Indexer) -> int:
+    """`viewer` an owner of the copy `pid`, and `shas` (none or the viewer's PDF's) among its
+    PDFs: meta.json, then the record (from which on `viewer` sees the copy), then the points, so
+    no point carries an owner the record lacks. Stopped before the record, the next add joins
+    again; after it, the next add finds `viewer` an owner and _sync finishes it. Returns the
+    copy's passage count."""
     rec = db.uploads.find_one({"_id": pid}, {"owners": 1, "pdf_shas": 1, "passages.id": 1})
     update_meta(pid, root, owners=_plus(rec["owners"], viewer),
-                pdf_shas=_plus(rec["pdf_shas"], sha))
-    db.uploads.update_one({"_id": pid}, {"$addToSet": {"owners": viewer, "pdf_shas": sha}})
+                pdf_shas=rec["pdf_shas"] + [x for x in shas if x not in rec["pdf_shas"]])
+    db.uploads.update_one({"_id": pid}, {"$addToSet": {"owners": viewer,
+                                                       "pdf_shas": {"$each": shas}}})
     indexer(db, pid, root)
     return len(rec["passages"])
 
@@ -378,8 +385,9 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
 
     step("read")
     inbox.mkdir(parents=True, exist_ok=True)
-    sha = hashlib.sha256(pdf).hexdigest()
-    same = db.uploads.find_one({"pmid": pmid, "pdf_shas": sha, **_LIVE}, {"anyway": 1})
+    # a copy's pdf_shas are bytes that pass exactly its `anyway`: step 3 trusts them unread
+    shas = [hashlib.sha256(pdf).hexdigest()]
+    same = db.uploads.find_one({"pmid": pmid, "pdf_shas": shas[0], **_LIVE}, {"anyway": 1})
     if same and set(same["anyway"]) <= anyway:  # these bytes were read and checked before
         step("match")  # the steps a read shows, so the page cannot tell
         (inbox / f"{pmid}.pdf").write_bytes(pdf)
@@ -407,13 +415,18 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
         finally:
             pending.unlink(missing_ok=True)
         pid = copy_id(rec, blocks)  # the same text as a copy: join it, the read is discarded
-        join = db.uploads.find_one({"_id": pid, **_LIVE}, {"_id": 1}) is not None
+        copy = db.uploads.find_one({"_id": pid, **_LIVE}, {"anyway": 1})
+        join = copy is not None
+        if join and set(copy["anyway"]) != passed:
+            shas = []  # these bytes needed other ticks: whoever adds them next is read again
     step("index")
     (inbox / f"{pmid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     if join:
-        n = _join(db, pid, viewer, sha, root, indexer)
+        n = _join(db, pid, viewer, shas, root, indexer)
     else:
-        build_upload(rec, blocks, {"owners": [viewer], "pdf_shas": [sha],
+        if db.uploads.find_one({"_id": pid}, {"_id": 1}):
+            _forget(db, pid)  # a copy being taken down: its verdicts do not pass to this one
+        build_upload(rec, blocks, {"owners": [viewer], "pdf_shas": shas,
                                    "anyway": sorted(passed),
                                    "added_at": datetime.now(UTC).isoformat(),
                                    "was_abstract": row is not None}, root)
@@ -449,7 +462,7 @@ def remove_pdf(pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path =
         indexer(db, pid, root)
         if (folder := paper_dir(pid, root)).exists():
             shutil.rmtree(folder)
-        db.decisions.delete_many({"passage_id": {"$regex": f"^{re.escape(pid)}:"}})
+        _forget(db, pid)
         put_paper(db, pid, root)  # the folder is gone, so the record goes
     return {"outcome": "removed", "pmid": pmid, "id": pid,
             "now": "abstract" if corpus_by_pmid(db, pmid) else "gone"}
