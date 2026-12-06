@@ -8,7 +8,6 @@ import os
 import random
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -18,6 +17,7 @@ from datetime import date
 from pathlib import Path
 
 import httpx
+import structlog
 
 from doculib.config import (
     COLLECTION,
@@ -36,6 +36,7 @@ from doculib.config import (
 from doculib.db import Db, connect, rebuild
 from doculib.folders import build_paper, read_blocks, read_lines
 from doculib.jats import parse_jats
+from doculib.logs import configure
 from doculib.pmc import fetch_article, load_article, retrying_get, write_gz
 from doculib.pubmed import efetch, enumerate_pmids, parse_records
 
@@ -47,8 +48,11 @@ MEASURED_2026_12_04 = {"all": 314_234, "pmc": 98_205, "oa": 66_636}
 STRATA = ("oa", "pmc_not_oa", "no_pmc")
 
 
+_log = structlog.get_logger(__name__)
+
+
 def log(*a) -> None:
-    print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+    _log.info(" ".join(map(str, a)))
 
 
 def sample_roster(ids_all: list[int], ids_pmc: list[int], ids_oa: list[int], n_oa: int,
@@ -395,6 +399,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure()
     ap = argparse.ArgumentParser(prog="python -m doculib.pilot")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("harvest").add_argument("--everything", action="store_true")

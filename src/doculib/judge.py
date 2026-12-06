@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+import structlog
 
 from doculib.claims import Claim, claim_key, claim_sha, parse_claim, search_query
 from doculib.config import (
@@ -26,6 +27,7 @@ from doculib.db import Db, connect
 from doculib.decisions import costs, get
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
 from doculib.llm import Call, load_env, make_call
+from doculib.logs import configure
 from doculib.rank import weight
 from doculib.reread import needs_reread, read_paper, reread_step, unchanged, usable
 from doculib.retrieve import Candidate, Search, candidates, real_search
@@ -140,6 +142,8 @@ def reference_shas(path: Path = EXPERIMENT / "run.json") -> set[str]:
         return set()
     return {c.get("claim_sha") for c in json.loads(path.read_text())["claims"]}
 
+log = structlog.get_logger(__name__)
+
 
 def judge_events(text: str, edition: str, *, db: Db, search_fn: Search,
                  http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
@@ -244,6 +248,10 @@ def judge_events(text: str, edition: str, *, db: Db, search_fn: Search,
     cost = {k: round(sum(s[k] for s in by_stage.values()), 6) for k in ("usd", "usd_if_uncached")}
     gate = None if drop is None else {"threshold": drop[0], "validated": DROP_VALIDATED,
                                       "dropped": counts["dropped"]}
+    stages = by_stage.values()
+    log.info("ask", claim_sha=cs, claim_model=claim_model, judge_model=model, counts=counts,
+             usd=cost["usd"], calls=sum(s["calls"] for s in stages),
+             cached=sum(s["cached"] for s in stages))
     yield "done", Judgement(claim, **lists, counts=counts, timing_ms=timing, model=model,
                             cost=cost | {"by_stage": by_stage}, gate=gate)
 
@@ -263,6 +271,7 @@ def judge(text: str, edition: str, *, db: Db, search_fn: Search,
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure()
     ap = argparse.ArgumentParser(prog="python -m doculib.judge")
     ap.add_argument("claim")
     ap.add_argument("--edition", choices=("personal", "public"), default="personal")

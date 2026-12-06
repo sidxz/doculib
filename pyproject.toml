@@ -14,6 +14,7 @@ dependencies = [
     "pymongo>=4.20.2",
     "qdrant-client>=1.20.0",
     "sentence-transformers>=6.3.0",
+    "structlog>=26.1.0",
     "torch>=2.14.1",
     "torchvision>=0.29.1",
     "uvicorn>=0.55.0",

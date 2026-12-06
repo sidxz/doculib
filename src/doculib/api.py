@@ -15,12 +15,13 @@ from typing import Annotated, Literal
 
 import anthropic
 import httpx
+import structlog
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from pymongo.errors import PyMongoError
+from pymongo.errors import ConnectionFailure, PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
@@ -64,6 +65,7 @@ PAGE = Path(__file__).parent / "static" / "index.html"
 MAX_PDF_BYTES = 100 * 2**20
 BUSY = "another paper is being added or removed; try again when it is done"
 log = logging.getLogger(__name__)
+slog = structlog.get_logger(__name__)
 
 
 def current_viewer() -> str:
@@ -126,7 +128,17 @@ def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
 
 
 def failure(e: Exception) -> tuple[int, str]:
-    """The status and a reason a person can act on, for each of FAILURES."""
+    """The status and a reason a person can act on, for each of FAILURES; a 5xx is logged with
+    its cause (and its traceback, unless the database or index simply did not answer)."""
+    status, detail = _failure(e)
+    if status >= 500:
+        slog.error("request failed", response=status, error=type(e).__name__, message=str(e),
+                   status=getattr(e, "status_code", None),
+                   exc_info=None if isinstance(e, ConnectionFailure) else e)
+    return status, detail
+
+
+def _failure(e: Exception) -> tuple[int, str]:
     if isinstance(e, ReferenceClaim):
         return 409, str(e)
     if isinstance(e, ClaimError):
@@ -210,13 +222,20 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                stream_call: StreamCall | None = None, indexer: Indexer | None = None,
                read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX) -> FastAPI:
     app = FastAPI(title="doculib")
+
+    @app.middleware("http")
+    async def bind_request(request: Request, call_next):
+        structlog.contextvars.clear_contextvars()
+        structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex, viewer=USER,
+                                               path=request.url.path)
+        return await call_next(request)
+
     real: dict = {}
     lock = threading.Lock()
     one_paper = threading.Lock()  # one add or remove at a time
 
     @app.exception_handler(PyMongoError)
     def database_down(request: Request, e: PyMongoError) -> JSONResponse:
-        log.warning("the database failed: %s", e)
         status, detail = failure(e)
         return JSONResponse({"detail": detail}, status)
 
@@ -362,7 +381,6 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
             except HTTPException as e:
                 events.put(_line(event="error", status=e.status_code, detail=e.detail))
             except PyMongoError as e:
-                log.warning("the database failed: %s", e)
                 status, detail = failure(e)
                 events.put(_line(event="error", status=status, detail=detail))
             except Exception:  # the contract's last line; the cause goes to the log

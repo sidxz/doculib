@@ -30,6 +30,7 @@ from doculib.folders import (
     upload_id,
 )
 from doculib.index import ensure_collection
+from doculib.logs import configure
 from doculib.reread import read_paper
 from doculib.retrieve import Indexer, Search, real_indexer, real_search, visible
 
@@ -245,6 +246,7 @@ def check(con: sqlite3.Connection, db: Db, user: str, data: Path, search_fn: Sea
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure()
     ap = argparse.ArgumentParser(prog="python -m doculib.migrate", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=(*STEPS, "all"))

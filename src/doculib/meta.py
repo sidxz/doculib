@@ -15,6 +15,7 @@ from doculib.db import Db, connect
 from doculib.folders import read_blocks, read_lines
 from doculib.jev import post_json
 from doculib.llm import load_env, require
+from doculib.logs import configure
 from doculib.pmc import retrying_get
 from doculib.rank import DESIGNS, design_from_types
 
@@ -176,6 +177,7 @@ def status(db: Db) -> dict:
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure()
     load_env()
     ap = argparse.ArgumentParser(prog="python -m doculib.meta")
     sub = ap.add_subparsers(dest="cmd", required=True)

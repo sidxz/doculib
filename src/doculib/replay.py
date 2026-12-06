@@ -15,6 +15,7 @@ from doculib.db import Db, connect
 from doculib.decisions import get
 from doculib.judge import judge
 from doculib.llm import load_env
+from doculib.logs import configure
 from doculib.retrieve import Search, real_search
 
 VOLATILE = ("id", "timing_ms", "cost", "gate")
@@ -156,6 +157,7 @@ def diff(before: Path, after: Path, id_map: dict[str, str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure()
     ap = argparse.ArgumentParser(prog="python -m doculib.replay")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")

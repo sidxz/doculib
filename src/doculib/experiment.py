@@ -42,6 +42,7 @@ from doculib.llm import (
     make_call,
     read_message,
 )
+from doculib.logs import configure
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
     Checked,
@@ -869,6 +870,7 @@ def _span(xs: list[float]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure()
     ap = argparse.ArgumentParser(prog="python -m doculib.experiment")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("preflight")

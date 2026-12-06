@@ -1,0 +1,57 @@
+"""Structured logs: every record is one JSON line off a terminal, and none carries text."""
+
+import json
+import logging
+
+import httpx
+from conftest import CLAIM
+from fastapi.testclient import TestClient
+from qdrant_client.http.exceptions import UnexpectedResponse
+
+from doculib.claims import claim_sha
+from doculib.logs import configure
+
+ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
+
+
+def records(capsys) -> list[dict]:
+    return [json.loads(x) for x in capsys.readouterr().err.splitlines() if x.startswith("{")]
+
+
+def test_stdlib_logger_comes_out_as_json(capsys):
+    configure()
+    configure()  # twice: still one line
+    logging.getLogger("doculib.x").warning("hi")
+    [r] = records(capsys)
+    assert (r["event"], r["level"]) == ("hi", "warning") and r["timestamp"]
+
+
+def test_an_ask_logs_one_line_with_its_cost(claims_app, capsys):
+    configure()
+    assert TestClient(claims_app()).post("/claims/support", json=ASK).status_code == 200
+    [r] = [r for r in records(capsys) if r["event"] == "ask"]
+    assert r["claim_sha"] == claim_sha(CLAIM) and "usd" in r and r["request_id"]
+    assert (r["path"], r["viewer"]) == ("/claims/support", "local")
+
+
+def test_no_text_in_the_logs(claims_app, tiny_corpus, capsys):
+    configure()
+    c = TestClient(claims_app())
+    c.post("/claims/support", json=ASK)
+    c.post("/claims/support/stream", json=ASK)
+    assert c.get("/papers/PMID111").status_code == 200
+    out = capsys.readouterr().err
+    assert out and ASK["claim"] not in out and CLAIM.claim not in out
+    lines = (tiny_corpus[0] / "PMID111" / "content.lines").read_text().splitlines()
+    assert lines and all(x not in out for x in lines)
+
+
+def test_a_503_logs_its_cause(claims_app, capsys):
+    configure()
+
+    def search(q, edition, limit, viewer):
+        raise UnexpectedResponse(404, "Not Found", b"", httpx.Headers())
+
+    assert TestClient(claims_app(search_fn=search)).post("/claims/support", json=ASK).status_code == 503
+    [r] = [r for r in records(capsys) if r["event"] == "request failed"]
+    assert (r["status"], r["response"], r["level"]) == (404, 503, "error")
