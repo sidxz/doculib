@@ -28,6 +28,7 @@ from doculib.decisions import costs, get, open_decisions
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
 from doculib.llm import Call, load_env, make_call
 from doculib.rank import weight
+from doculib.reread import needs_reread, read_paper, reread_step, unchanged
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
     Checked,
@@ -61,6 +62,7 @@ class Item:
     verdict: dict | None
     score: float
     weight: float
+    reread: dict | None = None  # {"was": the first verdict's routing, "context_lines", "context_text"}
 
 
 @dataclass
@@ -120,6 +122,15 @@ def _item(c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None
                 reason=r.reason, provisional=True, decided_by="jev", verdict=None)
 
 
+def reread_outcome(first: Item, now: Item) -> str:
+    """The tally a re-read falls under: a move to the other side is counted apart."""
+    if now.bucket in ("neutral", "near_misses"):
+        return now.bucket
+    if now.bucket != first.bucket:
+        return "flipped"
+    return "still_flagged" if now.flagged else "cleared"
+
+
 class ReferenceClaim(Exception):
     """A fresh ask of one of the experiment's claims, whose stored answers are its yardstick."""
 
@@ -133,12 +144,14 @@ def reference_shas(path: Path = EXPERIMENT / "run.json") -> set[str]:
 def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
                  http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
                  claim_model: str = CLAIM_MODEL,
-                 fresh: bool = False,
+                 fresh: bool = False, reread: bool = False,
                  drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
                  db_path: Path = DB, root: Path = PAPERS) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
-    verdict lands; ("done", Judgement). `fresh` reads nothing from the cache: every step is asked
-    again and its answers stored in place of the old ones."""
+    verdict lands; with `reread`, when the judge flagged any, ("rereading", dict) and ("reread",
+    Item) per flagged passage as its re-read with the whole paper lands (the first item when it
+    failed); ("done", Judgement). `fresh` reads nothing from the cache: every step is asked again
+    and its answers stored in place of the old ones."""
     since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
     claim = parse_claim(con, call, text, claim_model, fresh)
@@ -160,14 +173,49 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
     yield "provisional", {"retrieved": len(cands), "dropped": len(cands) - len(kept),
                           "to_judge": len(kept),
                           "items": ranked([i for i in guesses if i.bucket != "neutral"])}
-    items, results = [], []
+    items, results, judged = [], [], []
     # paid calls are kept when the stream closes early
     with closing(claude_iter(con, call, claim, kept, model, refresh=fresh)) as stream:
         for c, result in stream:
             results.append(result)
+            judged.append(c)
             items.append(_item(c, jev[c.passage_id], result, named))
             yield "verdict", items[-1]
     t.append(time.perf_counter())
+
+    flagged = [c for c, r in zip(judged, results, strict=True)
+               if reread and needs_reread(c, r, named)]
+    tally, reread_keys = None, []
+    if flagged:
+        at = {c.passage_id: i for i, c in enumerate(judged)}
+        papers = {pid: read_paper(pid, root) for pid in {c.paper_id for c in flagged}}
+        ok = [c for c in flagged if unchanged(c, papers[c.paper_id])]  # not rebuilt meanwhile
+        tally = dict.fromkeys(("cleared", "flipped", "still_flagged", "near_misses", "neutral",
+                               "failed"), 0)
+        yield "rereading", {"papers": len(papers), "passages": len(flagged)}
+        for c in flagged:
+            if c not in ok:
+                tally["failed"] += 1
+                yield "reread", items[at[c.passage_id]]
+        step = reread_step(papers)
+        reread_keys = [step.key(model, cs, c) for c in ok]
+        with closing(claude_iter(con, call, claim, ok, model, refresh=fresh, step=step)) as stream:
+            for c, result in stream:
+                first = items[at[c.passage_id]]
+                if isinstance(result, Checked):
+                    now = _item(c, jev[c.passage_id], result, named)
+                    now.reread = {
+                        "was": {"bucket": first.bucket, "flagged": first.flagged,
+                                **{k: first.verdict[k] for k in (
+                                    "entity_match", "organism_match", "condition_match", "note")}},
+                        "context_lines": result.context,
+                        "context_text": [papers[c.paper_id].lines[n - 1] for n in result.context]}
+                    items[at[c.passage_id]] = now
+                    tally[reread_outcome(first, now)] += 1
+                else:  # failed, refused or malformed: the first verdict stands
+                    tally["failed"] += 1
+                yield "reread", items[at[c.passage_id]]
+        t.append(time.perf_counter())
 
     lists: dict[str, list[Item]] = {"supports": [], "refutes": [], "near_misses": [],
                                     "provisional": []}
@@ -187,12 +235,16 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
               **{k: len(v) for k, v in lists.items()},
               **{f"{k}_retracted": sum(i.paper["is_retracted"] for i in lists[k])
                  for k in ("supports", "refutes")}}
+    if tally is not None:
+        counts["reread"] = {"passages": len(flagged), "papers": len(papers), **tally}
     ms = [round((b - a) * 1000) for a, b in itertools.pairwise(t)]
-    timing = dict(zip(("claim", "search", "jev", "judge"), ms)) | {
+    timing = dict(zip(("claim", "search", "jev", "judge", "reread"), ms)) | {
         "total": round((t[-1] - t[0]) * 1000)}
     by_stage = {"claim": costs(con, [claim_key(text, claim_model)], since),
                 "jev": costs(con, [jev_key(cs, c) for c in cands], since),
                 "judge": costs(con, [verdict_key(model, cs, c) for c in kept], since)}
+    if tally is not None:
+        by_stage["reread"] = costs(con, reread_keys, since)
     cost = {k: round(sum(s[k] for s in by_stage.values()), 6) for k in ("usd", "usd_if_uncached")}
     gate = None if drop is None else {"threshold": drop[0], "validated": DROP_VALIDATED,
                                       "dropped": counts["dropped"]}
@@ -203,13 +255,14 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
 def judge(text: str, edition: str, *, con: sqlite3.Connection, search_fn: Search,
           http: httpx.Client, call: Call, model: str = JUDGE_MODEL,
           claim_model: str = CLAIM_MODEL,
-          fresh: bool = False,
+          fresh: bool = False, reread: bool = False,
           drop: tuple[float, str, str] | None = DROP, limit: int = CANDIDATES,
           db_path: Path = DB, root: Path = PAPERS) -> Judgement:
     """The Judgement that ends judge_events."""
     *_, (_, judgement) = judge_events(text, edition, con=con, search_fn=search_fn, http=http,
                                       call=call, model=model, claim_model=claim_model, fresh=fresh,
-                                      drop=drop, limit=limit, db_path=db_path, root=root)
+                                      reread=reread, drop=drop, limit=limit, db_path=db_path,
+                                      root=root)
     return judgement
 
 

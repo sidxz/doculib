@@ -1,6 +1,7 @@
 """Experimental: a flagged passage judged again with its whole paper attached, so the checks the
 passage leaves unstated can be settled from the rest of the paper (usually its methods)."""
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +64,13 @@ class Paper:
 def read_paper(pid: str, root: Path = PAPERS) -> Paper:
     lines = read_lines(pid, 1, read_meta(pid, root)["n_lines"], root)
     return Paper(lines, read_blocks(pid, root), sha("\n".join(lines)))
+
+
+def unchanged(cand: Candidate, paper: Paper) -> bool:
+    """Whether the paper as read now still holds the candidate's passage (a PDF add rebuilds a
+    paper's folder)."""
+    lines = paper.lines[cand.first - 1:cand.last]
+    return hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16] == cand.sha  # passages.py's
 
 
 def paper_text(paper: Paper) -> str:

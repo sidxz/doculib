@@ -1,15 +1,28 @@
+import json
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 
 import httpx
 import pytest
-from conftest import CLAIM, HIT, VERDICT, FakeClaude, answer, jev_reply, verdict_calls
+from conftest import (
+    BODY_HIT,
+    CLAIM,
+    HIT,
+    VERDICT,
+    FakeClaude,
+    answer,
+    jev_reply,
+    keeping_jev,
+    verdict_calls,
+)
 
 from doculib.claims import parse_claim
 from doculib.decisions import open_decisions
 from doculib.jev import JEV_PROMPT_SHA
 from doculib.judge import Item, judge, judge_events, ranked
+from doculib.reread import read_paper
 
 TEXT = "Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay?"
 CAL = (0.5, JEV_PROMPT_SHA, "typesafe/jev-1.13-20260917")
@@ -215,3 +228,119 @@ def test_jevs_organism_answer_counts_only_when_the_claim_names_one(
         world["reply"]["answers"][q]["choice"] = choice
     item = world["run"](drop=None).provisional[0]
     assert (item.decided_by, item.bucket, item.flagged) == ("jev", bucket, flagged)
+
+
+# ---- re-reading a flagged passage with its whole paper (PMC999, the Results passage 6-7)
+
+FLAGGED = VERDICT | {"evidence_lines": [6], "condition_match": "not_stated"}
+REREAD = VERDICT | {"evidence_lines": [6], "context_lines": [8]}
+TALLY = dict.fromkeys(("cleared", "flipped", "still_flagged", "near_misses", "neutral", "failed"), 0)
+
+
+def _title(p):
+    return p["output_config"]["format"]["schema"]["title"]
+
+
+def rereads(fake):
+    return [p for p in fake.calls if _title(p) == "RereadVerdict"]
+
+
+@pytest.fixture
+def paper_world(full_corpus, monkeypatch):
+    """run(fn, **kw) on PMC999's Results passage: the judge flags its condition as not stated;
+    a re-read answers w["reread"]."""
+    papers, db = full_corpus
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    w = {"con": open_decisions(db), "reread": REREAD}
+
+    def reply(p):
+        return {"Claim": CLAIM.model_dump_json(), "Verdict": json.dumps(FLAGGED)}.get(
+            _title(p), json.dumps(w["reread"]))
+
+    w["fake"] = FakeClaude(reply)
+
+    def run(fn=judge_events, call=None, **kw):
+        return fn(TEXT, "personal", con=w["con"], search_fn=lambda q, e, n: [BODY_HIT],
+                  http=keeping_jev(), call=call or w["fake"], db_path=db, root=papers, drop=None,
+                  **kw)
+
+    w["run"] = run
+    return w
+
+
+def test_a_flagged_passage_is_reread_with_its_whole_paper(paper_world):
+    events = list(paper_world["run"](reread=True))
+    assert [n for n, _ in events] == ["claim", "provisional", "verdict", "rereading", "reread",
+                                      "done"]
+    assert events[3][1] == {"papers": 1, "passages": 1}
+    first, item, j = events[2][1], events[4][1], events[5][1]
+    assert first.flagged and (item.bucket, item.flagged) == ("supports", False)
+    assert "[8] Extra methods." in rereads(paper_world["fake"])[0]["messages"][0]["content"]
+    assert item.reread == {
+        "was": {"bucket": "supports", "flagged": True, "entity_match": "yes",
+                "organism_match": "yes", "condition_match": "not_stated", "note": "x"},
+        "context_lines": [8], "context_text": ["Extra methods."]}
+    assert j.supports == [item]
+    assert j.counts["reread"] == {"passages": 1, "papers": 1, **TALLY, "cleared": 1}
+    assert j.cost["by_stage"]["reread"]["calls"] == 1 and "reread" in j.timing_ms
+    assert j.cost["usd"] == pytest.approx(sum(s["usd"] for s in j.cost["by_stage"].values()))
+
+
+def test_unticked_nothing_is_reread(paper_world):
+    events = list(paper_world["run"]())
+    assert [n for n, _ in events] == ["claim", "provisional", "verdict", "done"]
+    j = events[-1][1]
+    assert rereads(paper_world["fake"]) == []
+    assert j.supports[0].flagged and j.supports[0].reread is None
+    assert all("reread" not in d for d in (j.counts, j.timing_ms, j.cost["by_stage"]))
+
+
+def test_a_refused_reread_keeps_the_first_verdict(paper_world):
+    fake = paper_world["fake"]
+
+    def refuse_rereads(p):
+        text, info = fake(p)
+        if _title(p) == "RereadVerdict":
+            return None, info | {"stop_reason": "refusal", "refusal": "bio"}
+        return text, info
+
+    events = list(paper_world["run"](call=refuse_rereads, reread=True))
+    first, kept, j = events[2][1], events[4][1], events[5][1]
+    assert kept == first and kept.reread is None and j.supports == [first]
+    assert j.counts["reread"] == {"passages": 1, "papers": 1, **TALLY, "failed": 1}
+    assert j.cost["by_stage"]["reread"]["calls"] == 1  # a refusal is still paid for
+
+
+@pytest.mark.parametrize("change,outcome,bucket", [
+    ({"label": "refutes"}, "flipped", "refutes"),
+    ({"condition_match": "no"}, "near_misses", "near_misses"),
+    ({"condition_match": "not_stated", "context_lines": []}, "still_flagged", "supports"),
+    ({"label": "neutral", "evidence_lines": [], "context_lines": []}, "neutral", "neutral"),
+])
+def test_each_reread_outcome_is_tallied_apart(paper_world, change, outcome, bucket):
+    paper_world["reread"] = REREAD | change
+    j = paper_world["run"](fn=judge, reread=True)
+    assert j.counts["reread"] == {"passages": 1, "papers": 1, **TALLY, outcome: 1}
+    lists = {k: getattr(j, k) for k in ("supports", "refutes", "near_misses")}
+    assert [k for k, v in lists.items() if v] == ([] if bucket == "neutral" else [bucket])
+    assert j.counts["neutral"] == (bucket == "neutral")
+
+
+def test_a_second_ask_rereads_from_the_cache(paper_world):
+    first = paper_world["run"](fn=judge, reread=True)
+    n = len(paper_world["fake"].calls)
+    second = paper_world["run"](fn=judge, reread=True)
+    assert len(paper_world["fake"].calls) == n and second.supports == first.supports
+    stage = second.cost["by_stage"]["reread"]
+    assert (stage["calls"], stage["cached"], stage["usd"]) == (0, 1, 0)
+
+
+def test_a_paper_changed_during_the_ask_is_not_reread(paper_world, monkeypatch):
+    def changed(pid, root):
+        p = read_paper(pid, root)
+        return replace(p, lines=[x + " (revised)" for x in p.lines])
+
+    monkeypatch.setattr("doculib.judge.read_paper", changed)
+    j = paper_world["run"](fn=judge, reread=True)
+    assert rereads(paper_world["fake"]) == [] and j.supports[0].flagged
+    assert j.counts["reread"] == {"passages": 1, "papers": 1, **TALLY, "failed": 1}
