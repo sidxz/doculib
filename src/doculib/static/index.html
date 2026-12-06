@@ -71,7 +71,6 @@ button, select, textarea { font: inherit; color: inherit; }
   color: inherit; background: var(--surface); border: 1px solid var(--rule);
   border-bottom: 2px solid var(--ink); border-radius: 4px 4px 0 0;
 }
-#add-pmid::placeholder { color: var(--muted); }
 .drop {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
   gap: .2rem 1rem; margin: 1rem 0; padding: 1.1rem 1.2rem; cursor: pointer;
@@ -142,7 +141,6 @@ button, select, textarea { font: inherit; color: inherit; }
   background: var(--surface); border: 1px solid var(--rule); border-bottom: 2px solid var(--ink);
   border-radius: 4px 4px 0 0;
 }
-#claim::placeholder { color: var(--muted); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: .75rem; }
 .go {
   background: var(--ink); color: var(--paper); border: 0; border-radius: 4px;
@@ -384,7 +382,7 @@ mark {
           edition only.</p>
         <label class="field" for="add-pmid">PMID</label>
         <div class="add-row">
-          <input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
+          <input id="add-pmid" inputmode="numeric" autocomplete="off">
           <button type="button" class="plain" id="add-check">Check</button>
           <button type="button" class="plain" id="add-open">Open PDF
             <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
@@ -413,9 +411,8 @@ mark {
   </header>
 
   <form id="ask">
-    <label for="claim">Claim or question</label>
-    <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required
-      placeholder="Vitamin D speeds sputum culture conversion in pulmonary tuberculosis."></textarea>
+    <label for="claim">Claim</label>
+    <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required></textarea>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
       <p id="status"></p>
