@@ -3,21 +3,20 @@
 import argparse
 import json
 import math
-import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
+from pymongo import UpdateOne
 
 from doculib.config import ICITE, ICITE_BATCH, JEV_MODEL, JEV_URL, JEV_WORKERS, PAPERS
-from doculib.db import connect
+from doculib.db import Db, connect
 from doculib.folders import read_blocks, read_lines
 from doculib.jev import post_json
 from doculib.llm import load_env, require
 from doculib.pmc import retrying_get
 from doculib.rank import DESIGNS, design_from_types
-from doculib.retrieve import PAPER_FROM
 
 DESIGN_QUESTION = {"design": {
     "type": "choice",
@@ -47,18 +46,28 @@ class ICiteError(Exception):
     pass
 
 
-def _only(pmids: list[int] | None) -> str:
-    """The SQL clause that keeps the papers named, or all when none are."""
-    return "" if pmids is None else f" AND d.pmid IN ({','.join(str(int(n)) for n in pmids)})"
+def _papers(db: Db, pmids: list[int] | None, *fields: str) -> list[tuple[dict, dict]]:
+    """(paper, its paper_meta or {}) for every corpus paper, of the papers in `pmids` when
+    given; each paper with `fields` only."""
+    only = None if pmids is None else {"$in": [int(n) for n in pmids]}
+    meta = {m["_id"]: m for m in db.paper_meta.find({} if only is None else {"_id": only})}
+    return [(d, meta.get(d["pmid"], {})) for d in db.papers.find(
+        {} if only is None else {"pmid": only}, {"pmid": 1, **dict.fromkeys(fields, 1)})]
 
 
-def fetch_citations(con: sqlite3.Connection, http: httpx.Client, *, refresh: bool = False,
+def _store(db: Db, rows: list[tuple[int, dict]]) -> None:
+    """Set each PMID's fields in paper_meta, leaving its other fields as they are."""
+    if rows:
+        db.paper_meta.bulk_write([UpdateOne({"_id": pmid}, {"$set": fields}, upsert=True)
+                                  for pmid, fields in rows])
+
+
+def fetch_citations(db: Db, http: httpx.Client, *, refresh: bool = False,
                     pause: float = 0.2, pmids: list[int] | None = None) -> int:
     """iCite's citation count for every PMID without one (all with `refresh`), of the papers in
     `pmids` when given; returns how many."""
-    pmids = [r[0] for r in con.execute(
-        f"SELECT DISTINCT d.pmid FROM {PAPER_FROM} WHERE (? OR m.citations IS NULL){_only(pmids)}"
-        " ORDER BY d.pmid", (refresh,))]
+    pmids = sorted({d["pmid"] for d, m in _papers(db, pmids)
+                    if refresh or m.get("citations") is None})
     get, stored = retrying_get(http), 0
     for i in range(0, len(pmids), ICITE_BATCH):
         chunk = pmids[i:i + ICITE_BATCH]
@@ -71,12 +80,10 @@ def fetch_citations(con: sqlite3.Connection, http: httpx.Client, *, refresh: boo
             if not (isinstance(x, dict) and isinstance(x.get("pmid"), int)
                     and isinstance(x.get("citation_count"), int | None)):
                 raise ICiteError(f"iCite entry not understood: {x!r}")
-        # a null count is iCite not knowing; the row stays NULL
-        rows = [(x["pmid"], x["citation_count"]) for x in reply["data"]
+        # a null count is iCite not knowing; the field stays null
+        rows = [(x["pmid"], {"citations": x["citation_count"]}) for x in reply["data"]
                 if x.get("citation_count") is not None]
-        con.executemany("INSERT INTO paper_meta (pmid, citations) VALUES (?, ?)"
-                        " ON CONFLICT(pmid) DO UPDATE SET citations = excluded.citations", rows)
-        con.commit()
+        _store(db, rows)
         stored += len(rows)
         time.sleep(pause)
     return stored
@@ -106,15 +113,16 @@ def state_of(pid: str, title: str, root: Path) -> str:
     return f"TITLE: {title}\nABSTRACT: {' '.join(lines) or 'none'}"
 
 
-def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path = PAPERS,
+def classify_designs(db: Db, http: httpx.Client, *, root: Path = PAPERS,
                      max_usd: float, limit: int | None = None, workers: int = JEV_WORKERS,
                      batch: int = 500, pmids: list[int] | None = None) -> dict:
     """Jev's design for every paper PubMed's types leave silent, of the papers in `pmids` when
     given, newest full text first."""
-    todo = [(pid, pmid, title) for pid, pmid, title, types in con.execute(
-        f"SELECT d.id, d.pmid, d.title, d.pub_types FROM {PAPER_FROM} WHERE m.design IS NULL"
-        f"{_only(pmids)} ORDER BY d.has_fulltext DESC, d.year DESC, d.pmid")
-        if design_from_types(json.loads(types)) is None]
+    silent = [d for d, m in _papers(db, pmids, "title", "pub_types", "has_fulltext", "year")
+              if m.get("design") is None and design_from_types(d["pub_types"]) is None]
+    silent.sort(key=lambda d: (not d["has_fulltext"], d["year"] is None, -(d["year"] or 0),
+                               d["pmid"]))
+    todo = [(d["_id"], d["pmid"], d["title"]) for d in silent]
     headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
 
     def one(paper):
@@ -138,10 +146,7 @@ def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path 
             rows = [r[0] for r in results if r]
             n_failed, batch_cost = results.count(None), sum(r[1] for r in results if r)
             spent += batch_cost
-            con.executemany("INSERT INTO paper_meta (pmid, design, design_p) VALUES (?, ?, ?)"
-                            " ON CONFLICT(pmid) DO UPDATE SET design = excluded.design,"
-                            " design_p = excluded.design_p", rows)
-            con.commit()
+            _store(db, [(pmid, {"design": d, "design_p": p}) for pmid, d, p in rows])
             done, failed = done + len(rows), failed + n_failed
             print(f"done {done} failed {failed} spent ${spent:.4f}", flush=True)
             if not rows:
@@ -154,14 +159,13 @@ def classify_designs(con: sqlite3.Connection, http: httpx.Client, *, root: Path 
     return {"done": done, "failed": failed, "spent_usd": spent, "remaining": len(todo) - done}
 
 
-def status(con: sqlite3.Connection) -> dict:
+def status(db: Db) -> dict:
     by_source = {"pubmed": 0, "jev": 0, "none": 0}
     n = cited = 0
-    for types, design, citations in con.execute(
-            f"SELECT d.pub_types, m.design, m.citations FROM {PAPER_FROM}"):
-        n, cited = n + 1, cited + (citations is not None)
-        by_source["pubmed" if design_from_types(json.loads(types)) else
-                  "jev" if design else "none"] += 1
+    for d, m in _papers(db, None, "pub_types"):
+        n, cited = n + 1, cited + (m.get("citations") is not None)
+        by_source["pubmed" if design_from_types(d["pub_types"]) else
+                  "jev" if m.get("design") else "none"] += 1
     return {"documents": n, "with_citations": cited, "design_by_source": by_source}
 
 
@@ -175,15 +179,15 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--limit", type=int)
     sub.add_parser("status")
     a = ap.parse_args(argv)
-    con = connect()
+    db = connect()
     if a.cmd == "status":
-        res = status(con)
+        res = status(db)
     else:
         with httpx.Client(timeout=60, headers={"User-Agent": "doculib"}) as http:
             if a.cmd == "citations":
-                res = {"stored": fetch_citations(con, http, refresh=a.refresh)}
+                res = {"stored": fetch_citations(db, http, refresh=a.refresh)}
             else:
-                res = classify_designs(con, http, max_usd=a.max_usd, limit=a.limit)
+                res = classify_designs(db, http, max_usd=a.max_usd, limit=a.limit)
     print(json.dumps(res, indent=1))
 
 

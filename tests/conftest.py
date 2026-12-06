@@ -1,27 +1,42 @@
-"""Shared test data: one abstract-only paper, a search hit on it, a fake Claude and a fake Jev."""
+"""Shared test data: one abstract-only paper, a search hit on it, a fake Claude and a fake Jev,
+and a MongoDB database of its own for each test."""
 
+import hashlib
 import json
 import os
 import tempfile
+import time
 import uuid
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+# the one line the suite takes from the real env file: Mongo's password, read as config.setting
+# reads it, before DOCULIB_ENV is pointed away
+_env = Path(os.environ.get("DOCULIB_ENV", Path.home() / ".config" / "doculib" / "env"))
+for _line in _env.read_text().splitlines() if _env.exists() else []:
+    _k, _eq, _v = _line.strip().removeprefix("export ").partition("=")
+    if _eq and _k.strip() == "DOCULIB_MONGO_PASSWORD":
+        os.environ.setdefault("DOCULIB_MONGO_PASSWORD", _v.strip().strip("'\""))
 # before any doculib import, as config reads the model settings at import: the suite runs on the
 # default models whatever the real env file or the shell names, and never reads that file
 os.environ["DOCULIB_ENV"] = str(Path(tempfile.gettempdir()) / f"doculib-no-env-{uuid.uuid4().hex}")
+os.environ["DOCULIB_MONGO_DB"] = "doculib_test_default"  # never the live database by default
 os.environ.pop("DOCULIB_CLAIM_MODEL", None)
 os.environ.pop("DOCULIB_JUDGE_MODEL", None)
 os.environ.pop("DOCULIB_SUMMARY_MODEL", None)
 # fake keys: a judge's key check passes, and no real key can reach a model from a test
 os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
+from pymongo.errors import PyMongoError
+
 from doculib.api import create_app
 from doculib.claims import Claim, Entity
-from doculib.db import rebuild
+from doculib.config import MONGO_DB
+from doculib.db import Db, client, connect, rebuild
 from doculib.folders import build_paper
 from doculib.jats import parse_jats
 from doculib.judge import judge_events
@@ -34,9 +49,47 @@ HIT = {"passage_id": "PMID111:2-4", "score": 0.5, "paper_id": "PMID111", "first"
        "section": "Abstract", "kind": "abstract"}
 
 
+_made: set[str] = set()  # the running test's databases
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _mongo_answers():
+    """Mongo answering, or the run stops at once; the default test database dropped at the end."""
+    try:
+        client().admin.command("ping")
+    except PyMongoError:
+        pytest.exit("doculib-mongo is not reachable at 127.0.0.1:27027; start it with"
+                    " scripts/compose.sh up -d doculib-mongo")
+    yield
+    client().drop_database(MONGO_DB)
+
+
+@pytest.fixture(autouse=True)
+def _drop_test_databases():
+    """A test's databases dropped as it ends, so the server keeps few files open and a run that
+    is killed leaves at most one behind."""
+    yield
+    while _made:
+        client().drop_database(_made.pop())
+
+
+def no_sleep(monkeypatch, *modules: str) -> None:
+    """time.sleep a no-op in `modules` alone. Never patch time.sleep itself: pymongo's monitor
+    threads sleep between checks, and would spin and starve the test."""
+    for m in modules:
+        monkeypatch.setattr(f"{m}.time", SimpleNamespace(**vars(time) | {"sleep": lambda s: None}))
+
+
+def mongo_db(tmp_path) -> Db:
+    """The database of the test that owns `tmp_path`."""
+    name = "doculib_test_" + hashlib.sha1(str(tmp_path).encode()).hexdigest()[:12]
+    _made.add(name)
+    return connect(name=name)
+
+
 def corpus(tmp_path, *recs):
-    """(papers root, db path) holding one abstract-only paper per record."""
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    """(papers root, db) holding one abstract-only paper per record."""
+    papers, db = tmp_path / "papers", mongo_db(tmp_path)
     for r in recs:
         build_paper(r, None, None, papers)
     rebuild(db, papers)
@@ -50,7 +103,7 @@ def hits_on(*pmids: int) -> list[dict]:
 
 @pytest.fixture
 def tiny_corpus(tmp_path):
-    """(papers root, db path) holding PMID111, built from REC."""
+    """(papers root, db) holding PMID111, built from REC."""
     return corpus(tmp_path, REC)
 
 
@@ -62,8 +115,8 @@ BODY_HIT = {"passage_id": "PMC999:6-7", "score": 0.5, "paper_id": "PMC999", "fir
 
 @pytest.fixture
 def full_corpus(tmp_path):
-    """(papers root, db path) holding PMC999, a full-text paper."""
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    """(papers root, db) holding PMC999, a full-text paper."""
+    papers, db = tmp_path / "papers", mongo_db(tmp_path)
     article = (Path(__file__).parent / "fixtures" / "article.xml").read_bytes()
     build_paper(REC | {"pmid": 999, "pmcid": "PMC999"},
                 {"pmcid": "PMC999", "version": 1, "license_code": "CC BY", "is_manuscript": False,
@@ -133,7 +186,7 @@ def claims_app(tiny_corpus, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     def make(**kw):
-        return create_app(**{"search_fn": lambda q, e, n: [HIT], "db_path": db, "root": papers,
+        return create_app(**{"search_fn": lambda q, e, n: [HIT], "db": db, "root": papers,
                              "call": FakeClaude(answer), "http": keeping_jev()} | kw)
 
     return make
@@ -141,15 +194,15 @@ def claims_app(tiny_corpus, monkeypatch):
 
 @pytest.fixture
 def three_passages(tmp_path, monkeypatch):
-    """(papers, db, events): events(call, con) is judge_events over three supporting passages,
-    with Claude asked one passage at a time."""
+    """(papers, db, events): events(call) is judge_events over three supporting passages, with
+    Claude asked one passage at a time."""
     papers, db = corpus(tmp_path, *(REC | {"pmid": n} for n in (111, 222, 333)))
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
 
-    def events(call, con):
-        return judge_events("Is DnaN a target?", "personal", con=con,
+    def events(call):
+        return judge_events("Is DnaN a target?", "personal", db=db,
                             search_fn=lambda q, e, n: hits_on(111, 222, 333), http=keeping_jev(),
-                            call=call, db_path=db, root=papers)
+                            call=call, root=papers)
 
     return papers, db, events

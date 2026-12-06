@@ -6,7 +6,6 @@ import json
 import logging
 import queue
 import re
-import sqlite3
 import threading
 import time
 import uuid
@@ -19,8 +18,9 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from pymongo.errors import PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
@@ -28,7 +28,6 @@ from doculib import links
 from doculib.claims import ClaimError
 from doculib.config import (
     CLAIM_MODEL,
-    DB,
     EFFORT,
     INBOX,
     JUDGE_MODEL,
@@ -37,14 +36,11 @@ from doculib.config import (
     STEP_MODELS,
     SUMMARY_MODEL,
 )
-from doculib.db import connect
-from doculib.decisions import open_decisions
+from doculib.db import Db, connect, find_paper
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
 from doculib.retrieve import (
-    PAPER_COLS,
-    PAPER_FROM,
     Indexer,
     Search,
     candidates,
@@ -59,7 +55,7 @@ _ID = re.compile(r"(PMC|PMID)[0-9]+")
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
 FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic.APIError,
-            ModelError, *INDEX_DOWN)
+            ModelError, *INDEX_DOWN, PyMongoError)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
 MAX_PDF_BYTES = 100 * 2**20
@@ -124,6 +120,8 @@ def failure(e: Exception) -> tuple[int, str]:
         return 502, f"The model could not type the claim: {e}; try again"
     if isinstance(e, INDEX_DOWN):
         return 503, "the search index is not reachable; start the doculib-qdrant container"
+    if isinstance(e, PyMongoError):
+        return 503, "the database is not reachable; start the doculib-mongo container"
     if isinstance(e, RuntimeError):
         return 503, str(e)  # llm.require: names the missing key and the file it goes in
     return 502, f"a model service failed ({type(e).__name__}: {e}); try again"
@@ -133,16 +131,12 @@ def _line(**event) -> str:
     return json.dumps(event) + "\n"
 
 
-def _release(events: Events, con: sqlite3.Connection) -> None:
-    """Close the events (which waits for the Claude calls in flight and stores them), then con."""
-    try:
-        events.close()
-    finally:
-        con.close()
+def _release(events: Events) -> None:
+    """Close the events, which waits for the Claude calls in flight and stores them."""
+    events.close()
 
 
-def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
-                  root: Path) -> Iterator[str]:
+def support_lines(events: Events, req: SupportRequest, root: Path) -> Iterator[str]:
     """judge_events as NDJSON lines; a failure is the last line, an `error` event."""
     try:
         try:
@@ -168,12 +162,12 @@ def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
     except GeneratorExit:  # the reader went away; Starlette drops us, possibly on the event loop
         # ponytail: one thread per abandoned request, no cap; it waits for the Claude calls in
         # flight and stores them. A bounded pool is the upgrade if abandoned requests pile up.
-        threading.Thread(target=_release, args=(events, con), name=CLEANUP, daemon=False).start()
+        threading.Thread(target=_release, args=(events,), name=CLEANUP, daemon=False).start()
         raise
-    _release(events, con)
+    _release(events)
 
 
-def summary_lines(events: Events, con: sqlite3.Connection) -> Iterator[str]:
+def summary_lines(events: Events) -> Iterator[str]:
     """summarize's events as NDJSON lines; it ends on `done` or on an `error` line."""
     try:
         for name, x in events:
@@ -193,10 +187,10 @@ def summary_lines(events: Events, con: sqlite3.Connection) -> Iterator[str]:
         log.exception("summary stream")
         yield _line(event="error", status=500, detail="internal error; see the server log")
     finally:  # a reader who left: closing the events closes the stream to Claude
-        _release(events, con)
+        _release(events)
 
 
-def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path = PAPERS,
+def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path = PAPERS,
                call: Call | None = None, http: httpx.Client | None = None,
                stream_call: StreamCall | None = None, indexer: Indexer | None = None,
                read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX) -> FastAPI:
@@ -205,13 +199,18 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
     lock = threading.Lock()
     one_paper = threading.Lock()  # one add or remove at a time
 
-    def searcher() -> Search:
-        return search_fn if search_fn is not None else real_search()
+    @app.exception_handler(PyMongoError)
+    def database_down(request: Request, e: PyMongoError) -> JSONResponse:
+        log.warning("the database failed: %s", e)
+        status, detail = failure(e)
+        return JSONResponse({"detail": detail}, status)
 
-    def db() -> sqlite3.Connection:
-        con = connect(db_path)  # one per request
-        con.row_factory = sqlite3.Row
-        return con
+    def store() -> Db:
+        """`db`, else the configured database (connecting is cheap once its indexes exist)."""
+        return db if db is not None else connect()
+
+    def searcher() -> Search:
+        return search_fn if search_fn is not None else real_search(store())
 
     def judging() -> dict:
         """judge's keyword arguments; the real model and Jev clients are built once, if needed."""
@@ -222,7 +221,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 real["call"] = call or make_call()
                 if "http" not in real:  # web() may have built it for the inbox
                     real["http"] = http or httpx.Client(timeout=30)
-        return {"search_fn": searcher(), "db_path": db_path, "root": root,
+        return {"search_fn": searcher(), "db": store(), "root": root,
                 "call": real["call"], "http": real["http"]}
 
     def streaming() -> StreamCall:
@@ -251,19 +250,15 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 real["indexer"] = indexer or real_indexer()
         return {"indexer": real["indexer"], "root": root, "inbox": inbox}
 
-    def one_at_a_time(work: Callable[[sqlite3.Connection], dict]) -> dict:
-        """`work` on its own connection, refused while another add or remove runs."""
+    def one_at_a_time(work: Callable[[Db], dict]) -> dict:
+        """`work` on the database, refused while another add or remove runs."""
         if not one_paper.acquire(blocking=False):
             raise HTTPException(409, BUSY)
-        con = None
         try:
-            con = connect(db_path)
-            return work(con)
+            return work(store())
         except pdf_inbox.InboxError as e:
             raise HTTPException(e.status, e.detail) from e
         finally:
-            if con is not None:
-                con.close()
             one_paper.release()
 
     @app.get("/", include_in_schema=False)
@@ -283,7 +278,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         t2 = time.perf_counter()
         results = [{"passage_id": c.passage_id, "score": c.score, "section": c.section,
                     "kind": c.kind, "lines": [c.first, c.last], "text": c.lines, "paper": c.paper}
-                   for c in candidates(hits, edition, db_path, root)]
+                   for c in candidates(hits, edition, store(), root)]
         return {"query": q, "edition": edition,
                 "timing_ms": {"search": round((t2 - t1) * 1000),
                               "total": round((time.perf_counter() - t0) * 1000)},
@@ -293,27 +288,21 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
     def paper_endpoint(paper_id: str, edition: Edition = "personal") -> dict:
         if not _ID.fullmatch(paper_id):
             raise HTTPException(404)
-        con = db()
-        try:
-            r = con.execute(f"SELECT {PAPER_COLS} FROM {PAPER_FROM} WHERE d.id = ?",
-                            (paper_id,)).fetchone()
-        finally:
-            con.close()
-        if r is None or edition not in json.loads(r["editions"]):
+        d = store()
+        r = find_paper(d, paper_id)
+        if r is None or edition not in r["editions"]:
             raise HTTPException(404)
-        return {"meta": paper_dict(r), "blocks": read_blocks(paper_id, root),
+        return {"meta": paper_dict(r, d.paper_meta.find_one({"_id": r["pmid"]})),
+                "blocks": read_blocks(paper_id, root),
                 "lines": read_lines(paper_id, 1, r["n_lines"], root)}
 
     @app.get("/papers/{pmid}/pdf")
     def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
         """What we hold for paper `pmid`, before a PDF is chosen; not held up by an add."""
-        con = connect(db_path)
         try:
-            return pdf_inbox.check_pmid(pmid, con=con, http=web())
+            return pdf_inbox.check_pmid(pmid, db=store(), http=web())
         except pdf_inbox.InboxError as e:
             raise HTTPException(e.status, e.detail) from e
-        finally:
-            con.close()
 
     async def adding(pmid: int, request: Request, anyway: list[str],
                      step: Callable[[str], None] = lambda name: None) -> Callable[[], dict]:
@@ -326,8 +315,8 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 raise HTTPException(413, f"the PDF is larger than {MAX_PDF_BYTES // 2**20} MB")
         kw = await run_in_threadpool(inboxing)
         read = read_pdf or pdf_inbox.read_pdf
-        return lambda: one_at_a_time(lambda con: pdf_inbox.add_pdf(
-            pmid, bytes(body), anyway=frozenset(anyway), con=con, http=real["http"], read=read,
+        return lambda: one_at_a_time(lambda d: pdf_inbox.add_pdf(
+            pmid, bytes(body), anyway=frozenset(anyway), db=d, http=real["http"], read=read,
             step=step, **kw))
 
     Anyway = Annotated[list[Literal["not_tb", "mismatch"]], Query()]
@@ -354,6 +343,10 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 events.put(_line(event="done", **work()))
             except HTTPException as e:
                 events.put(_line(event="error", status=e.status_code, detail=e.detail))
+            except PyMongoError as e:
+                log.warning("the database failed: %s", e)
+                status, detail = failure(e)
+                events.put(_line(event="error", status=status, detail=detail))
             except Exception:  # the contract's last line; the cause goes to the log
                 log.exception("add pdf stream")
                 events.put(_line(event="error", status=500, detail="internal error; see the server log"))
@@ -366,11 +359,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
     def pdf_link_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
         """Where paper `pmid`'s PDF can be found, for the reader's browser to open with their own
         access; doculib downloads nothing."""
-        con = connect(db_path)
-        try:
-            found = links.pdf_link(con, web(), pmid)
-        finally:
-            con.close()
+        found = links.pdf_link(store(), web(), pmid)
         if found is None:
             raise HTTPException(404, f"no paper with PMID {pmid} in the corpus")
         return found
@@ -378,7 +367,7 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
     @app.delete("/papers/{pmid}/pdf")
     def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
         kw = inboxing()
-        return one_at_a_time(lambda con: pdf_inbox.remove_pdf(pmid, con=con, **kw))
+        return one_at_a_time(lambda d: pdf_inbox.remove_pdf(pmid, db=d, **kw))
 
     @app.get("/models")
     def models_endpoint() -> dict:
@@ -390,31 +379,23 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
 
     @app.post("/claims/support")
     def support_endpoint(req: SupportRequest) -> dict:
-        kw = judging()  # before the connection, so nothing leaks when building fails
-        con = open_decisions(db_path, check_same_thread=False)
+        kw = judging()
         try:
-            j = judge(req.claim, req.edition, con=con, fresh=req.fresh, **kw, **req.models())
+            j = judge(req.claim, req.edition, fresh=req.fresh, **kw, **req.models())
         except FAILURES as e:
             raise HTTPException(*failure(e)) from e
-        finally:
-            con.close()
         return support_body(j, req, root)
 
     @app.post("/claims/support/stream")
     def support_stream(req: SupportRequest) -> StreamingResponse:
-        kw = judging()
-        # used by several threads in turn: the pool workers that step the body, then maybe CLEANUP
-        con = open_decisions(db_path, check_same_thread=False)
-        events = judge_events(req.claim, req.edition, con=con, fresh=req.fresh, **kw,
+        events = judge_events(req.claim, req.edition, fresh=req.fresh, **judging(),
                               **req.models())
-        return StreamingResponse(support_lines(events, con, req, root),
+        return StreamingResponse(support_lines(events, req, root),
                                  media_type="application/x-ndjson")
 
     @app.post("/claims/summarize")
     def summarize_endpoint(req: SummaryRequest) -> StreamingResponse:
-        stream = streaming()  # before the connection, so nothing leaks when building fails
-        con = open_decisions(db_path, check_same_thread=False)  # stepped by the pool's threads
-        return StreamingResponse(summary_lines(summarize(con, stream, req), con),
+        return StreamingResponse(summary_lines(summarize(store(), streaming(), req)),
                                  media_type="application/x-ndjson")
 
     return app

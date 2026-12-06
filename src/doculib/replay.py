@@ -3,14 +3,16 @@ write one normalized answer per (text, claim model, judge model, reread), and di
 
 import argparse
 import json
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import httpx
+
 from doculib.api import SupportRequest, support_body
 from doculib.claims import Claim, claim_key, claim_prompt_sha, claim_sha
-from doculib.config import JUDGE_MODEL, PAPERS
-from doculib.decisions import get, open_decisions
+from doculib.config import JUDGE_MODEL, MONGO_DB, MONGO_URL, PAPERS
+from doculib.db import Db, connect
+from doculib.decisions import get
 from doculib.judge import judge
 from doculib.llm import load_env
 from doculib.retrieve import Search, real_search
@@ -30,17 +32,16 @@ def _blocked(*_a, **_k):
     raise Blocked("replay reads only the cache")
 
 
-def stored_texts(con: sqlite3.Connection) -> list[tuple[str, str]]:
+def stored_texts(db: Db) -> list[tuple[str, str]]:
     """(text, claim model) of each claim answer stored under today's prompt, oldest first; an
     answer under an older prompt would be typed again by today's code, so it cannot be replayed."""
     out: dict[tuple[str, str], None] = {}
-    for model, prompt_sha, text in con.execute(
-            "SELECT model, prompt_sha, json_extract(response, '$.text') FROM decisions"
-            " WHERE stage = 'claim' AND json_extract(response, '$.text') IS NOT NULL"
-            " ORDER BY created_at"):
+    for d in db.decisions.find({"stage": "claim", "response.text": {"$ne": None}},
+                               {"model": 1, "prompt_sha": 1, "response.text": 1}
+                               ).sort([("created_at", 1), ("_id", 1)]):
         try:
-            if prompt_sha == claim_prompt_sha(model):
-                out[(text, model)] = None
+            if d["prompt_sha"] == claim_prompt_sha(d["model"]):
+                out[(d["response"]["text"], d["model"])] = None
         except KeyError:  # a model no longer configured
             continue
     return list(out)
@@ -56,19 +57,17 @@ def normalize(body: dict) -> dict:
     return out
 
 
-def capture(texts: list[tuple[str, str]], *, con: sqlite3.Connection, search_fn: Search,
-            root: Path, out: Path) -> int:
+def capture(texts: list[tuple[str, str]], *, db: Db, search_fn: Search, root: Path,
+            out: Path) -> int:
     """Write (truncating `out`) one JSON line per (text, claim model, judge model, reread) of
     `texts`, a list of (text, claim model); returns the lines."""
-    db = Path(con.execute("PRAGMA database_list").fetchone()[2])
     n = 0
     with out.open("w") as f:
         for text, cm in texts:
-            hit = get(con, claim_key(text, cm))
+            hit = get(db, claim_key(text, cm))
             claim = Claim.model_validate(hit["response"]["claim"]) if hit else None
-            judges = [m for (m,) in con.execute(
-                "SELECT DISTINCT model FROM decisions WHERE stage = 'claude' AND claim_sha = ?"
-                " ORDER BY model", (claim_sha(claim),))] if claim else []
+            judges = sorted(db.decisions.distinct(
+                "model", {"stage": "claude", "claim_sha": claim_sha(claim)})) if claim else []
             for jm in judges or [JUDGE_MODEL]:
                 for rr in ((False, True) if claim else (False,)):
                     line = {"text": text, "claim_model": cm, "judge_model": jm, "reread": rr}
@@ -76,9 +75,9 @@ def capture(texts: list[tuple[str, str]], *, con: sqlite3.Connection, search_fn:
                         if claim is None:
                             raise LookupError("claim not stored")
                         with closing(_blocked_http()) as http:
-                            j = judge(text, "personal", con=con, search_fn=search_fn, http=http,
+                            j = judge(text, "personal", db=db, search_fn=search_fn, http=http,
                                       call=_blocked, model=jm, claim_model=cm, reread=rr,
-                                      db_path=db, root=root)
+                                      root=root)
                         req = SupportRequest(claim=text, claim_model=cm, judge_model=jm,
                                              reread_flagged=rr)
                         line["answer"] = normalize(support_body(j, req, root))
@@ -90,9 +89,7 @@ def capture(texts: list[tuple[str, str]], *, con: sqlite3.Connection, search_fn:
     return n
 
 
-def _blocked_http():
-    import httpx
-
+def _blocked_http() -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(_blocked))
 
 
@@ -162,7 +159,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m doculib.replay")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
-    c.add_argument("--db", type=Path, required=True)
+    c.add_argument("--mongo-db", default=MONGO_DB)
     c.add_argument("--out", type=Path, required=True)
     d = sub.add_parser("diff")
     d.add_argument("before", type=Path)
@@ -172,9 +169,8 @@ def main(argv: list[str] | None = None) -> None:
     if a.cmd == "capture":
         load_env()  # judge checks its keys are set; no call is ever made
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        with closing(open_decisions(a.db)) as con:
-            n = capture(stored_texts(con), con=con, search_fn=real_search(), root=PAPERS,
-                        out=a.out)
+        db = connect(MONGO_URL, a.mongo_db)
+        n = capture(stored_texts(db), db=db, search_fn=real_search(db), root=PAPERS, out=a.out)
         print(f"{n} lines written to {a.out}")
     else:
         print(diff(a.before, a.after, json.loads(a.id_map.read_text()) if a.id_map else {}))

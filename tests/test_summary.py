@@ -1,15 +1,14 @@
 import json
-import sqlite3
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
 
 import httpx
 import pytest
+from conftest import mongo_db
 from fastapi.testclient import TestClient
 
 from doculib import summary
 from doculib.config import SUMMARY_MODEL
-from doculib.decisions import open_decisions
 from doculib.llm import FALLBACK_BETA, stream_claude
 from doculib.summary import SummaryRequest, summarize, user_text
 
@@ -20,8 +19,8 @@ SOURCE = {"n": 1, "side": "supports", "text": "Griselimycin kills non-replicatin
 REQ = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?", "sources": [SOURCE]}
 
 
-def cached_done(con):  # a summary from the cache says when it was written
-    at = con.execute("SELECT created_at FROM decisions WHERE stage = 'summary'").fetchone()[0]
+def cached_done(db):  # a summary from the cache says when it was written
+    at = db.decisions.find_one({"stage": "summary"})["created_at"]
     return ("done", {"cost_usd": 0.0, "cached": True, "model": SUMMARY_MODEL, "created_at": at})
 
 
@@ -45,14 +44,12 @@ def answering() -> FakeStream:
 
 
 @pytest.fixture
-def con(tmp_path):
-    c = open_decisions(tmp_path / "c.sqlite")
-    yield c
-    c.close()
+def db(tmp_path):
+    return mongo_db(tmp_path)
 
 
-def run(con, fake, req=REQ) -> list:
-    return list(summarize(con, fake, SummaryRequest(**req)))
+def run(db, fake, req=REQ) -> list:
+    return list(summarize(db, fake, SummaryRequest(**req)))
 
 
 def lines(app, body) -> list[dict]:
@@ -62,15 +59,12 @@ def lines(app, body) -> list[dict]:
 
 
 def stored(db) -> int:
-    check = open_decisions(db)
-    n = check.execute("SELECT count(*) FROM decisions WHERE stage = 'summary'").fetchone()[0]
-    check.close()
-    return n
+    return db.decisions.count_documents({"stage": "summary"})
 
 
-def test_a_summary_streams_and_reports_its_cost(con):
+def test_a_summary_streams_and_reports_its_cost(db):
     fake = answering()
-    events = run(con, fake)
+    events = run(db, fake)
     assert [name for name, _ in events] == ["delta", "delta", "done"]
     assert [x for _, x in events[:2]] == ["Supported by ", "[1]."]
     done = events[2][1]
@@ -83,58 +77,58 @@ def test_a_summary_streams_and_reports_its_cost(con):
     assert "None" not in user and "retracted" not in user
 
 
-def test_the_same_request_is_answered_from_the_cache(con):
-    run(con, answering())
+def test_the_same_request_is_answered_from_the_cache(db):
+    run(db, answering())
     again = FakeStream()
-    assert run(con, again) == [("delta", "Supported by [1]."), cached_done(con)]
+    assert run(db, again) == [("delta", "Supported by [1]."), cached_done(db)]
     assert again.calls == []
 
 
-def test_a_claim_spelled_with_other_whitespace_is_answered_from_the_cache(con):
+def test_a_claim_spelled_with_other_whitespace_is_answered_from_the_cache(db):
     fake = answering()
-    run(con, fake, REQ | {"claim": "  Is DnaN a target in\nnon-replicating M. tuberculosis? "})
-    assert run(con, fake) == [("delta", "Supported by [1]."), cached_done(con)]
+    run(db, fake, REQ | {"claim": "  Is DnaN a target in\nnon-replicating M. tuberculosis? "})
+    assert run(db, fake) == [("delta", "Supported by [1]."), cached_done(db)]
     assert len(fake.calls) == 1 and REQ["claim"] in fake.calls[0]["messages"][0]["content"]
 
 
-def test_a_refused_summary_is_an_error_and_is_not_cached(con):
+def test_a_refused_summary_is_an_error_and_is_not_cached(db):
     fake = FakeStream(INFO | {"refusal": "bio", "stop_reason": "refusal"})
-    assert run(con, fake) == [("error", "refused (bio)")]
-    assert run(con, fake) == [("error", "refused (bio)")]
+    assert run(db, fake) == [("error", "refused (bio)")]
+    assert run(db, fake) == [("error", "refused (bio)")]
     assert len(fake.calls) == 2
 
 
-def test_an_empty_answer_is_an_error(con):
-    [(name, _)] = run(con, FakeStream(INFO))
+def test_an_empty_answer_is_an_error(db):
+    [(name, _)] = run(db, FakeStream(INFO))
     assert name == "error"
 
 
 @pytest.mark.parametrize(("stop_reason", "why"), [
     ("max_tokens", "the summary was cut off at the token limit"),  # asked again, likely cut again
     ("failed", "no summary (stop_reason failed); try again")])  # a failed OpenAI response
-def test_an_unfinished_answer_is_an_error_and_is_not_stored(con, stop_reason, why):
+def test_an_unfinished_answer_is_an_error_and_is_not_stored(db, stop_reason, why):
     fake = FakeStream("Supported ", "by", INFO | {"stop_reason": stop_reason})
-    assert run(con, fake) == [("delta", "Supported "), ("delta", "by"), ("error", why)]
-    assert con.execute("SELECT count(*) FROM decisions WHERE stage = 'summary'").fetchone()[0] == 0
-    run(con, fake)
+    assert run(db, fake) == [("delta", "Supported "), ("delta", "by"), ("error", why)]
+    assert stored(db) == 0
+    run(db, fake)
     assert len(fake.calls) == 2  # asked again
 
 
-def test_a_summary_call_is_recorded(con):
-    run(con, FakeStream(INFO | {"refusal": "bio", "stop_reason": "refusal"}))
-    run(con, FakeStream(INFO))
-    run(con, FakeStream("Supported ", INFO | {"stop_reason": "max_tokens"}))
-    run(con, answering())
-    run(con, answering())  # from the cache: no call
+def test_a_summary_call_is_recorded(db):
+    run(db, FakeStream(INFO | {"refusal": "bio", "stop_reason": "refusal"}))
+    run(db, FakeStream(INFO))
+    run(db, FakeStream("Supported ", INFO | {"stop_reason": "max_tokens"}))
+    run(db, answering())
+    run(db, answering())  # from the cache: no call
     usd = pytest.approx(0.006)
-    assert con.execute("SELECT stage, outcome, cost_usd FROM calls ORDER BY rowid").fetchall() == [
+    assert [(c["stage"], c["outcome"], c["cost_usd"]) for c in db.calls.find().sort("_id")] == [
         ("summary", "refused", usd), ("summary", "error", usd), ("summary", "cut_off", usd),
         ("summary", "answer", usd)]
 
 
-def test_a_retracted_source_is_marked_in_the_prompt(con):
+def test_a_retracted_source_is_marked_in_the_prompt(db):
     fake = answering()
-    run(con, fake, REQ | {"sources": [SOURCE | {"retracted": True}]})
+    run(db, fake, REQ | {"sources": [SOURCE | {"retracted": True}]})
     user = fake.calls[0]["messages"][0]["content"]
     assert '<source n="1" side="supports" retracted="true">' in user
 
@@ -197,32 +191,19 @@ def test_a_connection_lost_mid_summary_ends_on_a_502_line_and_stores_nothing(cla
     assert stored(tiny_corpus[1]) == 0
 
 
-def test_any_other_failure_ends_on_the_fixed_500_line_and_closes_the_connection(
-        claims_app, monkeypatch, caplog):
-    opened = []
-
-    def spy(*a, **kw):
-        opened.append((kw, open_decisions(*a, **kw)))
-        return opened[-1][1]
-
-    monkeypatch.setattr("doculib.api.open_decisions", spy)
+def test_any_other_failure_ends_on_the_fixed_500_line(claims_app, caplog):
     boom = Exception("boom")  # any failure outside the mapped classes
     events = lines(claims_app(stream_call=FakeStream("Supported by ", boom)), REQ)
     assert events[-1] == {"event": "error", "status": 500,
                           "detail": "internal error; see the server log"}
     assert "boom" not in json.dumps(events) and "boom" in caplog.text
-    [(kw, c)] = opened
-    assert kw == {"check_same_thread": False}
-    with pytest.raises(sqlite3.ProgrammingError):
-        c.execute("SELECT 1")
 
 
-def test_a_summary_request_chooses_its_model_and_keeps_its_cache_key(con):
+def test_a_summary_request_chooses_its_model_and_keeps_its_cache_key(db):
     fake = answering()
-    events = run(con, fake, REQ | {"model": "gpt-6-luna"})
+    events = run(db, fake, REQ | {"model": "gpt-6-luna"})
     assert fake.calls[0]["model"] == "gpt-6-luna" and events[-1][0] == "done"
-    assert con.execute("SELECT model FROM decisions WHERE stage = 'summary'").fetchall() == [
-        ("gpt-6-luna",)]
+    assert [d["model"] for d in db.decisions.find({"stage": "summary"})] == ["gpt-6-luna"]
     # the model is not part of the request's sha: summaries cached before it could be chosen
     assert (SummaryRequest(**REQ).model_dump_json()
             == SummaryRequest(**REQ, model="gpt-6-luna").model_dump_json())
@@ -233,19 +214,19 @@ def test_a_summary_request_chooses_its_model_and_keeps_its_cache_key(con):
     assert SummaryRequest(**REQ, model="gpt-6.2-astra").model == "gpt-6.2-astra"
 
 
-def test_a_fresh_summary_is_written_again_and_replaces_the_stored_one(con):
-    run(con, answering())
+def test_a_fresh_summary_is_written_again_and_replaces_the_stored_one(db):
+    run(db, answering())
     again = FakeStream("Refuted.", INFO)
-    assert run(con, again, REQ | {"fresh": True})[0] == ("delta", "Refuted.")
+    assert run(db, again, REQ | {"fresh": True})[0] == ("delta", "Refuted.")
     assert len(again.calls) == 1
-    assert run(con, FakeStream())[0] == ("delta", "Refuted.")  # stored under the same key
+    assert run(db, FakeStream())[0] == ("delta", "Refuted.")  # stored under the same key
 
 
-def test_the_answer_label_is_parsed_from_the_first_line_and_cached_with_the_summary(con):
+def test_the_answer_label_is_parsed_from_the_first_line_and_cached_with_the_summary(db):
     fake = FakeStream("Probably ", "Yes\n\nSupported by ", "[1].", INFO)
-    events = run(con, fake)
+    events = run(db, fake)
     assert events[:3] == [("label", "Probably Yes"), ("delta", "Supported by "), ("delta", "[1].")]
-    assert run(con, FakeStream())[:2] == [("label", "Probably Yes"), ("delta", "Supported by [1].")]
+    assert run(db, FakeStream())[:2] == [("label", "Probably Yes"), ("delta", "Supported by [1].")]
 
 
 @pytest.mark.parametrize(("first", "label"), [("Answer: No.", "No"), ("**INSUFFICIENT DATA**", "Insufficient Data"),
@@ -254,12 +235,12 @@ def test_a_label_may_be_dressed_but_a_sentence_is_not_one(first, label):
     assert summary.split_label(f"{first}\n\nText.")[0] == label
 
 
-def test_the_effort_is_asked_for_and_part_of_the_cache_key(con):
+def test_the_effort_is_asked_for_and_part_of_the_cache_key(db):
     high = answering()
-    run(con, high, REQ | {"effort": "high"})
+    run(db, high, REQ | {"effort": "high"})
     assert high.calls[0]["output_config"] == {"effort": "high"}
     medium = answering()
-    run(con, medium)
+    run(db, medium)
     assert medium.calls[0]["output_config"] == {"effort": "medium"}  # not the high one's answer
 
 

@@ -1,7 +1,6 @@
 """Step 3: Jev's typed questions on every candidate. Its only binding power is the drop."""
 
 import json
-import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -10,6 +9,7 @@ import httpx
 
 from doculib.claims import Claim, claim_sha
 from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
+from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
 from doculib.llm import require
 from doculib.retrieve import Candidate
@@ -149,7 +149,7 @@ def normalize(raw: dict) -> JevDecision:
                        choice("evidence_kind", "background"), raw.get("model") or "")
 
 
-def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: list[Candidate],
+def jev_all(db: Db, http: httpx.Client, claim: Claim, cands: list[Candidate],
             workers: int = JEV_WORKERS, tries: int = 3,
             fresh: bool = False) -> dict[str, JevDecision | None]:
     """Jev's decision per passage id; None where Jev failed, which keeps the passage. `fresh`
@@ -159,7 +159,7 @@ def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: li
     out: dict[str, JevDecision | None] = {}
     todo = []
     for c in cands:
-        hit = None if fresh else get(con, keys[c.passage_id])
+        hit = None if fresh else get(db, keys[c.passage_id])
         if hit is None:
             todo.append(c)
         else:
@@ -192,7 +192,6 @@ def jev_all(con: sqlite3.Connection, http: httpx.Client, claim: Claim, cands: li
                           usage.get("cost"), latency, "malformed" if d is None else "answer"))
             if d is not None:
                 rows.append((keys[c.passage_id], raw, latency, usage.get("cost")))
-        with con:  # one transaction: a decision is never kept without the call that paid for it
-            record(con, calls)
-            put_many(con, rows, replace=fresh)
+        record(db, calls)  # first: a decision is never kept without the call that paid for it
+        put_many(db, rows, replace=fresh)
     return {c.passage_id: out[c.passage_id] for c in cands}

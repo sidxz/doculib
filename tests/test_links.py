@@ -2,11 +2,10 @@ import json
 
 import httpx
 import pytest
-from conftest import REC, corpus
+from conftest import REC, corpus, no_sleep
 from fastapi.testclient import TestClient
 
 from doculib.api import create_app
-from doculib.db import connect
 from doculib.links import pdf_link
 
 DOI = "10.1016/S0140-6736(20)31183-1"
@@ -25,8 +24,7 @@ def link(url, content_type="unspecified", use="similarity-checking"):
 def world(tmp_path, monkeypatch):
     """find(crossref=..., elink=..., **rec): pdf_link for PMID111 built from REC | rec, with
     Crossref and E-utilities answering as given (a dict is JSON, an int a bare status)."""
-    monkeypatch.setattr("doculib.pubmed.time.sleep", lambda s: None)
-    monkeypatch.setattr("doculib.pmc.time.sleep", lambda s: None)
+    no_sleep(monkeypatch, "doculib.pubmed", "doculib.pmc")
     seen = []
 
     def find(crossref=404, elink=None, **rec):
@@ -39,12 +37,8 @@ def world(tmp_path, monkeypatch):
             return (httpx.Response(reply) if isinstance(reply, int)
                     else httpx.Response(200, json=reply))
 
-        con = connect(db)
-        try:
-            with httpx.Client(transport=httpx.MockTransport(answer)) as http:
-                return pdf_link(con, http, 111)
-        finally:
-            con.close()
+        with httpx.Client(transport=httpx.MockTransport(answer)) as http:
+            return pdf_link(db, http, 111)
 
     find.seen = seen
     return find
@@ -104,12 +98,8 @@ def test_with_nothing_else_the_pubmed_record(world):
 
 
 def test_a_pmid_outside_the_corpus_has_no_link(tiny_corpus):
-    con = connect(tiny_corpus[1])
-    try:
-        assert pdf_link(con, httpx.Client(transport=httpx.MockTransport(
-            lambda r: pytest.fail("asked someone"))), 999) is None
-    finally:
-        con.close()
+    assert pdf_link(tiny_corpus[1], httpx.Client(transport=httpx.MockTransport(
+        lambda r: pytest.fail("asked someone"))), 999) is None
 
 
 def test_the_endpoint_answers_with_the_link_or_404(tmp_path):

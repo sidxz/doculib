@@ -1,7 +1,6 @@
 """Step 5: Claude's verdict on each surviving passage, the evidence check and the routing."""
 
 import json
-import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -12,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from doculib.claims import Claim, claim_sha
 from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
+from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
 from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, claim_block, passage_header
 from doculib.llm import Call, cost, params, require_key, schema_of
@@ -188,7 +188,7 @@ class Step:
 VERDICT_STEP = Step(verdict_key, verdict_params, check)
 
 
-def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
+def claude_iter(db: Db, call: Call, claim: Claim, cands: list[Candidate],
                 model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
                 refresh: bool = False, step: Step = VERDICT_STEP,
                 ) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
@@ -204,7 +204,7 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
     cs = claim_sha(claim)
     todo = []
     for c in cands:
-        hit = get(con, step.key(model, cs, c)) if use_cache and not refresh else None
+        hit = get(db, step.key(model, cs, c)) if use_cache and not refresh else None
         if hit is None:
             todo.append(c)
         else:
@@ -234,11 +234,10 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
 
     def store(done: list[tuple]) -> None:
         paid = [(step.key(model, cs, c), rec, p) for c, _, rec, p in done if p is not None]
-        with con:  # one transaction: a decision is never kept without the call that paid for it
-            record(con, [(k, *p) for k, _, p in paid])
-            rows = [(k, rec, p[2], p[1]) for k, rec, p in paid if rec is not None]
-            if rows and use_cache:
-                put_many(con, rows, replace=refresh)
+        record(db, [(k, *p) for k, _, p in paid])  # first: no decision without its paid call
+        rows = [(k, rec, p[2], p[1]) for k, rec, p in paid if rec is not None]
+        if rows and use_cache:
+            put_many(db, rows, replace=refresh)
 
     pool = ThreadPoolExecutor(workers)
     running = {pool.submit(one, c) for c in todo}
@@ -252,10 +251,10 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
         store([f.result() for f in running if not f.cancelled()])
 
 
-def claude_all(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
+def claude_all(db: Db, call: Call, claim: Claim, cands: list[Candidate],
                model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
                refresh: bool = False) -> dict[str, Checked | Refusal | None]:
     """Claude's verdict per passage id, in candidate order; see claude_iter."""
     out = {c.passage_id: r for c, r in
-           claude_iter(con, call, claim, cands, model, workers, use_cache, refresh)}
+           claude_iter(db, call, claim, cands, model, workers, use_cache, refresh)}
     return {c.passage_id: out[c.passage_id] for c in cands}

@@ -1,53 +1,63 @@
 import shutil
 
-from doculib.db import connect, put_paper, rebuild
+from conftest import REC, mongo_db
+
+from doculib.db import put_paper, rebuild
 from doculib.folders import build_paper, build_pdf_paper
 from doculib.jats import Block
 
-REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
-       "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.", "journal": "J Test", "date": "2021-07-15",
-       "year": 2021, "authors": [], "pub_types": ["Journal Article"], "mesh": [], "is_book": False}
 
-
-def test_rebuild_indexes_the_folders_and_spares_other_tables(tmp_path):
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+def test_rebuild_indexes_the_folders_and_spares_other_collections(tmp_path):
+    papers, db = tmp_path / "papers", mongo_db(tmp_path)
     build_paper(REC, None, None, papers)
     (papers / "PMC7").mkdir()
     (papers / "PMC7" / "content.lines").write_text("half written\n")  # no meta.json
-    con = connect(db)
-    con.execute("CREATE TABLE decisions (k TEXT)")
-    con.execute("INSERT INTO decisions VALUES ('keep me')")
-    con.commit()
-    con.close()
+    db.decisions.insert_one({"k": "keep me"})
 
     assert rebuild(db, papers) == (1, 1)
     assert rebuild(db, papers) == (1, 1)  # a second run gives the same result
-    con = connect(db)
-    assert con.execute("SELECT k FROM decisions").fetchall() == [("keep me",)]
-    assert con.execute(
-        "SELECT id, pmid, title, year, source, has_fulltext, editions, n_lines FROM documents"
-    ).fetchall() == [("PMID111", 111, "A title.", 2021, "pubmed", 0, '["personal"]', 4)]
-    assert con.execute(
-        "SELECT id, paper_id, first_line, last_line, section, kind, n_words FROM passages"
-    ).fetchall() == [("PMID111:2-4", "PMID111", 2, 4, "Abstract", "abstract", 5)]
+    assert [d["k"] for d in db.decisions.find()] == ["keep me"]
+    d = db.papers.find_one()
+    assert tuple(d[k] for k in ("id", "pmid", "title", "year", "source", "has_fulltext",
+                                "editions", "n_lines")) == (
+        "PMID111", 111, "A title.", 2021, "pubmed", 0, ["personal"], 4)
+    assert [tuple(p[k] for k in ("id", "first", "last", "section", "kind", "n_words"))
+            for p in d["passages"]] == [("PMID111:2-4", 2, 4, "Abstract", "abstract", 5)]
 
 
-def test_a_connection_waits_out_a_long_rebuild(tmp_path):
-    assert connect(tmp_path / "c.sqlite").execute("PRAGMA busy_timeout").fetchone() == (30000,)
+def test_rebuild_writes_one_record_per_folder(tiny_corpus):
+    _, db = tiny_corpus
+    d = db.papers.find_one("PMID111")
+    assert d["editions"] == ["personal"] and d["passages"][0]["id"] == "PMID111:2-4"
+    assert d["passages"][0]["sha"] == "a107c311ece440b6"  # as SQLite held it
 
 
-def test_put_paper_replaces_one_papers_rows_and_leaves_the_rest(tmp_path):
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+def test_rebuild_swaps_by_rename_and_leaves_uploads(tiny_corpus):
+    papers, db = tiny_corpus
+    db.uploads.insert_one({"_id": "UPx"})
+    assert rebuild(db, papers) == (1, 1)
+    assert list(db.uploads.find()) == [{"_id": "UPx"}]
+    assert "papers_next" not in db.list_collection_names()
+    assert "pmid_1" in db.papers.index_information()
+
+
+def test_rebuild_after_a_crashed_one(tiny_corpus):
+    papers, db = tiny_corpus
+    db.papers_next.insert_one({"_id": "junk"})
+    rebuild(db, papers)
+    assert [d["_id"] for d in db.papers.find()] == ["PMID111"]
+
+
+def test_put_paper_replaces_one_and_drops_a_gone_folder(tmp_path):
+    papers, db = tmp_path / "papers", mongo_db(tmp_path)
     for r in (REC, REC | {"pmid": 222}):
         build_paper(r, None, None, papers)
     rebuild(db, papers)
-    con = connect(db)
     build_pdf_paper(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], {}, papers)
-    assert put_paper(con, "PMID111", papers) == 2  # the abstract and the body
-    assert con.execute("SELECT source FROM documents WHERE id = 'PMID111'").fetchone() == ("pdf",)
-    assert con.execute("SELECT count(*) FROM documents").fetchone() == (2,)
-    assert con.execute("SELECT count(*) FROM passages WHERE paper_id = 'PMID222'").fetchone() == (1,)
+    assert put_paper(db, "PMID111", papers) == 2  # the abstract and the body
+    assert db.papers.find_one("PMID111")["source"] == "pdf"
+    assert db.papers.count_documents({}) == 2
+    assert len(db.papers.find_one("PMID222")["passages"]) == 1
     shutil.rmtree(papers / "PMID111")
-    assert put_paper(con, "PMID111", papers) == 0
-    assert con.execute("SELECT count(*) FROM passages WHERE paper_id = 'PMID111'").fetchone() == (0,)
-    assert con.execute("SELECT count(*) FROM documents WHERE id = 'PMID111'").fetchone() == (0,)
+    assert put_paper(db, "PMID111", papers) == 0
+    assert db.papers.find_one("PMID111") is None

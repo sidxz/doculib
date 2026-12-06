@@ -2,7 +2,6 @@
 
 import json
 import re
-import sqlite3
 import time
 from collections.abc import Generator
 from typing import Annotated, Literal
@@ -10,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL, runnable
+from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import StreamCall, cost
 
@@ -159,13 +159,13 @@ def may_be_label(text: str) -> bool:
     return any(f.startswith(words) for f in (*LABEL_OF, *(f"answer {x}" for x in LABEL_OF)))
 
 
-def summarize(con: sqlite3.Connection, stream_call: StreamCall,
+def summarize(db: Db, stream_call: StreamCall,
               req: SummaryRequest) -> Generator[tuple[str, object], None, None]:
     """("label", answer) when the summary begins with one, ("delta", text) as the model writes,
     then ("done", cost) or ("error", why); cached on req."""
     model = req.model or SUMMARY_MODEL
     key = Key("summary", model, prompt_sha(model, req.effort), sha(req.model_dump_json()))
-    if not req.fresh and (hit := get(con, key)) is not None:
+    if not req.fresh and (hit := get(db, key)) is not None:
         if hit["response"].get("label"):
             yield "label", hit["response"]["label"]
         yield "delta", hit["response"]["text"]
@@ -205,12 +205,11 @@ def summarize(con: sqlite3.Connection, stream_call: StreamCall,
     # reader leaves part-way keeps nothing, though the part written is billed. Its call is
     # recorded with its cost, except when the stream breaks or the reader leaves before the
     # final info, which records nothing. Storing and resuming partial text is the upgrade.
-    with con:
-        record(con, [(key, info, usd, latency, outcome)])
-        if outcome == "answer":
-            usage = {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}
-            put(con, key, {"text": text, "label": label, "usage": usage}, latency, usd,
-                replace=req.fresh)
+    record(db, [(key, info, usd, latency, outcome)])
+    if outcome == "answer":
+        usage = {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}
+        put(db, key, {"text": text, "label": label, "usage": usage}, latency, usd,
+            replace=req.fresh)
     if outcome == "refused":  # not stored, so it can be asked again
         yield "error", f"refused ({info['refusal']})"
         return

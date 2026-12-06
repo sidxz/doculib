@@ -1,5 +1,4 @@
 import json
-import sqlite3
 import threading
 from functools import partial
 from types import SimpleNamespace as NS
@@ -23,7 +22,6 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from doculib import api
 from doculib.claims import claim_sha, parse_claim
-from doculib.decisions import open_decisions
 from doculib.llm import ModelError, make_call
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
@@ -46,23 +44,8 @@ def jev_answering(**choices) -> httpx.Client:
 
 def refusing_verdicts(claims_app, db, claim=CLAIM, **jev):
     """claims_app with the claim already typed as `claim` and every verdict refused."""
-    con = open_decisions(db)
-    parse_claim(con, FakeClaude(partial(answer, claim=claim)), ASK["claim"])
-    con.close()
+    parse_claim(db, FakeClaude(partial(answer, claim=claim)), ASK["claim"])
     return claims_app(call=FakeClaude(answer, refusal="bio"), http=jev_answering(**jev))
-
-
-@pytest.fixture
-def opened(monkeypatch):
-    """(keyword arguments, connection) for each connection a claims endpoint opens."""
-    seen = []
-
-    def spy(*a, **kw):
-        seen.append((kw, open_decisions(*a, **kw)))
-        return seen[-1][1]
-
-    monkeypatch.setattr("doculib.api.open_decisions", spy)
-    return seen
 
 
 def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
@@ -172,10 +155,9 @@ def test_a_second_ask_costs_nothing_and_answers_the_same(claims_app):
     assert second["id"] != first["id"]
 
 
-def test_the_stream_ends_with_the_same_answer(claims_app, opened):
+def test_the_stream_ends_with_the_same_answer(claims_app):
     c = TestClient(claims_app())
     events = lines(c, ASK)
-    assert [kw for kw, _ in opened] == [{"check_same_thread": False}]
     assert [e["event"] for e in events] == ["claim", "provisional", "verdict", "done"]
     assert events[2]["item"]["evidence"] == "Two."
     assert (events[2]["bucket"], events[2]["passage_id"]) == ("supports", "PMID111:2-4")
@@ -248,14 +230,13 @@ def test_bad_requests_are_rejected_before_any_call(claims_app):
 
 def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
     papers, db = corpus(tmp_path / "two", REC, REC | {"pmid": 222})
-    app = claims_app(search_fn=lambda q, e, n: hits_on(111, 222), db_path=db, root=papers)
+    app = claims_app(search_fn=lambda q, e, n: hits_on(111, 222), db=db, root=papers)
     r = TestClient(app).post("/claims/support", json=ASK | {"limit": 1}).json()
     assert len(r["supports"]) == 1 and r["counts"]["supports"] == 2
 
 
 
-def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, opened,
-                                                                        caplog):
+def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, caplog):
     def search(q, edition, limit):
         raise Exception("boom")  # noqa: TRY002 - any failure outside the mapped classes
 
@@ -264,9 +245,6 @@ def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_a
     assert events[-1] == {"event": "error", "status": 500,
                           "detail": "internal error; see the server log"}
     assert "boom" not in json.dumps(events) and "boom" in caplog.text
-    [(_, con)] = opened
-    with pytest.raises(sqlite3.ProgrammingError):
-        con.execute("SELECT 1")
 
 
 def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(three_passages):
@@ -280,8 +258,8 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
             finished.set()
         return answer(p)
 
-    fake, con = FakeClaude(held), open_decisions(db, check_same_thread=False)
-    out = api.support_lines(run(fake, con), con, api.SupportRequest(**ASK), papers)
+    fake = FakeClaude(held)
+    out = api.support_lines(run(fake), api.SupportRequest(**ASK), papers)
     assert next(x for x in map(json.loads, out) if x["event"] == "verdict")
     assert in_flight.wait(5)
     out.close()
@@ -291,11 +269,7 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
     release.set()
     cleanup.join(5)
     assert not cleanup.is_alive()
-    with pytest.raises(sqlite3.ProgrammingError):
-        con.execute("SELECT 1")
-    check = open_decisions(db)
-    stored = check.execute("SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
-    check.close()
+    stored = db.decisions.count_documents({"stage": "claude"})
     assert stored == len(verdict_calls(fake)) >= 2
 
 
@@ -392,7 +366,7 @@ def _flagging(p):
 @pytest.mark.parametrize("ask,want", [(True, True), (False, False), (None, False)])
 def test_the_stream_rereads_flagged_passages_only_when_asked(claims_app, full_corpus, ask, want):
     papers, db = full_corpus
-    c = TestClient(claims_app(search_fn=lambda q, e, n: [BODY_HIT], db_path=db, root=papers,
+    c = TestClient(claims_app(search_fn=lambda q, e, n: [BODY_HIT], db=db, root=papers,
                               call=FakeClaude(_flagging)))
     body = ASK if ask is None else ASK | {"reread_flagged": ask}  # off unless asked
     events = lines(c, body)

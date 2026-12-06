@@ -22,7 +22,7 @@ def app(claims_app, tmp_path):
     jev = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(
         200, json=jev_reply(0.01 if b"Dropped." in r.content else 0.9))))
     return lambda **kw: claims_app(**{"search_fn": lambda q, e, n: hits_on(111, 222),
-                                      "db_path": db, "root": papers, "http": jev} | kw)
+                                      "db": db, "root": papers, "http": jev} | kw)
 
 
 def run(app, *argv: str) -> int:

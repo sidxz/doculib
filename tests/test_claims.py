@@ -1,8 +1,7 @@
-import json
 from types import SimpleNamespace as NS
 
 import pytest
-from conftest import CLAIM, FakeClaude
+from conftest import CLAIM, FakeClaude, mongo_db
 
 from doculib import summary, verdict
 from doculib.claims import (
@@ -13,7 +12,7 @@ from doculib.claims import (
     parse_claim,
     search_query,
 )
-from doculib.decisions import get, open_decisions
+from doculib.decisions import get
 from doculib.llm import cost, read_message
 
 TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay"
@@ -21,7 +20,7 @@ TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicatin
 
 
 def test_the_opus_claim_prompt_sha_is_unchanged():
-    # the shas Opus's answers are stored under in the workstation's data/corpus.sqlite
+    # the shas Opus's answers are stored under in the workstation's database
     # all three changed on 2026-12-05 when the examples taken from the evaluation claims were
     # replaced by the rules they stood for, each with its reason. Claims, verdicts and summaries
     # stored before it keep the old shas and are asked again; the experiment's reference
@@ -32,42 +31,42 @@ def test_the_opus_claim_prompt_sha_is_unchanged():
 
 
 def test_a_question_is_parsed_once_then_served_from_the_cache(tmp_path):
-    con = open_decisions(tmp_path / "c.sqlite")
+    db = mongo_db(tmp_path)
     fake = FakeClaude(lambda p: CLAIM.model_dump_json())
-    assert parse_claim(con, fake, TEXT) == CLAIM
-    assert parse_claim(con, fake, "  " + TEXT) == CLAIM
+    assert parse_claim(db, fake, TEXT) == CLAIM
+    assert parse_claim(db, fake, "  " + TEXT) == CLAIM
     assert len(fake.calls) == 1
     p = fake.calls[0]
     assert p["model"] == "claude-opus-5-5" and TEXT in p["messages"][0]["content"]
     assert p["output_config"]["format"]["schema"]["additionalProperties"] is False
-    row = json.loads(con.execute("SELECT response FROM decisions").fetchone()[0])
+    row = db.decisions.find_one()["response"]
     assert row["text"] == TEXT and row["claim_sha"] == claim_sha(CLAIM)
 
 
 def test_a_refusal_is_remembered_and_a_malformed_answer_is_not(tmp_path):
-    con = open_decisions(tmp_path / "c.sqlite")
+    db = mongo_db(tmp_path)
     refuser = FakeClaude(lambda p: None, refusal="bio")
     for _ in range(2):
         with pytest.raises(ClaimError):
-            parse_claim(con, refuser, "Is DnaN essential?")
+            parse_claim(db, refuser, "Is DnaN essential?")
     assert len(refuser.calls) == 1
     with pytest.raises(ClaimError):
-        parse_claim(con, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioA essential?")
-    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 1
+        parse_claim(db, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioA essential?")
+    assert db.decisions.count_documents({}) == 1
 
 
 def test_a_claim_typing_call_is_recorded(tmp_path):
-    con = open_decisions(tmp_path / "c.sqlite")
-    parse_claim(con, FakeClaude(lambda p: CLAIM.model_dump_json()), "Is DnaN essential?")
+    db = mongo_db(tmp_path)
+    parse_claim(db, FakeClaude(lambda p: CLAIM.model_dump_json()), "Is DnaN essential?")
     with pytest.raises(ClaimError, match="refused"):
-        parse_claim(con, FakeClaude(lambda p: None, refusal="bio"), "Is BioA essential?")
+        parse_claim(db, FakeClaude(lambda p: None, refusal="bio"), "Is BioA essential?")
     cut = {"input_tokens": 1000, "output_tokens": 500, "served_by": "claude-opus-5-5",
            "stop_reason": "max_tokens", "refusal": None}
     with pytest.raises(ClaimError, match="max_tokens"):
-        parse_claim(con, lambda p: (None, cut), "Is DnaE1 essential?")
+        parse_claim(db, lambda p: (None, cut), "Is DnaE1 essential?")
     with pytest.raises(ClaimError, match="malformed"):
-        parse_claim(con, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioB essential?")
-    assert con.execute("SELECT stage, outcome, cost_usd FROM calls ORDER BY rowid").fetchall() == [
+        parse_claim(db, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioB essential?")
+    assert [(c["stage"], c["outcome"], c["cost_usd"]) for c in db.calls.find().sort("_id")] == [
         ("claim", "answer", pytest.approx(0.0014)), ("claim", "refused", pytest.approx(0.0014)),
         ("claim", "cut_off", pytest.approx(0.014)), ("claim", "malformed", pytest.approx(0.0014))]
 
@@ -132,6 +131,6 @@ def test_a_reply_that_names_no_model_is_priced_as_the_asked_one(served):
 
 
 def test_claim_key_is_the_key_parse_claim_stores_under(tmp_path):
-    con = open_decisions(tmp_path / "c.sqlite")
-    parse_claim(con, FakeClaude(lambda p: CLAIM.model_dump_json()), TEXT)
-    assert get(con, claim_key("  " + TEXT))["response"]["claim"] == CLAIM.model_dump()
+    db = mongo_db(tmp_path)
+    parse_claim(db, FakeClaude(lambda p: CLAIM.model_dump_json()), TEXT)
+    assert get(db, claim_key("  " + TEXT))["response"]["claim"] == CLAIM.model_dump()

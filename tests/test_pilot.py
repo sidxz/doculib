@@ -2,6 +2,8 @@ import gzip
 import json
 from pathlib import Path
 
+from conftest import mongo_db
+
 from doculib.pilot import build, project, sample_roster
 
 FIX = Path(__file__).parent / "fixtures"
@@ -19,7 +21,7 @@ def test_sample_roster_is_stratified_and_repeatable():
 
 
 def test_build_falls_back_to_the_abstract_when_the_xml_is_bad(tmp_path):
-    raw, papers, db = tmp_path / "raw", tmp_path / "papers", tmp_path / "c.sqlite"
+    raw, papers, db = tmp_path / "raw", tmp_path / "papers", mongo_db(tmp_path)
     (raw / "pubmed").mkdir(parents=True)
     (raw / "pmc").mkdir()
     (raw / "pubmed" / "a.xml.gz").write_bytes(gzip.compress((FIX / "pubmed.xml").read_bytes()))
@@ -33,7 +35,7 @@ def test_build_falls_back_to_the_abstract_when_the_xml_is_bad(tmp_path):
 
 
 def test_build_uses_good_full_text(tmp_path):
-    raw, papers, db = tmp_path / "raw", tmp_path / "papers", tmp_path / "c.sqlite"
+    raw, papers, db = tmp_path / "raw", tmp_path / "papers", mongo_db(tmp_path)
     (raw / "pubmed").mkdir(parents=True)
     (raw / "pmc").mkdir()
     (raw / "pubmed" / "a.xml.gz").write_bytes(gzip.compress((FIX / "pubmed.xml").read_bytes()))
@@ -48,9 +50,9 @@ def test_build_uses_good_full_text(tmp_path):
 def test_project_scales_the_pilot_to_the_full_slice():
     per = {"hit_oa": 1.0, "hit_pmc_not_oa": 0.5, "passages_ft": 20, "passages_abs": 1,
            "raw_ft": 30_000, "raw_pubmed": 1_000, "folder_ft": 60_000, "folder_abs": 12_000,
-           "sqlite_per_passage": 200, "qdrant_per_passage": 5_000}
+           "mongo_per_passage": 200, "qdrant_per_passage": 5_000}
     p = project(per, {"all": 300_000, "pmc": 100_000, "oa": 60_000}, fixed_bytes=2_000_000_000, budget_gb=20)
     assert (p["fulltext"], p["abstract_only"], p["passages"]) == (80_000, 220_000, 1_820_000)
-    assert p["gb"] == {"raw": 2.7, "folders": 7.44, "sqlite": 0.364, "qdrant": 9.1, "fixed": 2.0}
+    assert p["gb"] == {"raw": 2.7, "folders": 7.44, "mongo": 0.364, "qdrant": 9.1, "fixed": 2.0}
     assert round(p["total_gb"], 3) == 21.604 and round(p["total_float16_gb"], 3) == 18.808
     assert (p["fits"], p["fits_float16"]) == (False, True)

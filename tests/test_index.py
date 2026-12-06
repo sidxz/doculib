@@ -4,9 +4,10 @@ import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
+from conftest import mongo_db
 from qdrant_client import QdrantClient
 
-from doculib.db import connect, put_paper, rebuild
+from doculib.db import put_paper, rebuild
 from doculib.folders import build_paper, build_pdf_paper
 from doculib.index import (
     SEARCH_MARGIN,
@@ -48,7 +49,7 @@ def sparse(texts, query=False):
 
 
 def setup(tmp_path):
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    papers, db = tmp_path / "papers", mongo_db(tmp_path)
     build_paper(REC, None, None, papers)  # PMID111, personal only
     blocks = parse_jats((Path(__file__).parent / "fixtures/article.xml").read_bytes())
     build_paper(REC | {"pmid": 222, "pmcid": "PMC999"}, PMC, blocks, papers)  # PMC999, public
@@ -56,14 +57,18 @@ def setup(tmp_path):
     client = QdrantClient(":memory:")
     ensure_collection(client)
     ensure_collection(client)  # a second call is harmless
-    return client, connect(db), papers
+    return client, db, papers
+
+
+def n_passages(db, **only) -> int:
+    return sum(len(d["passages"]) for d in db.papers.find(only))
 
 
 def test_index_once_then_search_within_an_edition(tmp_path):
-    client, con, papers = setup(tmp_path)
-    n = con.execute("SELECT count(*) FROM passages").fetchone()[0]
-    assert index_passages(client, con, dense, sparse, papers) == n
-    assert index_passages(client, con, dense, sparse, papers) == 0  # nothing new on a rerun
+    client, db, papers = setup(tmp_path)
+    n = n_passages(db)
+    assert index_passages(client, db, dense, sparse, papers) == n
+    assert index_passages(client, db, dense, sparse, papers) == 0  # nothing new on a rerun
 
     hits = search(client, dense, sparse, "three", "personal", 5)
     assert hits[0]["paper_id"] == "PMID111"
@@ -75,11 +80,10 @@ def test_index_once_then_search_within_an_edition(tmp_path):
 
 
 def test_sync_editions_follows_a_rule_change(tmp_path):
-    client, con, papers = setup(tmp_path)
-    index_passages(client, con, dense, sparse, papers)
-    con.execute("""UPDATE documents SET editions = '["personal"]' WHERE id = 'PMC999'""")
-    con.commit()
-    sync_editions(client, con)
+    client, db, papers = setup(tmp_path)
+    index_passages(client, db, dense, sparse, papers)
+    db.papers.update_one({"_id": "PMC999"}, {"$set": {"editions": ["personal"]}})
+    sync_editions(client, db)
     assert search(client, dense, sparse, "isoniazid", "public", 5) == []
 
 
@@ -89,16 +93,16 @@ def test_embed_text_carries_title_and_section():
 
 
 def test_changed_text_is_embedded_again_and_vanished_passages_pruned(tmp_path):
-    client, con, papers = setup(tmp_path)
-    index_passages(client, con, dense, sparse, papers)
-    n_pmc = con.execute("SELECT count(*) FROM passages WHERE paper_id = 'PMC999'").fetchone()[0]
+    client, db, papers = setup(tmp_path)
+    index_passages(client, db, dense, sparse, papers)
+    n_pmc = n_passages(db, _id="PMC999")
     build_paper(REC | {"abstract": "BACKGROUND: Uno. Two.\nRESULTS: Three."}, None, None, papers)
     shutil.rmtree(papers / "PMC999")
-    rebuild(tmp_path / "c.sqlite", papers)
-    assert index_passages(client, con, dense, sparse, papers) == 1  # same passage id, new text
+    rebuild(db, papers)
+    assert index_passages(client, db, dense, sparse, papers) == 1  # same passage id, new text
     assert search(client, dense, sparse, "uno", "personal", 5)[0]["paper_id"] == "PMID111"
-    assert prune(client, con) == n_pmc
-    assert prune(client, con) == 0
+    assert prune(client, db) == n_pmc
+    assert prune(client, db) == 0
     assert {h["paper_id"] for h in search(client, dense, sparse, "isoniazid", "personal", 50)} == {"PMID111"}
 
 
@@ -135,13 +139,13 @@ def test_results_come_back_in_a_fixed_order():
 
 
 def test_one_paper_is_indexed_and_pruned_alone(tmp_path):
-    client, con, papers = setup(tmp_path)
+    client, db, papers = setup(tmp_path)
     build_pdf_paper(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], {}, papers)
-    n = put_paper(con, "PMID111", papers)  # the PubMed abstract (2-4) and the body
-    assert index_passages(client, con, dense, sparse, papers, paper_id="PMID111") == n
+    n = put_paper(db, "PMID111", papers)  # the PubMed abstract (2-4) and the body
+    assert index_passages(client, db, dense, sparse, papers, paper_id="PMID111") == n
     assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {"PMID111"}
-    index_passages(client, con, dense, sparse, papers)  # now PMC999 too
+    index_passages(client, db, dense, sparse, papers)  # now PMC999 too
     shutil.rmtree(papers / "PMID111")
-    put_paper(con, "PMID111", papers)
-    assert prune(client, con, paper_id="PMID111") == n
+    put_paper(db, "PMID111", papers)
+    assert prune(client, db, paper_id="PMID111") == n
     assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {"PMC999"}

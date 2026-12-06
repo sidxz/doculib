@@ -1,0 +1,30 @@
+# doculib's containers. Start them only with scripts/compose.sh, which checks that every port
+# listens on 127.0.0.1 alone: this host is a swarm node the campus can reach.
+name: doculib
+
+services:
+  doculib-mongo:
+    container_name: doculib-mongo
+    image: mongo:7.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: doculib
+      MONGO_INITDB_ROOT_PASSWORD: ${DOCULIB_MONGO_PASSWORD:?set it in ~/.config/doculib/env}
+    volumes:
+      - doculib-mongo:/data/db
+    ports:
+      - "127.0.0.1:27027:27017"
+    restart: unless-stopped
+    ulimits:
+      nofile: {soft: 64000, hard: 64000}  # MongoDB's advice; Docker's default soft limit is 1024
+    logging:
+      driver: json-file
+      options: {max-size: 50m, max-file: "5"}
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  doculib-mongo:
+    name: doculib-mongo

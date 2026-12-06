@@ -8,7 +8,7 @@ from conftest import CLAIM, HIT, FakeClaude
 
 from doculib.claims import claim_sha
 from doculib.config import NEIGHBOUR
-from doculib.decisions import get, open_decisions
+from doculib.decisions import get
 from doculib.retrieve import candidates
 from doculib.verdict import (
     Checked,
@@ -89,80 +89,80 @@ def test_the_prompt_numbers_each_line_and_carries_the_definition_and_exclusion(c
 
 
 def test_a_refusal_is_cached_and_a_bad_answer_is_not(tiny_corpus, cand):
-    con = open_decisions(tiny_corpus[1])
+    db = tiny_corpus[1]
     refuser = FakeClaude(lambda p: None, refusal="bio")
     for _ in range(2):
-        assert claude_all(con, refuser, CLAIM, [cand], "claude-opus-5-5") == {
+        assert claude_all(db, refuser, CLAIM, [cand], "claude-opus-5-5") == {
             "PMID111:2-4": Refusal("bio")}
     assert len(refuser.calls) == 1
     bad = FakeClaude(lambda p: '{"label": "maybe"}')
-    assert claude_all(con, bad, CLAIM, [cand], "claude-haiku-5-5") == {"PMID111:2-4": None}
-    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 1
+    assert claude_all(db, bad, CLAIM, [cand], "claude-haiku-5-5") == {"PMID111:2-4": None}
+    assert db.decisions.count_documents({}) == 1
 
 
 def test_verdicts_are_reused_until_the_passage_text_changes(tiny_corpus, cand):
-    con = open_decisions(tiny_corpus[1])
+    db = tiny_corpus[1]
     fake = FakeClaude(lambda p: json.dumps(VERDICT))
-    first = claude_all(con, fake, CLAIM, [cand], "claude-opus-5-5")["PMID111:2-4"]
+    first = claude_all(db, fake, CLAIM, [cand], "claude-opus-5-5")["PMID111:2-4"]
     assert isinstance(first, Checked) and first.evidence == [3]
-    assert claude_all(con, fake, CLAIM, [cand], "claude-opus-5-5")["PMID111:2-4"] == first
+    assert claude_all(db, fake, CLAIM, [cand], "claude-opus-5-5")["PMID111:2-4"] == first
     assert len(fake.calls) == 1
-    claude_all(con, fake, CLAIM, [replace(cand, sha="changed")], "claude-opus-5-5")
+    claude_all(db, fake, CLAIM, [replace(cand, sha="changed")], "claude-opus-5-5")
     assert len(fake.calls) == 2
-    claude_all(con, fake, CLAIM, [cand], "claude-opus-5-5", use_cache=False)  # latency runs
+    claude_all(db, fake, CLAIM, [cand], "claude-opus-5-5", use_cache=False)  # latency runs
     assert len(fake.calls) == 3
-    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 2
-    assert con.execute("SELECT count(*) FROM calls").fetchone()[0] == 3  # each one paid for
+    assert db.decisions.count_documents({}) == 2
+    assert db.calls.count_documents({}) == 3  # each one paid for
 
 
 CUT_OFF = {"input_tokens": 1000, "output_tokens": 500, "served_by": OPUS,
            "stop_reason": "max_tokens", "refusal": None}  # $0.014 at Opus's price
 
 
-def recorded(con) -> list[tuple]:
-    return con.execute("SELECT stage, outcome, cost_usd FROM calls ORDER BY rowid").fetchall()
+def recorded(db) -> list[tuple]:
+    return [(c["stage"], c["outcome"], c["cost_usd"]) for c in db.calls.find().sort("_id")]
 
 
 def test_a_cut_off_verdict_is_recorded_and_asked_again(tiny_corpus, cand):
-    con, asked = open_decisions(tiny_corpus[1]), []
+    db, asked = tiny_corpus[1], []
 
     def cut_off(p):
         asked.append(p)
         return None, CUT_OFF
 
-    assert claude_all(con, cut_off, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
-    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 0
-    assert recorded(con) == [("claude", "cut_off", pytest.approx(0.014))]
-    row = con.execute("SELECT * FROM calls").fetchone()
+    assert claude_all(db, cut_off, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
+    assert db.decisions.count_documents({}) == 0
+    assert recorded(db) == [("claude", "cut_off", pytest.approx(0.014))]
+    row = tuple(db.calls.find_one({}, {"_id": 0}).values())
     assert row[:9] == (*astuple(verdict_key(OPUS, claim_sha(CLAIM), cand)), OPUS, 1000, 500)
-    claude_all(con, cut_off, CLAIM, [cand], OPUS)
-    assert len(asked) == 2 and len(recorded(con)) == 2
+    claude_all(db, cut_off, CLAIM, [cand], OPUS)
+    assert len(asked) == 2 and len(recorded(db)) == 2
 
 
 def test_a_malformed_verdict_is_recorded(tiny_corpus, cand):
-    con = open_decisions(tiny_corpus[1])
+    db = tiny_corpus[1]
     bad = FakeClaude(lambda p: '{"label": "maybe"}')
-    assert claude_all(con, bad, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
-    assert recorded(con) == [("claude", "malformed", pytest.approx(0.0014))]
-    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == 0
+    assert claude_all(db, bad, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
+    assert recorded(db) == [("claude", "malformed", pytest.approx(0.0014))]
+    assert db.decisions.count_documents({}) == 0
 
 
 def test_a_refusal_and_an_answer_are_recorded(tiny_corpus, cand):
-    con = open_decisions(tiny_corpus[1])
-    claude_all(con, FakeClaude(lambda p: None, refusal="bio"), CLAIM, [cand], OPUS)
-    claude_all(con, FakeClaude(lambda p: json.dumps(VERDICT)), CLAIM, [cand], OPUS, refresh=True)
-    assert recorded(con) == [("claude", "refused", pytest.approx(0.0014)),
+    db = tiny_corpus[1]
+    claude_all(db, FakeClaude(lambda p: None, refusal="bio"), CLAIM, [cand], OPUS)
+    claude_all(db, FakeClaude(lambda p: json.dumps(VERDICT)), CLAIM, [cand], OPUS, refresh=True)
+    assert recorded(db) == [("claude", "refused", pytest.approx(0.0014)),
                              ("claude", "answer", pytest.approx(0.0014))]
 
 
 def test_an_exception_records_nothing(tiny_corpus, cand):
-    con = open_decisions(tiny_corpus[1])
+    db = tiny_corpus[1]
 
     def down(p):
         raise ConnectionError("no reply, so no usage to price")
 
-    assert claude_all(con, down, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
-    assert recorded(con) == []
+    assert claude_all(db, down, CLAIM, [cand], OPUS) == {"PMID111:2-4": None}
+    assert recorded(db) == []
 
 
 def _three(cand):
@@ -172,7 +172,7 @@ def _three(cand):
 
 
 def test_verdicts_arrive_as_they_complete_and_are_stored_first(tiny_corpus, cand):
-    con, (first, second, _) = open_decisions(tiny_corpus[1]), _three(cand)
+    db, (first, second, _) = tiny_corpus[1], _three(cand)
     release = threading.Event()
 
     def answer(p):  # the first candidate's call is still running when the second's lands
@@ -180,18 +180,18 @@ def test_verdicts_arrive_as_they_complete_and_are_stored_first(tiny_corpus, cand
             assert release.wait(5)
         return json.dumps(VERDICT)
 
-    stream = claude_iter(con, FakeClaude(answer), CLAIM, [first, second], OPUS)
+    stream = claude_iter(db, FakeClaude(answer), CLAIM, [first, second], OPUS)
     c, result = next(stream)
     assert c is second and isinstance(result, Checked)
-    assert get(con, verdict_key(OPUS, claim_sha(CLAIM), second)) is not None
+    assert get(db, verdict_key(OPUS, claim_sha(CLAIM), second)) is not None
     release.set()
     c, result = next(stream)
     assert c is first and isinstance(result, Checked)
-    assert get(con, verdict_key(OPUS, claim_sha(CLAIM), first)) is not None
+    assert get(db, verdict_key(OPUS, claim_sha(CLAIM), first)) is not None
 
 
 def test_closing_the_stream_keeps_what_was_paid_for(tiny_corpus, cand):
-    con, cands = open_decisions(tiny_corpus[1]), _three(cand)
+    db, cands = tiny_corpus[1], _three(cand)
 
     def answer(p):  # every call after the first is still running when the consumer closes
         if "Line " in p["messages"][0]["content"]:
@@ -199,9 +199,9 @@ def test_closing_the_stream_keeps_what_was_paid_for(tiny_corpus, cand):
         return json.dumps(VERDICT)
 
     fake = FakeClaude(answer)
-    stream = claude_iter(con, fake, CLAIM, cands, OPUS, workers=1)
+    stream = claude_iter(db, fake, CLAIM, cands, OPUS, workers=1)
     assert next(stream)[0] is cands[0]
     stream.close()
-    assert get(con, verdict_key(OPUS, claim_sha(CLAIM), cands[0])) is not None
+    assert get(db, verdict_key(OPUS, claim_sha(CLAIM), cands[0])) is not None
     assert len(fake.calls) <= 2
-    assert con.execute("SELECT count(*) FROM decisions").fetchone()[0] == len(fake.calls)
+    assert db.decisions.count_documents({}) == len(fake.calls)

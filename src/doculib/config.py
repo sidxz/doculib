@@ -3,9 +3,10 @@
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote_plus
 
 ROOT = Path(os.environ.get("DOCULIB_DATA", "data"))
-RAW, PAPERS, DB = ROOT / "raw", ROOT / "papers", ROOT / "corpus.sqlite"
+RAW, PAPERS = ROOT / "raw", ROOT / "papers"
 INBOX = ROOT / "inbox"  # the user's PDFs and their PubMed records, kept apart from the folders
 TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
 PMC_FILTER = "pubmed pmc[sb]"                       # has full text in PMC
@@ -40,6 +41,12 @@ def setting(name: str, default: str) -> str:
             if eq and k.strip() == name:
                 return v.strip().strip("'\"")
     return default
+
+
+MONGO_URL = setting("DOCULIB_MONGO_URL", "mongodb://doculib:"
+                    + quote_plus(setting("DOCULIB_MONGO_PASSWORD", ""))
+                    + "@127.0.0.1:27027/?authSource=admin")
+MONGO_DB = setting("DOCULIB_MONGO_DB", "doculib")
 
 
 def provider(model: str) -> Literal["anthropic", "openai"]:

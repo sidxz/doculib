@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import random
-import sqlite3
 import statistics
 import subprocess
 import sys
@@ -20,10 +19,8 @@ from pathlib import Path
 
 import httpx
 
-from doculib import db as sqlite_index
 from doculib.config import (
     COLLECTION,
-    DB,
     DENSE_DATATYPE,
     DISK_BUDGET_GB,
     EFETCH_BATCH,
@@ -36,6 +33,7 @@ from doculib.config import (
     S3_WORKERS,
     TB_QUERY,
 )
+from doculib.db import Db, connect, rebuild
 from doculib.folders import build_paper, read_blocks, read_lines
 from doculib.jats import parse_jats
 from doculib.pmc import fetch_article, load_article, retrying_get, write_gz
@@ -158,8 +156,8 @@ def harvest(client: httpx.Client, raw: Path = RAW, n_oa: int = 1400, n_pmc: int 
             "bytes_written": _size(raw) - before}
 
 
-def build(raw: Path = RAW, root: Path = PAPERS, db_path: Path = DB) -> dict:
-    """Paper folders from the raw files, then the SQLite index. Deletes nothing."""
+def build(raw: Path, root: Path, db: Db) -> dict:
+    """Paper folders from the raw files, then the database's papers. Deletes no folder."""
     fulltext, abstract_only, failures = set(), set(), set()
     for rec in _records(raw).values():
         art = blocks = None
@@ -175,13 +173,13 @@ def build(raw: Path = RAW, root: Path = PAPERS, db_path: Path = DB) -> dict:
                 art = blocks = None
         pid = build_paper(rec, art[0] if art else None, blocks, root)
         (fulltext if art else abstract_only).add(pid)
-    _, n_passages = sqlite_index.rebuild(db_path, root)
+    _, n_passages = rebuild(db, root)
     return {"papers": len(fulltext | abstract_only), "fulltext": len(fulltext),
             "abstract_only": len(abstract_only), "parse_failures": sorted(failures),
             "passages": n_passages}
 
 
-def index(db_path: Path = DB, root: Path = PAPERS) -> dict:
+def index(db: Db, root: Path = PAPERS) -> dict:
     from qdrant_client import QdrantClient
 
     from doculib.index import ensure_collection, index_passages, load_models, prune
@@ -189,13 +187,12 @@ def index(db_path: Path = DB, root: Path = PAPERS) -> dict:
     dense, sparse = load_models()
     client = QdrantClient(QDRANT_URL, timeout=300)
     ensure_collection(client)
-    con = sqlite_index.connect(db_path)
     t = time.perf_counter()
-    added = index_passages(client, con, dense, sparse, root, batch=256)
+    added = index_passages(client, db, dense, sparse, root, batch=256)
     seconds = time.perf_counter() - t
     out = {"added": added, "seconds": round(seconds, 1),
            "passages_per_second": round(added / seconds, 1) if seconds else 0.0,
-           "pruned": prune(client, con)}
+           "pruned": prune(client, db)}
     if added:  # the report reads the speed of the last run that embedded anything
         PILOT.mkdir(parents=True, exist_ok=True)
         (PILOT / "index.json").write_text(json.dumps(out))
@@ -210,7 +207,7 @@ def project(per: dict, counts: dict, fixed_bytes: int, budget_gb: float = DISK_B
     parts = {
         "raw": n_ft * per["raw_ft"] + counts["all"] * per["raw_pubmed"],
         "folders": n_ft * per["folder_ft"] + n_abs * per["folder_abs"],
-        "sqlite": passages * per["sqlite_per_passage"],
+        "mongo": passages * per["mongo_per_passage"],
         "qdrant": passages * per["qdrant_per_passage"],
         "fixed": fixed_bytes,
     }
@@ -233,17 +230,16 @@ def _table(head: list, rows: list) -> str:
     return "\n".join(out + ["| " + " | ".join(map(str, r)) + " |" for r in rows])
 
 
-def report(out: Path = PILOT / "report.md") -> str:
+def report(db: Db, out: Path = PILOT / "report.md") -> str:
     from qdrant_client import QdrantClient
 
     from doculib.index import load_models, search
 
     roster, records = _roster(), _records(RAW)
     sample, counts = roster["sample"], roster["counts"]
-    con = sqlite_index.connect(DB)
-    con.row_factory = sqlite3.Row
-    docs = con.execute("SELECT * FROM documents").fetchall()
-    passages = con.execute("SELECT * FROM passages ORDER BY id").fetchall()
+    docs = list(db.papers.find())
+    passages = sorted(({**p, "paper_id": d["_id"]} for d in docs for p in d["passages"]),
+                      key=lambda p: p["id"])
     ids = {d["id"] for d in docs}
     by_paper = Counter(p["paper_id"] for p in passages)
     s = []
@@ -255,7 +251,7 @@ def report(out: Path = PILOT / "report.md") -> str:
          ["difference", *(f"{counts[k] / MEASURED_2026_12_04[k] - 1:+.1%}"
                           for k in ("all", "pmc", "oa"))]])
         + "\n\nSampled: " + ", ".join(f"{k} {len(sample[k]):,}" for k in STRATA)
-        + f"; {len(docs):,} papers in SQLite.")
+        + f"; {len(docs):,} papers in the database.")
 
     hits = _hit_rates(RAW, sample, records)
     built = {k: sum(1 for i in sample[k] if i in records and records[i]["pmcid"] in ids)
@@ -268,7 +264,7 @@ def report(out: Path = PILOT / "report.md") -> str:
                   for k, h in hits.items()]))
 
     lic = Counter(d["license_code"] or "(none: abstract only)" for d in docs)
-    public = {d["id"] for d in docs if "public" in json.loads(d["editions"])}
+    public = {d["id"] for d in docs if "public" in d["editions"]}
     s.append("## Licences and editions\n\n" + _table(["licence", "papers"], lic.most_common())
              + f"\n\nPublic: {len(public) / max(len(docs), 1):.1%} of papers, "
              f"{sum(p['paper_id'] in public for p in passages) / max(len(passages), 1):.1%}"
@@ -332,7 +328,8 @@ def report(out: Path = PILOT / "report.md") -> str:
     du = subprocess.run(["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],
                         capture_output=True, text=True, check=True)
     qdrant_bytes = int(du.stdout.split()[0]) * 1024
-    sqlite_bytes = _alloc(DB)
+    st = next(db.papers.aggregate([{"$collStats": {"storageStats": {}}}]))["storageStats"]
+    mongo_bytes = st["storageSize"] + st["totalIndexSize"]
     dense, sparse = load_models()
     times = {20: [], 120: []}
     for limit, ms in times.items():
@@ -349,7 +346,7 @@ def report(out: Path = PILOT / "report.md") -> str:
            "passages_ft": ft.get("passages", 0), "passages_abs": ab.get("passages", 0),
            "raw_ft": ft.get("raw", 0) - raw_pubmed, "raw_pubmed": raw_pubmed,
            "folder_ft": ft.get("folder", 0), "folder_abs": ab.get("folder", 0),
-           "sqlite_per_passage": sqlite_bytes / max(len(passages), 1),
+           "mongo_per_passage": mongo_bytes / max(len(passages), 1),
            "qdrant_per_passage": qdrant_bytes / max(points, 1)}
     hf_home = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
     fixed = {".venv": _alloc(Path(".venv")),
@@ -366,8 +363,8 @@ def report(out: Path = PILOT / "report.md") -> str:
     s.append(f"## Index size\n\nQdrant storage {qdrant_bytes / 1e6:,.1f} MB for {points:,} points "
              f"({per['qdrant_per_passage']:,.0f} bytes a passage, dense vectors stored as "
              f"{DENSE_DATATYPE}; fixed overheads are spread over few points at pilot scale, so "
-             f"this overestimates). SQLite {sqlite_bytes / 1e6:,.1f} MB "
-             f"({per['sqlite_per_passage']:,.0f} bytes a passage).")
+             f"this overestimates). MongoDB's papers {mongo_bytes / 1e6:,.1f} MB "
+             f"({per['mongo_per_passage']:,.0f} bytes a passage).")
     s.append("## Search latency\n\nFive queries, three runs each, in process (query embedding "
              "and Qdrant), personal edition.\n\n" + _table(
                  ["limit", "median ms", "slowest ms"],
@@ -388,7 +385,7 @@ def report(out: Path = PILOT / "report.md") -> str:
     shown = random.Random(1).sample(passages, min(10, len(passages)))
     s.append("## Ten random passages\n\n" + "\n\n".join(
         f"### {r['id']} ({r['kind']}, {r['section'] or 'no section'})\n\n"
-        + "\n".join(f"> {x}" for x in read_lines(r["paper_id"], r["first_line"], r["last_line"], PAPERS))
+        + "\n".join(f"> {x}" for x in read_lines(r["paper_id"], r["first"], r["last"], PAPERS))
         for r in shown))
 
     text = f"# doculib pilot report, {date.today().isoformat()}\n\n" + "\n\n".join(s) + "\n"
@@ -409,20 +406,20 @@ def main(argv: list[str] | None = None) -> None:
         with httpx.Client(timeout=60) as client:
             res = harvest(client, everything=a.everything)
     elif a.cmd == "build":
-        res = build()
+        res = build(RAW, PAPERS, connect())
     elif a.cmd == "index":
-        res = index()
+        res = index(connect())
         if a.sync_editions:
             from qdrant_client import QdrantClient
 
             from doculib.index import sync_editions
 
-            sync_editions(QdrantClient(QDRANT_URL, timeout=300), sqlite_index.connect(DB))
+            sync_editions(QdrantClient(QDRANT_URL, timeout=300), connect())
             res["editions_synced"] = True
     else:  # the full slice's report does not overwrite the pilot's
         full = (RAW / "roster-full.json.gz").exists()
         path = PILOT / ("report-full.md" if full else "report.md")
-        report(path)
+        report(connect(), path)
         res = {"report": str(path)}
     print(json.dumps(res, indent=1))
 

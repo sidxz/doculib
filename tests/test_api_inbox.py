@@ -1,17 +1,17 @@
 import json
-import sqlite3
 import threading
 from pathlib import Path
 
 import httpx
 import pytest
-from conftest import REC, FakeClaude, answer
+from conftest import REC, FakeClaude, answer, mongo_db, no_sleep
 from fastapi.testclient import TestClient
+from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
 from test_index import PMC, dense, sparse
 
 from doculib.api import create_app
-from doculib.db import connect, rebuild
+from doculib.db import find_paper, rebuild
 from doculib.folders import build_paper, read_meta
 from doculib.inbox import STEPS, Unreadable
 from doculib.index import ensure_collection, index_passages, prune
@@ -77,19 +77,19 @@ def world(tmp_path, monkeypatch):
     """PMID111 abstract-only and PMC999 (PMID 222) in full, both indexed; `make(**kw)` builds the
     app with these fakes; `points(pid)` lists a paper's passage ids in Qdrant."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("doculib.pmc.time.sleep", lambda s: None)  # retries and rate limits
-    papers, db, inbox = tmp_path / "papers", tmp_path / "c.sqlite", tmp_path / "inbox"
+    no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")  # retries, rate limits
+    papers, db, inbox = tmp_path / "papers", mongo_db(tmp_path), tmp_path / "inbox"
     build_paper(REC, None, None, papers)
     blocks = parse_jats((Path(__file__).parent / "fixtures/article.xml").read_bytes())
     build_paper(REC | {"pmid": 222, "pmcid": "PMC999"}, PMC, blocks, papers)
     rebuild(db, papers)
     client = QdrantClient(":memory:")
     ensure_collection(client)
-    index_passages(client, connect(db), dense, sparse, papers)
+    index_passages(client, db, dense, sparse, papers)
 
-    def indexer(con, pid, root):
-        n = index_passages(client, con, dense, sparse, root, paper_id=pid)
-        prune(client, con, paper_id=pid)
+    def indexer(d, pid, root):
+        n = index_passages(client, d, dense, sparse, root, paper_id=pid)
+        prune(client, d, paper_id=pid)
         return n
 
     def make(read=by_doi, http=None, index=indexer):
@@ -102,8 +102,7 @@ def world(tmp_path, monkeypatch):
                       if p.payload["paper_id"] == pid)
 
     def rows(pid):
-        return [r[0] for r in connect(db).execute(
-            "SELECT id FROM passages WHERE paper_id = ? ORDER BY id", (pid,))]
+        return sorted(p["id"] for p in (find_paper(db, pid) or {"passages": []})["passages"])
 
     return {"make": make, "papers": papers, "db": db, "inbox": inbox, "points": points,
             "rows": rows}
@@ -243,7 +242,7 @@ def test_adding_anyway_a_paper_that_is_not_tb_still_checks_the_pdf_is_that_paper
 
 
 def test_an_add_whose_indexing_failed_is_finished_by_adding_again(world):
-    def down(con, pid, root):
+    def down(d, pid, root):
         raise RuntimeError("qdrant down")
     with pytest.raises(RuntimeError):
         put(world["make"](index=down), 111)
@@ -270,10 +269,9 @@ def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monke
     put(app, 444)
     real = __import__("doculib.inbox", fromlist=["put_paper"]).put_paper
     monkeypatch.setattr("doculib.inbox.put_paper", lambda *a, **k: (_ for _ in ()).throw(
-        sqlite3.OperationalError("database is locked")))
+        AutoReconnect("the database went away")))
     for pmid in (111, 444):
-        with pytest.raises(sqlite3.OperationalError):
-            app.delete(f"/papers/{pmid}/pdf")
+        assert app.delete(f"/papers/{pmid}/pdf").status_code == 503
     monkeypatch.setattr("doculib.inbox.put_paper", real)
     assert app.delete("/papers/111/pdf").json()["now"] == "abstract"
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
@@ -282,14 +280,14 @@ def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monke
     assert world["rows"]("PMID444") == world["points"]("PMID444") == []
 
 
-def test_a_database_that_would_not_open_does_not_block_later_adds(world, monkeypatch):
-    real = __import__("doculib.api", fromlist=["connect"]).connect
-    monkeypatch.setattr("doculib.api.connect", lambda p: (_ for _ in ()).throw(
-        sqlite3.OperationalError("database is locked")))
+def test_a_database_that_would_not_answer_does_not_block_later_adds(world, monkeypatch):
+    real = __import__("doculib.inbox", fromlist=["corpus_by_pmid"]).corpus_by_pmid
+    monkeypatch.setattr("doculib.inbox.corpus_by_pmid", lambda *a: (_ for _ in ()).throw(
+        AutoReconnect("the database went away")))
     app = world["make"]()
-    with pytest.raises(sqlite3.OperationalError):
-        put(app, 111)
-    monkeypatch.setattr("doculib.api.connect", real)
+    r = put(app, 111)
+    assert r.status_code == 503 and "doculib-mongo" in r.json()["detail"]
+    monkeypatch.setattr("doculib.inbox.corpus_by_pmid", real)
     assert put(app, 111).json()["outcome"] == "added"
 
 

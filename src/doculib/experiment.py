@@ -10,7 +10,6 @@ import csv
 import json
 import os
 import random
-import sqlite3
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -25,14 +24,14 @@ from doculib.claims import Claim, ClaimError, claim_sha, parse_claim, search_que
 from doculib.config import (
     CANDIDATE_MODEL,
     CANDIDATES,
-    DB,
     EFFORT,
     EXPERIMENT,
     MAX_SPEND_USD,
     PAPERS,
     REFERENCE_MODEL,
 )
-from doculib.decisions import get, open_decisions, put_many, sha
+from doculib.db import Db, connect
+from doculib.decisions import get, put_many, sha
 from doculib.jev import JEV_PROMPT_SHA, jev_all, jev_key, normalize
 from doculib.llm import (
     Call,
@@ -93,11 +92,11 @@ def _claim_indices(run: dict, claim_ids: list[str] | None = None) -> list[int]:
             if "hits" in c and (claim_ids is None or c["id"] in claim_ids)]
 
 
-def frozen(run: dict, i: int, db_path: Path = DB, root: Path = PAPERS) -> list[Candidate]:
+def frozen(run: dict, i: int, db: Db, root: Path = PAPERS) -> list[Candidate]:
     """Claim i's frozen hits, through the guard, keeping only passages whose text is unchanged."""
     hits = run["claims"][i].get("hits", [])
     want = {h["passage_id"]: h["sha"] for h in hits}
-    return [c for c in candidates(hits, "personal", db_path, root) if want[c.passage_id] == c.sha]
+    return [c for c in candidates(hits, "personal", db, root) if want[c.passage_id] == c.sha]
 
 
 def custom_id(claim_sha_: str, cand: Candidate) -> str:
@@ -105,53 +104,52 @@ def custom_id(claim_sha_: str, cand: Candidate) -> str:
     return f"{claim_sha_}_{sha(cand.passage_id + cand.sha)}"
 
 
-def requests_for(run: dict, model: str, con: sqlite3.Connection,
-                 claim_ids: list[str] | None = None, db_path: Path = DB,
+def requests_for(run: dict, model: str, db: Db, claim_ids: list[str] | None = None,
                  root: Path = PAPERS) -> list[tuple[str, dict]]:
     """(custom_id, params) for every frozen passage with no stored verdict or refusal."""
     out = []
     for i in _claim_indices(run, claim_ids):
         claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
-        for c in frozen(run, i, db_path, root):
-            if get(con, verdict_key(model, cs, c)) is None:
+        for c in frozen(run, i, db, root):
+            if get(db, verdict_key(model, cs, c)) is None:
                 out.append((custom_id(cs, c), verdict_params(claim, c, model)))
     return out
 
 
-def mean_tokens(con: sqlite3.Connection, model: str) -> tuple[float, float, int]:
-    rows = con.execute(
-        "SELECT json_extract(response, '$.usage.input_tokens'),"
-        " json_extract(response, '$.usage.output_tokens') FROM decisions"
-        " WHERE stage = 'claude' AND model = ? AND json_extract(response, '$.usage') IS NOT NULL",
-        (model,)).fetchall()
-    if len(rows) < 20:
-        return *DEFAULT_TOKENS, len(rows)
-    return mean(r[0] for r in rows), mean(r[1] for r in rows), len(rows)
+def _sum(xs) -> float:
+    """The numbers' sum, a None counted as nothing; 0.0 when there are none."""
+    return sum((x for x in xs if x is not None), 0.0)
 
 
-def estimate(con: sqlite3.Connection, model: str, n: int) -> float:
-    tin, tout, _ = mean_tokens(con, model)
+def mean_tokens(db: Db, model: str) -> tuple[float, float, int]:
+    usage = [d["response"]["usage"] for d in db.decisions.find(
+        {"stage": "claude", "model": model, "response.usage": {"$ne": None}},
+        {"response.usage": 1})]
+    if len(usage) < 20:
+        return *DEFAULT_TOKENS, len(usage)
+    return (mean(u["input_tokens"] for u in usage), mean(u["output_tokens"] for u in usage),
+            len(usage))
+
+
+def estimate(db: Db, model: str, n: int) -> float:
+    tin, tout, _ = mean_tokens(db, model)
     return n * cost(model, {"input_tokens": tin, "output_tokens": tout}, batch=True)
 
 
-def spent(con: sqlite3.Connection, run: dict) -> float:
+def spent(db: Db, run: dict) -> float:
     """Every decision on the run's claims, the claim parses included."""
     shas = [c["claim_sha"] for c in run["claims"] if "claim_sha" in c]
     shas += [sha(" ".join(c["text"].split())) for c in run["claims"]]
-    if not shas:
-        return 0.0
-    q = ("SELECT COALESCE(SUM(cost_usd), 0) FROM decisions"
-         f" WHERE claim_sha IN ({','.join('?' * len(shas))})")
-    return con.execute(q, shas).fetchone()[0]
+    return _sum(d.get("cost_usd") for d in db.decisions.find({"claim_sha": {"$in": shas}},
+                                                             {"cost_usd": 1}))
 
 
-def submit(run: dict, model: str, con: sqlite3.Connection, batches,
-           claim_ids: list[str] | None = None, dry_run: bool = False, db_path: Path = DB,
-           root: Path = PAPERS) -> dict:
+def submit(run: dict, model: str, db: Db, batches, claim_ids: list[str] | None = None,
+           dry_run: bool = False, root: Path = PAPERS) -> dict:
     if any(not b["collected"] for b in run["batches"].get(model, [])):
         raise ExperimentError(f"a {model} batch is uncollected; collect it first")
-    reqs = requests_for(run, model, con, claim_ids, db_path, root)
-    est, done = estimate(con, model, len(reqs)), spent(con, run)
+    reqs = requests_for(run, model, db, claim_ids, root)
+    est, done = estimate(db, model, len(reqs)), spent(db, run)
     summary = {"model": model, "n": len(reqs), "estimate_usd": round(est, 2),
                "spent_usd": round(done, 2), "over_cap": done + est > MAX_SPEND_USD}
     if dry_run or not reqs:
@@ -171,15 +169,15 @@ def batches_client(client):
     return client.with_options(max_retries=0).messages.batches
 
 
-def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool = False,
-            poll_s: int = 60, db_path: Path = DB, root: Path = PAPERS) -> dict:
+def collect(run: dict, model: str, db: Db, batches, wait: bool = False,
+            poll_s: int = 60, root: Path = PAPERS) -> dict:
     """Store each ended batch's answers and refusals under the live path's keys."""
     counts = Counter(answered=0, refused=0, failed=0, changed=0, pending=0)
     todo = [b for b in run["batches"].get(model, []) if not b["collected"]]
     index = {}
     for i in _claim_indices(run) if todo else []:
         claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
-        for c in frozen(run, i, db_path, root):
+        for c in frozen(run, i, db, root):
             index[custom_id(cs, c)] = (claim, cs, c)
     for b in todo:
         if b.get("prompt_sha", prompt_sha(model)) != prompt_sha(model):
@@ -218,37 +216,36 @@ def collect(run: dict, model: str, con: sqlite3.Connection, batches, wait: bool 
                 continue
             rows.append((verdict_key(model, cs, c), answer_record(checked, info), None, usd))
             bc["answered"] += 1
-        put_many(con, rows)
+        put_many(db, rows)
         b["collected"], b["counts"] = True, dict(bc)
         counts.update(bc)
     return dict(counts)
 
 
-def reask(run: dict, model: str, con: sqlite3.Connection, call: Call, db_path: Path = DB,
-          root: Path = PAPERS) -> dict:
+def reask(run: dict, model: str, db: Db, call: Call, root: Path = PAPERS) -> dict:
     """Ask every stored refusal again in real time (Opus with the fallback)."""
     asked = answered = 0
     for i in _claim_indices(run):
         claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
-        refused = [c for c in frozen(run, i, db_path, root)
-                   if "refused" in ((get(con, verdict_key(model, cs, c)) or {}).get("response") or {})]
+        refused = [c for c in frozen(run, i, db, root)
+                   if "refused" in ((get(db, verdict_key(model, cs, c)) or {}).get("response") or {})]
         if refused:
-            res = claude_all(con, call, claim, refused, model, refresh=True)
+            res = claude_all(db, call, claim, refused, model, refresh=True)
             asked += len(refused)
             answered += sum(isinstance(r, Checked) for r in res.values())
     return {"asked": asked, "answered": answered}
 
 
-def judge_model(run: dict, model: str, con: sqlite3.Connection, call: Call,
-                claims: list[str] | None = None, max_usd: float = 10.0, db_path: Path = DB,
+def judge_model(run: dict, model: str, db: Db, call: Call,
+                claims: list[str] | None = None, max_usd: float = 10.0,
                 root: Path = PAPERS) -> dict:
     """Real-time verdicts from `model` on every frozen passage it has none for, claim by claim,
     stopping before the next claim once its calls since the start have cost `max_usd`."""
     since, out, stopped = datetime.now(UTC).isoformat(), {}, False
 
     def spent() -> float:
-        return con.execute("SELECT total(cost_usd) FROM calls WHERE model = ? AND created_at >= ?",
-                           (model, since)).fetchone()[0]
+        return _sum(c.get("cost_usd") for c in db.calls.find(
+            {"model": model, "created_at": {"$gte": since}}, {"cost_usd": 1}))
 
     for i in _claim_indices(run, claims):
         # ponytail: checked between claims, so the last one can overshoot the cap by its own
@@ -257,9 +254,9 @@ def judge_model(run: dict, model: str, con: sqlite3.Connection, call: Call,
             stopped = True
             break
         cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
-        todo = [c for c in frozen(run, i, db_path, root)
-                if get(con, verdict_key(model, cs, c)) is None]
-        res = claude_all(con, call, claim_of(run, i), todo, model).values()
+        todo = [c for c in frozen(run, i, db, root)
+                if get(db, verdict_key(model, cs, c)) is None]
+        res = claude_all(db, call, claim_of(run, i), todo, model).values()
         out[cid] = {"judged": sum(isinstance(r, Checked) for r in res),
                     "refused": sum(isinstance(r, Refusal) for r in res),
                     "failed": sum(r is None for r in res)}
@@ -270,9 +267,9 @@ def judge_model(run: dict, model: str, con: sqlite3.Connection, call: Call,
     return {"claims": out, "spent_usd": total, "stopped_at_cap": stopped}
 
 
-def _verdict_summary(con, claim: Claim, cands: list[Candidate], model: str, res: dict) -> dict:
+def _verdict_summary(db, claim: Claim, cands: list[Candidate], model: str, res: dict) -> dict:
     usage = [r["response"]["usage"] for c in cands
-             if (r := get(con, verdict_key(model, claim_sha(claim), c))) and "usage" in r["response"]]
+             if (r := get(db, verdict_key(model, claim_sha(claim), c))) and "usage" in r["response"]]
     return {"answered": sum(isinstance(r, Checked) for r in res.values()),
             "refused": dict(Counter(r.category for r in res.values() if isinstance(r, Refusal))),
             # a real-time Opus refusal is rescued by the fallback, so it lands here, not in
@@ -284,8 +281,8 @@ def _verdict_summary(con, claim: Claim, cands: list[Candidate], model: str, res:
             "mean_output_tokens": round(mean(u["output_tokens"] for u in usage)) if usage else None}
 
 
-def preflight(con: sqlite3.Connection, http: httpx.Client, call: Call, search_fn: Search,
-              models_client, n: int = 50, db_path: Path = DB, root: Path = PAPERS) -> dict:
+def preflight(db: Db, http: httpx.Client, call: Call, search_fn: Search,
+              models_client, n: int = 50, root: Path = PAPERS) -> dict:
     """Credentials, then the real paths on 50 candidates of the DnaN question, both models."""
     import anthropic
 
@@ -299,19 +296,19 @@ def preflight(con: sqlite3.Connection, http: httpx.Client, call: Call, search_fn
     print(json.dumps(status))
     if status["OPENROUTER_API_KEY"] == "missing" or status["anthropic"] != "ok":
         raise ExperimentError("credentials are not ready")
-    claim = parse_claim(con, call, DNAN, model=REFERENCE_MODEL)
+    claim = parse_claim(db, call, DNAN, model=REFERENCE_MODEL)
     cands = candidates(search_fn(search_query(claim), "personal", CANDIDATES), "personal",
-                       db_path, root)[:n]
-    jev = jev_all(con, http, claim, cands, tries=5)
+                       db, root)[:n]
+    jev = jev_all(db, http, claim, cands, tries=5)
     out = {"claim": claim.model_dump(), "candidates": len(cands),
            "jev_failed": sum(d is None for d in jev.values())}
     for m in MODELS:
-        out[m] = _verdict_summary(con, claim, cands, m, claude_all(con, call, claim, cands, m))
+        out[m] = _verdict_summary(db, claim, cands, m, claude_all(db, call, claim, cands, m))
     return out
 
 
-def prepare(specs: list[dict], run: dict, con: sqlite3.Connection, http: httpx.Client,
-            call: Call, search_fn: Search, db_path: Path = DB, root: Path = PAPERS) -> list[dict]:
+def prepare(specs: list[dict], run: dict, db: Db, http: httpx.Client,
+            call: Call, search_fn: Search, root: Path = PAPERS) -> list[dict]:
     """Type, search and freeze each claim, then ask Jev about every candidate."""
     if any(run["batches"].values()):
         raise ExperimentError("run.json has batches; its candidates are frozen")
@@ -319,15 +316,15 @@ def prepare(specs: list[dict], run: dict, con: sqlite3.Connection, http: httpx.C
     for spec in specs:
         entry = dict(spec)
         try:
-            claim = parse_claim(con, call, spec["text"], model=REFERENCE_MODEL)
+            claim = parse_claim(db, call, spec["text"], model=REFERENCE_MODEL)
         except ClaimError as e:
             run["claims"].append(entry | {"error": str(e)})
             summary.append({"id": spec["id"], "error": str(e)})
             continue
         q = search_query(claim)
-        cands = candidates(search_fn(q, "personal", CANDIDATES), "personal", db_path, root)
+        cands = candidates(search_fn(q, "personal", CANDIDATES), "personal", db, root)
         t0 = time.perf_counter()
-        jev = jev_all(con, http, claim, cands, tries=5)
+        jev = jev_all(db, http, claim, cands, tries=5)
         entry |= {"claim": claim.model_dump(), "claim_sha": claim_sha(claim), "query": q,
                   "hits": [{"passage_id": c.passage_id, "paper_id": c.paper_id, "first": c.first,
                             "last": c.last, "section": c.section, "kind": c.kind,
@@ -357,9 +354,9 @@ class Row:
     ref_served: str | None = None  # which model answered; a rescued refusal names the fallback
 
 
-def _bucket(con, model: str, cs: str, c: Candidate,
+def _bucket(db, model: str, cs: str, c: Candidate,
             organism_named: bool = True) -> tuple[str | None, tuple[int, ...], str | None]:
-    hit = get(con, verdict_key(model, cs, c))
+    hit = get(db, verdict_key(model, cs, c))
     if hit is None:
         return None, (), None
     rec = read_record(hit["response"])
@@ -370,19 +367,19 @@ def _bucket(con, model: str, cs: str, c: Candidate,
             served)
 
 
-def rows_from(run: dict, con: sqlite3.Connection, db_path: Path = DB, root: Path = PAPERS,
-              candidate: str = CANDIDATE_MODEL, current_routing: bool = False) -> list[Row]:
+def rows_from(run: dict, db: Db, root: Path = PAPERS, candidate: str = CANDIDATE_MODEL,
+              current_routing: bool = False) -> list[Row]:
     """current_routing routes as the service does today: a claim that names no organism checks
     none; the experiment scored every claim as if it named one."""
     rows = []
     for i in _claim_indices(run):
         cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
         named = not current_routing or claim_of(run, i).organism is not None
-        for c in frozen(run, i, db_path, root):
-            j = get(con, jev_key(cs, c))
+        for c in frozen(run, i, db, root):
+            j = get(db, jev_key(cs, c))
             d = normalize(j["response"]) if j else None
-            ref, ref_ev, ref_served = _bucket(con, REFERENCE_MODEL, cs, c, named)
-            cand, cand_ev, _ = _bucket(con, candidate, cs, c, named)
+            ref, ref_ev, ref_served = _bucket(db, REFERENCE_MODEL, cs, c, named)
+            cand, cand_ev, _ = _bucket(db, candidate, cs, c, named)
             rows.append(Row(cid, c.passage_id, d.relevant if d else None,
                             d.served_model if d else None, d.stance if d else None,
                             ref or "missing", cand, ref_ev, cand_ev, ref_served))
@@ -524,8 +521,8 @@ HANDCHECK_COLUMNS = [
     "why_sampled", "reference_prompt", "agree", "correct_bucket", "comment"]
 
 
-def write_handcheck(sample: list[tuple[Row, str]], run: dict, con: sqlite3.Connection,
-                    path: Path = HANDCHECK, db_path: Path = DB, root: Path = PAPERS) -> int:
+def write_handcheck(sample: list[tuple[Row, str]], run: dict, db: Db,
+                    path: Path = HANDCHECK, root: Path = PAPERS) -> int:
     """`agree` is y when the bucket is right; correct_bucket and comment where it is not."""
     by_id = {c["id"]: i for i, c in enumerate(run["claims"])}
     cache: dict[str, dict[str, Candidate]] = {}
@@ -533,9 +530,9 @@ def write_handcheck(sample: list[tuple[Row, str]], run: dict, con: sqlite3.Conne
     for n, (row, why) in enumerate(sample, 1):
         i = by_id[row.claim_id]
         if row.claim_id not in cache:
-            cache[row.claim_id] = {c.passage_id: c for c in frozen(run, i, db_path, root)}
+            cache[row.claim_id] = {c.passage_id: c for c in frozen(run, i, db, root)}
         c, cs, claim = cache[row.claim_id][row.passage_id], run["claims"][i]["claim_sha"], claim_of(run, i)
-        rec = read_record(get(con, verdict_key(REFERENCE_MODEL, cs, c))["response"])
+        rec = read_record(get(db, verdict_key(REFERENCE_MODEL, cs, c))["response"])
         v, r = rec.verdict, route(rec.verdict)
         out.append({
             "n": n, "claim_id": row.claim_id, "claim": run["claims"][i]["text"],
@@ -603,8 +600,8 @@ def _pct(xs: list[float], q: float) -> float | None:
     return xs[min(len(xs) - 1, int(q * len(xs)))]
 
 
-def latency(run: dict, con: sqlite3.Connection, rows: list[Row], call: Call, claims: int = 3,
-            db_path: Path = DB, root: Path = PAPERS) -> dict:
+def latency(run: dict, db: Db, rows: list[Row], call: Call, claims: int = 3,
+            root: Path = PAPERS) -> dict:
     """Live, uncached verdicts on the passages that survive the chosen threshold."""
     ex = excluded(rows)
     t = choose([r for r in rows if r.claim_id not in ex])
@@ -612,7 +609,7 @@ def latency(run: dict, con: sqlite3.Connection, rows: list[Row], call: Call, cla
     out: dict = {"threshold": t, "claims": {}}
     for i in [i for i in _claim_indices(run) if run["claims"][i]["id"] not in ex][:claims]:
         cid, claim = run["claims"][i]["id"], claim_of(run, i)
-        survivors = [c for c in frozen(run, i, db_path, root)
+        survivors = [c for c in frozen(run, i, db, root)
                      if t is None or not ((x := relevant.get((cid, c.passage_id))) is not None
                                           and x < t)]
         out["claims"][cid] = {}
@@ -626,7 +623,7 @@ def latency(run: dict, con: sqlite3.Connection, rows: list[Row], call: Call, cla
                 return res
 
             t0 = time.perf_counter()
-            claude_all(con, timed, claim, survivors, m, use_cache=False)
+            claude_all(db, timed, claim, survivors, m, use_cache=False)
             secs = [x for x, _ in calls]
             out["claims"][cid][m] = {
                 "n": len(survivors), "wall_s": round(time.perf_counter() - t0, 2),
@@ -639,10 +636,15 @@ def latency(run: dict, con: sqlite3.Connection, rows: list[Row], call: Call, cla
 # --- the report ---
 
 
-def _in(run: dict, skip=()) -> tuple[str, list[str]]:
-    shas = [c["claim_sha"] for c in run["claims"]
-            if "claim_sha" in c and c["id"] not in skip] or [""]
-    return f"claim_sha IN ({','.join('?' * len(shas))})", shas
+def _in(run: dict, skip=()) -> dict:
+    """The filter that keeps the run's claims, but those in `skip`."""
+    return {"claim_sha": {"$in": [c["claim_sha"] for c in run["claims"]
+                                  if "claim_sha" in c and c["id"] not in skip]}}
+
+
+# the decisions key's order, in which the report has always listed the refusal categories
+BY_KEY = [(f, 1) for f in ("stage", "model", "prompt_sha", "claim_sha", "passage_id",
+                           "passage_sha")]
 
 
 def _table(head: list[str], rows: list[list]) -> list[str]:
@@ -665,8 +667,7 @@ def agreement(rows: list[Row]) -> tuple[list[Row], float, float | None]:
             mean(overlap) if overlap else None)
 
 
-def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
-              lat: dict | None) -> str:
+def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) -> str:
     ex = excluded(rows)
     scored = [r for r in rows if r.claim_id not in ex]
     t, lh, ho = choose(scored), lowest_half(scored), held_out(scored)
@@ -740,10 +741,9 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
         ["reference", "candidate", "n"],
         [[a, b, n] for (a, b), n in sorted(Counter((r.ref_bucket, r.cand_bucket)
                                                   for r in both).items())])
-    where, args = _in(run)
-    jl = [x for (x,) in con.execute(
-        f"SELECT latency_s FROM decisions WHERE stage = 'jev' AND latency_s IS NOT NULL AND {where}",
-        args)]
+    where = _in(run)
+    jl = [d["latency_s"] for d in db.decisions.find(
+        {"stage": "jev", "latency_s": {"$ne": None}} | where, {"latency_s": 1})]
     jev_line = (f"call median {median(jl) if jl else 0:.2f} s, 90th percentile"
                 f" {_pct(jl, 0.9) or 0:.2f} s over {len(jl)} calls")
     md += ["## Jev latency", "", jev_line, ""] + _table(
@@ -767,26 +767,28 @@ def report_md(rows: list[Row], run: dict, con: sqlite3.Connection, hc: dict,
           sum(r.claim_id == cid and r.ref_served is None for r in scored)] for cid in claims])
     md += ["## Failures", ""]
     for m in MODELS:
-        now = Counter(cat for (cat,) in con.execute(
-            "SELECT json_extract(response, '$.refused') FROM decisions WHERE stage = 'claude'"
-            f" AND model = ? AND json_extract(response, '$.refused') IS NOT NULL AND {where}",
-            [m, *args]))
+        now = Counter(d["response"]["refused"] for d in db.decisions.find(
+            {"stage": "claude", "model": m, "response.refused": {"$ne": None}} | where,
+            {"response.refused": 1}).sort(BY_KEY))
         before = sum(b.get("counts", {}).get("refused", 0) for b in run["batches"].get(m, []))
-        dropped, no_line = con.execute(
-            "SELECT SUM(json_array_length(response, '$.dropped_lines') > 0),"
-            " SUM(json_extract(response, '$.verdict.label') != 'neutral'"
-            " AND json_array_length(response, '$.evidence') = 0)"
-            f" FROM decisions WHERE stage = 'claude' AND model = ? AND {where}"
-            " AND json_extract(response, '$.verdict') IS NOT NULL", [m, *args]).fetchone()
+        verdicts = [d["response"] for d in db.decisions.find(
+            {"stage": "claude", "model": m, "response.verdict": {"$ne": None}} | where,
+            {"response": 1})]
+        dropped = sum(bool(r.get("dropped_lines")) for r in verdicts)
+        no_line = sum(r["verdict"].get("label") not in (None, "neutral")
+                      and r.get("evidence") == [] for r in verdicts)
         md.append(f"- {m}: refusals in batches {before}, now {sum(now.values())}"
                   f" {dict(now) or ''}; verdicts with dropped line numbers {dropped or 0};"
                   f" non-neutral verdicts with no valid line {no_line or 0}")
     md.append(f"- Jev failed: {sum(c.get('jev_failed', 0) for c in run['claims'])}")
+    groups: dict[tuple[str, str], list] = {}
+    for d in db.decisions.find({"$or": [where, {"stage": "claim"}]},
+                               {"stage": 1, "model": 1, "cost_usd": 1}):
+        groups.setdefault((d["stage"], d["model"]), []).append(d.get("cost_usd"))
     md += ["", "## Cost", ""] + _table(
         ["stage", "model", "decisions", "$"],
-        [list(r) for r in con.execute(
-            "SELECT stage, model, COUNT(*), ROUND(COALESCE(SUM(cost_usd), 0), 2) FROM decisions"
-            f" WHERE {where} OR stage = 'claim' GROUP BY stage, model", args)])
+        [[stage, model, len(usd), round(_sum(usd), 2)]
+         for (stage, model), usd in sorted(groups.items())])
     return "\n".join(md)
 
 
@@ -804,25 +806,24 @@ FIGURES = ["rows both decided", "agreement", "kept", "kept: same", "kept: neutra
            "kept: elsewhere", "evidence overlap", "refused"]
 
 
-def compare(run: dict, con: sqlite3.Connection, model: str, lat: dict | None = None,
-            db_path: Path = DB, root: Path = PAPERS) -> str:
+def compare(run: dict, db: Db, model: str, lat: dict | None = None,
+            root: Path = PAPERS) -> str:
     """`model` and Haiku as judges against the stored reference on the experiment's scored
     claims, under today's routing; reads only what is stored."""
-    by = {m: rows_from(run, con, db_path, root, m, current_routing=True)
+    by = {m: rows_from(run, db, root, m, current_routing=True)
           for m in dict.fromkeys((model, CANDIDATE_MODEL))}
     ex = excluded(by[model])
     by = {m: [r for r in rows if r.claim_id not in ex] for m, rows in by.items()}
-    where, shas = _in(run, ex)
+    where = _in(run, ex)
     table = []
     for m, rows in by.items():
-        q, args = f"stage = 'claude' AND model = ? AND prompt_sha = ? AND {where}", [
-            m, prompt_sha(m), *shas]
-        stored = con.execute(f"SELECT total(cost_usd) FROM decisions WHERE {q}", args).fetchone()[0]
-        paid, n = con.execute(f"SELECT total(cost_usd), count(*) FROM calls WHERE {q}",
-                              args).fetchone()
-        secs = {t: [x for (x,) in con.execute(
-            f"SELECT latency_s FROM {t} WHERE {q} AND latency_s IS NOT NULL", args)]
-            for t in ("calls", "decisions")}  # the recorded calls, else the stored verdicts
+        q = {"stage": "claude", "model": m, "prompt_sha": prompt_sha(m)} | where
+        found = {t: list(db[t].find(q, {"cost_usd": 1, "latency_s": 1}))
+                 for t in ("calls", "decisions")}
+        stored = _sum(d.get("cost_usd") for d in found["decisions"])
+        paid, n = _sum(c.get("cost_usd") for c in found["calls"]), len(found["calls"])
+        secs = {t: [x["latency_s"] for x in found[t] if x.get("latency_s") is not None]
+                for t in ("calls", "decisions")}  # the recorded calls, else the stored verdicts
         live = [v[m] for v in (lat or {}).get("claims", {}).values()
                 if v.get(m, {}).get("call_median_s") is not None]
         src = next((t for t in secs if secs[t]), None)
@@ -838,8 +839,7 @@ def compare(run: dict, con: sqlite3.Connection, model: str, lat: dict | None = N
                       f"{stored:.3f}" + (" (batch price)" if run["batches"].get(m) else ""),
                       f"{paid:.3f}" if n else "-", *speed])
     served = sorted({r.ref_served for r in by[model] if r.ref_served})
-    both, agree, _ = agreement([r for r in rows_from(run, con, db_path, root)
-                                if r.claim_id not in ex])
+    both, agree, _ = agreement([r for r in rows_from(run, db, root) if r.claim_id not in ex])
     n_claims = len({r.claim_id for r in by[model]})
     md = [f"# {model} (effort {EFFORT[model]}) against {REFERENCE_MODEL} as the judge", "",
           (f"{n_claims} claims scored, {len(by[model])} passages"
@@ -895,51 +895,51 @@ def main(argv: list[str] | None = None) -> None:
     load_env()
     if getattr(a, "effort", None):
         EFFORT[a.model] = a.effort  # before anything is asked: the effort is in every verdict key
-    con, run = open_decisions(), load_run()
+    db, run = connect(), load_run()
     if a.cmd == "judge":
-        judge_model(run, a.model, con, make_call(), a.claims.split(",") if a.claims else None,
+        judge_model(run, a.model, db, make_call(), a.claims.split(",") if a.claims else None,
                     a.max_usd)
         return
     if a.cmd == "compare":
         lat = json.loads(LATENCY.read_text()) if LATENCY.exists() else None
-        md = compare(run, con, a.model, lat)
+        md = compare(run, db, a.model, lat)
         path = EXPERIMENT / f"compare-{a.model}-{EFFORT[a.model]}.md"
         path.write_text(md)
         print(md + f"\n\n(written to {path})")
         return
     if a.cmd in ("handcheck", "report"):
-        rows = rows_from(run, con)
+        rows = rows_from(run, db)
         ex = excluded(rows)
         if a.cmd == "handcheck":
             n = write_handcheck(handcheck_sample([r for r in rows if r.claim_id not in ex], a.n),
-                                run, con)
+                                run, db)
             print(f"{n} rows in {HANDCHECK}")
         else:
             lat = json.loads(LATENCY.read_text()) if LATENCY.exists() else None
-            md = report_md(rows, run, con, handcheck_result(a.handcheck,
-                                                            prompt_sha(REFERENCE_MODEL)), lat)
+            md = report_md(rows, run, db, handcheck_result(a.handcheck,
+                                                           prompt_sha(REFERENCE_MODEL)), lat)
             REPORT.write_text(md)
             print(md.splitlines()[0] + f"\n(written to {REPORT})")
         return
     client = anthropic_client()
     call = partial(call_claude, client)
     if a.cmd == "latency":
-        out = latency(run, con, rows_from(run, con), call, a.claims)
+        out = latency(run, db, rows_from(run, db), call, a.claims)
         LATENCY.write_text(json.dumps(out, indent=1))
         print(json.dumps(out, indent=1))
         return
     with httpx.Client(timeout=60) as http:
         if a.cmd == "preflight":
-            out = preflight(con, http, call, real_search(), client.models)
+            out = preflight(db, http, call, real_search(db), client.models)
         elif a.cmd == "prepare":
-            out = prepare(json.loads(a.claims.read_text()), run, con, http, call, real_search())
+            out = prepare(json.loads(a.claims.read_text()), run, db, http, call, real_search(db))
         elif a.cmd == "submit":
             ids = a.claims.split(",") if a.claims else None
-            out = submit(run, a.model, con, batches_client(client), ids, a.dry_run)
+            out = submit(run, a.model, db, batches_client(client), ids, a.dry_run)
         elif a.cmd == "collect":
-            out = collect(run, a.model, con, client.messages.batches, a.wait)
+            out = collect(run, a.model, db, client.messages.batches, a.wait)
         else:
-            out = reask(run, a.model, con, call)
+            out = reask(run, a.model, db, call)
     if a.cmd != "preflight":
         save_run(run)
     print(json.dumps(out, indent=1))

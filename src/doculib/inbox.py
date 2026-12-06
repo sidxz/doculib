@@ -8,7 +8,6 @@ import logging
 import multiprocessing
 import re
 import shutil
-import sqlite3
 import tempfile
 import traceback
 import unicodedata
@@ -19,7 +18,7 @@ from pathlib import Path
 import httpx
 
 from doculib.config import INBOX, PAPERS
-from doculib.db import put_paper
+from doculib.db import Db, corpus_by_pmid, put_paper
 from doculib.folders import build_paper, build_pdf_paper, read_meta
 from doculib.jats import Block
 from doculib.meta import classify_designs, fetch_citations
@@ -270,21 +269,20 @@ def read_pdf(path: Path, timeout: float = READ_TIMEOUT) -> list[Item]:
         raise Unreadable(str(e).strip().splitlines()[-1].split(": ", 1)[-1]) from None
 
 
-def _ranking(con: sqlite3.Connection, http: httpx.Client, pmid: int, root: Path) -> dict:
+def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path) -> dict:
     """Citation count and study design for one paper; a service that fails is logged and left
     for the next metadata pass. Says which of the two the paper now has."""
-    for name, fetch in (("citations", lambda: fetch_citations(con, http, pause=0, pmids=[pmid])),
-                        ("design", lambda: classify_designs(con, http, root=root, max_usd=0.01,
+    for name, fetch in (("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid])),
+                        ("design", lambda: classify_designs(db, http, root=root, max_usd=0.01,
                                                             workers=1, pmids=[pmid]))):
         try:
             fetch()
         except Exception:  # the paper is added either way
             log.exception("inbox: %s for PMID %s", name, pmid)
-    citations, design = con.execute(
-        "SELECT citations, design FROM paper_meta WHERE pmid = ?", (pmid,)).fetchone() or (None, None)
-    types = con.execute("SELECT pub_types FROM documents WHERE pmid = ?", (pmid,)).fetchone()
-    return {"citations": citations is not None,
-            "design": design is not None or design_from_types(json.loads(types[0])) is not None}
+    m = db.paper_meta.find_one({"_id": pmid}) or {}
+    types = corpus_by_pmid(db, pmid)["pub_types"]
+    return {"citations": m.get("citations") is not None,
+            "design": m.get("design") is not None or design_from_types(types) is not None}
 
 
 def _record(http: httpx.Client, pmid: int) -> dict | None:
@@ -295,16 +293,16 @@ def _record(http: httpx.Client, pmid: int) -> dict | None:
         raise InboxError(502, "PubMed did not answer; try again in a minute") from e
 
 
-def check_pmid(pmid: int, *, con: sqlite3.Connection, http: httpx.Client) -> dict:
+def check_pmid(pmid: int, *, db: Db, http: httpx.Client) -> dict:
     """What we hold for `pmid`, before any PDF is chosen. PubMed is asked only about a PMID the
     corpus does not have, for its title (so a mistyped PMID shows) and the TB rule."""
-    row = con.execute("SELECT id, has_fulltext, source, title FROM documents WHERE pmid = ?",
-                      (pmid,)).fetchone()
-    if row and row[1]:
-        return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
-                "removable": row[2] == "pdf", "title": row[3]}
+    row = corpus_by_pmid(db, pmid)
+    if row and row["has_fulltext"]:
+        return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
+                "source": row["source"], "removable": row["source"] == "pdf",
+                "title": row["title"]}
     if row:
-        return {"outcome": "abstract_only", "pmid": pmid, "id": row[0], "title": row[3]}
+        return {"outcome": "abstract_only", "pmid": pmid, "id": row["id"], "title": row["title"]}
     rec = _record(http, pmid)
     if rec is None:
         return {"outcome": "unknown_pmid", "pmid": pmid}
@@ -315,7 +313,7 @@ STEPS = ("pubmed", "read", "match", "index", "ranking")  # add_pdf's steps, in o
 
 
 def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
-            con: sqlite3.Connection, http: httpx.Client, indexer: Indexer,
+            db: Db, http: httpx.Client, indexer: Indexer,
             read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX,
             step: Callable[[str], None] = lambda name: None) -> dict:
     """Add the paper PMID `pmid` from the user's PDF, or say why not. `anyway` names the
@@ -323,13 +321,12 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
     `step(name)` is called as each of STEPS starts, for a page that shows progress."""
     if not pdf.startswith(b"%PDF"):
         raise InboxError(415, "the file is not a PDF")
-    row = con.execute("SELECT id, has_fulltext, source FROM documents WHERE pmid = ?",
-                      (pmid,)).fetchone()
-    if row and row[1]:
-        if row[2] == "pdf":  # finishes an add whose indexing failed; points already there are kept
-            indexer(con, row[0], root)
-        return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
-                "removable": row[2] == "pdf"}
+    row = corpus_by_pmid(db, pmid)
+    if row and row["has_fulltext"]:
+        if row["source"] == "pdf":  # finishes an add whose indexing failed; points kept
+            indexer(db, row["id"], root)
+        return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
+                "source": row["source"], "removable": row["source"] == "pdf"}
     step("pubmed")
     rec = _record(http, pmid)
     if rec is None:
@@ -362,25 +359,25 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
     pid = build_pdf_paper(rec, blocks, {"pdf_sha256": hashlib.sha256(pdf).hexdigest(),
                                         "added_at": datetime.now(UTC).isoformat(),
                                         "was_abstract": row is not None}, root)
-    n = put_paper(con, pid, root)
-    indexer(con, pid, root)
+    n = put_paper(db, pid, root)
+    indexer(db, pid, root)
     step("ranking")
     return {"outcome": "added", "pmid": pmid, "id": pid, "title": rec["title"],
             "was_abstract": row is not None, "lines": read_meta(pid, root)["n_lines"],
-            "passages": n, "ranking": _ranking(con, http, pmid, root)}
+            "passages": n, "ranking": _ranking(db, http, pmid, root)}
 
 
-def remove_pdf(pmid: int, *, con: sqlite3.Connection, indexer: Indexer, root: Path = PAPERS,
+def remove_pdf(pmid: int, *, db: Db, indexer: Indexer, root: Path = PAPERS,
                inbox: Path = INBOX) -> dict:
     """Take out a paper added from a PDF: back to its abstract if it was abstract-only before,
     gone if it was new. The PDF and its record stay in the inbox. Safe to repeat: a remove that
     failed partway is finished by the next one."""
-    row = con.execute("SELECT id, source FROM documents WHERE pmid = ?", (pmid,)).fetchone()
+    row = corpus_by_pmid(db, pmid)
     if row is None:
         raise InboxError(404, f"PMID {pmid} is not in the corpus")
-    if row[1] != "pdf":
+    if row["source"] != "pdf":
         raise InboxError(409, "only a paper added from a PDF can be removed")
-    pid = row[0]
+    pid = row["id"]
     folder = root / pid
     meta = read_meta(pid, root) if (folder / "meta.json").exists() else {}
     if meta.get("source") == "pdf":  # else an earlier remove changed the folder and then failed
@@ -393,7 +390,7 @@ def remove_pdf(pmid: int, *, con: sqlite3.Connection, indexer: Indexer, root: Pa
         shutil.rmtree(folder)
         if record:
             build_paper(record, None, None, root)
-    put_paper(con, pid, root)
-    indexer(con, pid, root)
+    put_paper(db, pid, root)
+    indexer(db, pid, root)
     return {"outcome": "removed", "pmid": pmid, "id": pid,
             "now": "abstract" if (folder / "meta.json").exists() else "gone"}

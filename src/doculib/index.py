@@ -1,15 +1,15 @@
 """Qdrant collection, embedding, upsert and hybrid search over passages."""
 
-import json
-import sqlite3
 import uuid
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from itertools import batched
 from pathlib import Path
 
 from qdrant_client import QdrantClient, models
 
 from doculib.config import COLLECTION, DENSE_DATATYPE, EMBED_DIM, EMBED_MODEL, PAPERS, SPARSE_MODEL
+from doculib.db import Db
 from doculib.folders import read_lines
 
 Dense = Callable[[list[str]], list[list[float]]]
@@ -56,44 +56,49 @@ def _point_id(passage_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, passage_id))
 
 
-def index_passages(client: QdrantClient, con: sqlite3.Connection, dense: Dense, sparse: Sparse,
+def _passages(db: Db, paper_id: str | None) -> Iterator[tuple[dict, dict]]:
+    """(paper, passage) for every passage, of one paper when `paper_id` is given."""
+    # a getMore every 100 papers, so the cursor never idles out while a batch is embedded
+    only = {} if paper_id is None else {"_id": paper_id}
+    for d in db.papers.find(only, {"title": 1, "editions": 1, "year": 1, "passages": 1}
+                            ).sort("_id").batch_size(100):
+        for p in d["passages"]:
+            yield d, p
+
+
+def index_passages(client: QdrantClient, db: Db, dense: Dense, sparse: Sparse,
                    root: Path = PAPERS, batch: int = 64, paper_id: str | None = None) -> int:
     """Embed and upsert passages Qdrant lacks or holds with other text, of one paper when
     `paper_id` is given; a rerun is a resume."""
-    rows = con.execute(
-        "SELECT p.id, p.paper_id, p.first_line, p.last_line, p.section, p.kind,"
-        " d.title, d.editions, d.year, p.sha"
-        " FROM passages p JOIN documents d ON d.id = p.paper_id"
-        " WHERE ? IS NULL OR p.paper_id = ? ORDER BY p.id", (paper_id, paper_id))
     added = 0
-    while chunk := rows.fetchmany(batch):
-        ids = [_point_id(r[0]) for r in chunk]
-        have = {str(p.id): p.payload.get("sha") for p in client.retrieve(
+    for chunk in batched(_passages(db, paper_id), batch):
+        ids = [_point_id(p["id"]) for _, p in chunk]
+        have = {str(x.id): x.payload.get("sha") for x in client.retrieve(
             COLLECTION, ids, with_payload=["sha"], with_vectors=False)}
-        todo = [(i, r) for i, r in zip(ids, chunk) if have.get(i) != r[9]]
+        todo = [(i, d, p) for i, (d, p) in zip(ids, chunk) if have.get(i) != p["sha"]]
         if not todo:
             continue
-        texts = [embed_text(r[6] or "", r[4], "\n".join(read_lines(r[1], r[2], r[3], root)))
-                 for _, r in todo]
+        texts = [embed_text(d["title"] or "", p["section"],
+                            "\n".join(read_lines(d["_id"], p["first"], p["last"], root)))
+                 for _, d, p in todo]
         points = [
             models.PointStruct(
                 id=i,
-                vector={"dense": d, "sparse": models.SparseVector(indices=s[0], values=s[1])},
-                payload={"passage_id": r[0], "paper_id": r[1], "first": r[2], "last": r[3],
-                         "section": r[4], "kind": r[5], "editions": json.loads(r[7]),
-                         "year": r[8], "sha": r[9]})
-            for (i, r), d, s in zip(todo, dense(texts), sparse(texts))
+                vector={"dense": dv, "sparse": models.SparseVector(indices=s[0], values=s[1])},
+                payload={"passage_id": p["id"], "paper_id": d["_id"], "first": p["first"],
+                         "last": p["last"], "section": p["section"], "kind": p["kind"],
+                         "editions": d["editions"], "year": d["year"], "sha": p["sha"]})
+            for (i, d, p), dv, s in zip(todo, dense(texts), sparse(texts))
         ]
         client.upsert(COLLECTION, points=points)
         added += len(points)
     return added
 
 
-def prune(client: QdrantClient, con: sqlite3.Connection, paper_id: str | None = None) -> int:
-    """Delete points whose passage SQLite no longer holds, of one paper when `paper_id` is
-    given; return how many."""
-    keep = {r[0] for r in con.execute("SELECT id FROM passages WHERE ? IS NULL OR paper_id = ?",
-                                      (paper_id, paper_id))}
+def prune(client: QdrantClient, db: Db, paper_id: str | None = None) -> int:
+    """Delete points whose passage the database no longer holds, of one paper when `paper_id`
+    is given; return how many."""
+    keep = {p["id"] for _, p in _passages(db, paper_id)}
     only = None if paper_id is None else models.Filter(must=[models.FieldCondition(
         key="paper_id", match=models.MatchValue(value=paper_id))])
     stale, offset = [], None
@@ -108,15 +113,16 @@ def prune(client: QdrantClient, con: sqlite3.Connection, paper_id: str | None = 
     return len(stale)
 
 
-def sync_editions(client: QdrantClient, con: sqlite3.Connection) -> None:
-    """Copy each paper's editions from SQLite to its points, after the rule table changes."""
+def sync_editions(client: QdrantClient, db: Db) -> None:
+    """Copy each paper's editions from the database to its points, after the rule table
+    changes."""
     by_editions = defaultdict(list)
-    for pid, editions in con.execute("SELECT id, editions FROM documents"):
-        by_editions[editions].append(pid)
+    for d in db.papers.find({}, {"editions": 1}):
+        by_editions[tuple(d["editions"])].append(d["_id"])
     for editions, pids in by_editions.items():
         for i in range(0, len(pids), 1000):
             client.set_payload(
-                COLLECTION, payload={"editions": json.loads(editions)},
+                COLLECTION, payload={"editions": list(editions)},
                 points=models.Filter(must=[models.FieldCondition(
                     key="paper_id", match=models.MatchAny(any=pids[i:i + 1000]))]))
 

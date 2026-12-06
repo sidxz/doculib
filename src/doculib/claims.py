@@ -1,12 +1,12 @@
 """Step 1: the claim or question, typed by Claude, cached on its text."""
 
 import json
-import sqlite3
 import time
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from doculib.config import CLAIM_MODEL, EFFORT
+from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
 
@@ -76,13 +76,13 @@ def claim_key(text: str, model: str = CLAIM_MODEL) -> Key:
     return Key("claim", model, claim_prompt_sha(model), sha(" ".join(text.split())))
 
 
-def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLAIM_MODEL,
+def parse_claim(db: Db, call: Call, text: str, model: str = CLAIM_MODEL,
                 fresh: bool = False) -> Claim:
     """The typed claim, from the cache unless `fresh`, which asks again and stores the answer in
     place of the old one."""
     norm = " ".join(text.split())
     key = claim_key(norm, model)
-    if not fresh and (hit := get(con, key)) is not None:
+    if not fresh and (hit := get(db, key)) is not None:
         if "refused" in hit["response"]:
             raise ClaimError(f"refused ({hit['response']['refused']})")
         return Claim.model_validate(hit["response"]["claim"])
@@ -91,10 +91,9 @@ def parse_claim(con: sqlite3.Connection, call: Call, text: str, model: str = CLA
     latency, usd = time.perf_counter() - t0, cost(model, info)
 
     def keep(outcome: str, response: dict | None = None) -> None:
-        with con:  # the call is recorded whatever its outcome, with its decision if any
-            record(con, [(key, info, usd, latency, outcome)])
-            if response is not None:
-                put(con, key, response, latency, usd, replace=fresh)
+        record(db, [(key, info, usd, latency, outcome)])  # whatever its outcome, then the answer
+        if response is not None:
+            put(db, key, response, latency, usd, replace=fresh)
 
     if info["refusal"]:
         keep("refused", {"refused": info["refusal"]})

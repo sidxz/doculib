@@ -1,17 +1,16 @@
+import time
+
 import pytest
-from conftest import HIT, REC
+from conftest import HIT, REC, corpus
 from fastapi.testclient import TestClient
 
 from doculib.api import create_app
-from doculib.db import rebuild
-from doculib.folders import build_paper
+from doculib.db import connect
 
 
 @pytest.fixture
 def client(tmp_path):
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
-    build_paper(REC, None, None, papers)
-    rebuild(db, papers)
+    papers, db = corpus(tmp_path, REC)
     asked = []
 
     def stub(q, edition, limit):
@@ -53,12 +52,19 @@ def test_paper_lookup_respects_the_edition_and_rejects_odd_ids(client):
     assert client.get("/papers/PMID111x").status_code == 404
 
 
-def test_search_serves_no_hit_that_sqlite_does_not_back(tmp_path):
-    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
-    build_paper(REC, None, None, papers)
-    rebuild(db, papers)
+def test_search_serves_no_hit_that_the_database_does_not_back(tmp_path):
+    papers, db = corpus(tmp_path, REC)
     ghost = HIT | {"passage_id": "PMID111:9-9", "first": 9, "last": 9}
     c = TestClient(create_app(lambda q, edition, limit: [HIT, ghost], db, papers))
     assert c.get("/search", params={"q": "x", "edition": "public"}).json()["results"] == []
     assert [h["passage_id"] for h in c.get("/search", params={"q": "x"}).json()["results"]] == [
         "PMID111:2-4"]
+
+
+def test_database_down_is_a_503(tiny_corpus):
+    papers, _ = tiny_corpus
+    c = TestClient(create_app(lambda q, e, n: [HIT], connect("mongodb://127.0.0.1:1", "x"), papers))
+    t = time.perf_counter()
+    r = c.get("/papers/PMID111")
+    assert r.status_code == 503 and "doculib-mongo" in r.json()["detail"]
+    assert time.perf_counter() - t < 5

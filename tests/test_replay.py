@@ -3,33 +3,32 @@
 import json
 from dataclasses import replace
 
-from conftest import CLAIM, FakeClaude, answer, hits_on, keeping_jev
+from conftest import CLAIM, FakeClaude, answer, hits_on, keeping_jev, mongo_db
 
 from doculib.api import SupportRequest, support_body
 from doculib.claims import claim_key, parse_claim
 from doculib.config import CLAIM_MODEL, JUDGE_MODEL
-from doculib.decisions import open_decisions, put
+from doculib.decisions import put
 from doculib.judge import judge
 from doculib.replay import capture, diff, normalize, stored_texts
 
 
 def test_stored_texts_from_claim_decisions(tmp_path):
-    con = open_decisions(tmp_path / "d.sqlite")
-    parse_claim(con, FakeClaude(answer), "Is  DnaN a target?")
+    db = mongo_db(tmp_path)
+    parse_claim(db, FakeClaude(answer), "Is  DnaN a target?")
     old = claim_key("Old one.")
-    put(con, replace(old, prompt_sha="old"), {"text": "Old one.", "claim": CLAIM.model_dump(),
-                                              "claim_sha": "x"}, None, None)
-    assert stored_texts(con) == [("Is DnaN a target?", CLAIM_MODEL)]
+    put(db, replace(old, prompt_sha="old"), {"text": "Old one.", "claim": CLAIM.model_dump(),
+                                             "claim_sha": "x"}, None, None)
+    assert stored_texts(db) == [("Is DnaN a target?", CLAIM_MODEL)]
 
 
 def _first(three_passages):
     papers, db, _ = three_passages
-    con = open_decisions(db)
     fake = FakeClaude(answer)
-    j = judge("Is DnaN a target?", "personal", con=con, search_fn=lambda q, e, n: hits_on(111, 222, 333),
-              http=keeping_jev(), call=fake, db_path=db, root=papers)
+    j = judge("Is DnaN a target?", "personal", db=db, search_fn=lambda q, e, n: hits_on(111, 222, 333),
+              http=keeping_jev(), call=fake, root=papers)
     body = support_body(j, SupportRequest(claim="Is DnaN a target?"), papers)
-    return papers, db, con, body
+    return papers, db, body
 
 
 def test_normalize_drops_volatile_fields(three_passages):
@@ -44,23 +43,23 @@ def test_normalize_drops_volatile_fields(three_passages):
 
 
 def test_capture_reads_only_the_cache(three_passages, tmp_path):
-    papers, _db, con, body = _first(three_passages)
-    calls = con.execute("SELECT count(*) FROM calls").fetchone()[0]
+    papers, db, body = _first(three_passages)
+    calls = db.calls.count_documents({})
     out = tmp_path / "out.jsonl"
-    n = capture([("Is DnaN a target?", CLAIM_MODEL)], con=con, search_fn=lambda q, e, n: hits_on(111, 222, 333),
+    n = capture([("Is DnaN a target?", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n: hits_on(111, 222, 333),
                 root=papers, out=out)
     lines = [json.loads(x) for x in out.read_text().splitlines()]
     assert n == len(lines) == 2  # reread False and True
     first = lines[0]
     assert "error" not in first and first["judge_model"] == JUDGE_MODEL and first["reread"] is False
     assert first["answer"] == normalize(body)
-    assert con.execute("SELECT count(*) FROM calls").fetchone()[0] == calls
+    assert db.calls.count_documents({}) == calls
 
 
 def test_capture_unstored_claim(three_passages, tmp_path):
     papers, db, _ = three_passages
     out = tmp_path / "out.jsonl"
-    capture([("Never typed.", CLAIM_MODEL)], con=open_decisions(db), search_fn=lambda q, e, n: [], root=papers,
+    capture([("Never typed.", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n: [], root=papers,
             out=out)
     assert json.loads(out.read_text())["error"] == "claim not stored"
 

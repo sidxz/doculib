@@ -3,11 +3,11 @@ never downloads from a publisher: it only looks up the link."""
 
 import logging
 import re
-import sqlite3
 from urllib.parse import quote, urlparse
 
 import httpx
 
+from doculib.db import Db, corpus_by_pmid
 from doculib.pubmed import _eutil
 
 CROSSREF = "https://api.crossref.org/works/"
@@ -48,14 +48,14 @@ def provider_link(http: httpx.Client, pmid: int) -> str | None:
     return None
 
 
-def pdf_link(con: sqlite3.Connection, http: httpx.Client, pmid: int) -> dict | None:
+def pdf_link(db: Db, http: httpx.Client, pmid: int) -> dict | None:
     """{"pmid", "url", "source"} for a paper in the corpus, None for any other PMID: its PMC
     page, a PDF link from Crossref, ScienceDirect's PDF, PubMed's publisher page, its DOI, or
     the PubMed record, the first that answers."""
-    row = con.execute("SELECT doi, pmcid FROM documents WHERE pmid = ?", (pmid,)).fetchone()
-    if row is None:
+    paper = corpus_by_pmid(db, pmid)
+    if paper is None:
         return None
-    doi, pmcid = row
+    doi, pmcid = paper["doi"], paper["pmcid"]
 
     def found(url: str, source: str) -> dict:
         return {"pmid": pmid, "url": url, "source": source}

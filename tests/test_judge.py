@@ -15,11 +15,11 @@ from conftest import (
     answer,
     jev_reply,
     keeping_jev,
+    no_sleep,
     verdict_calls,
 )
 
 from doculib.claims import parse_claim
-from doculib.decisions import open_decisions
 from doculib.jev import JEV_PROMPT_SHA
 from doculib.judge import Item, judge, judge_events, ranked
 from doculib.reread import read_paper
@@ -33,8 +33,8 @@ def world(tiny_corpus, monkeypatch):
     """Run `judge` (or `fn`) on the tiny corpus with a fake Jev (relevant 0.01) and fake Claude."""
     papers, db = tiny_corpus
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("doculib.jev.time.sleep", lambda s: None)
-    w = {"con": open_decisions(db), "jev_calls": [], "status": 200, "fake": FakeClaude(answer),
+    no_sleep(monkeypatch, "doculib.jev")
+    w = {"db": db, "jev_calls": [], "status": 200, "fake": FakeClaude(answer),
          "reply": jev_reply(0.01)}
 
     def jev(request):
@@ -44,8 +44,8 @@ def world(tiny_corpus, monkeypatch):
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
     def run(edition="personal", fn=judge, **kw):
-        return fn(TEXT, edition, con=w["con"], search_fn=lambda q, e, n: [HIT], http=http,
-                  call=w["fake"], db_path=db, root=papers, **kw)
+        return fn(TEXT, edition, db=db, search_fn=lambda q, e, n: [HIT], http=http,
+                  call=w["fake"], root=papers, **kw)
 
     w["run"] = run
     return w
@@ -74,7 +74,7 @@ def test_a_passage_jev_could_not_judge_is_kept(world):
 
 
 def test_a_refused_verdict_is_routed_from_jevs_answers(world):
-    parse_claim(world["con"], world["fake"], TEXT)        # the claim itself was answered
+    parse_claim(world["db"], world["fake"], TEXT)        # the claim itself was answered
     world["fake"] = FakeClaude(answer, refusal="bio")
     j = world["run"](drop=None)
     item = j.provisional[0]
@@ -181,7 +181,7 @@ def test_ranking_puts_retracted_last_then_flagged_then_weight():
 
 
 def test_an_item_nobody_could_judge_says_so(world):
-    parse_claim(world["con"], world["fake"], TEXT)        # the claim itself was answered
+    parse_claim(world["db"], world["fake"], TEXT)        # the claim itself was answered
     world["fake"], world["status"] = FakeClaude(answer, refusal="bio"), 503
     item = world["run"]().provisional[0]
     assert (item.decided_by, item.bucket) == ("none", "undecided")
@@ -197,12 +197,12 @@ def test_closing_the_events_keeps_every_verdict_already_asked(three_passages):
             time.sleep(0.2)                               # close() waits for it, so no Event
         return answer(p)
 
-    fake, con = FakeClaude(slow), open_decisions(db)
-    events = run(fake, con)
+    fake = FakeClaude(slow)
+    events = run(fake)
     assert next(name for name, _ in events if name == "verdict")
     assert in_flight.wait(5)
     events.close()
-    stored = con.execute("SELECT count(*) FROM decisions WHERE stage = 'claude'").fetchone()[0]
+    stored = db.decisions.count_documents({"stage": "claude"})
     assert stored == len(verdict_calls(fake)) >= 2
 
 
@@ -222,7 +222,7 @@ def test_an_unstated_organism_flags_claudes_item_only_when_the_claim_names_one(
 def test_jevs_organism_answer_counts_only_when_the_claim_names_one(
         world, organism, same_organism, bucket, flagged):
     claim = CLAIM.model_copy(update={"organism": organism})
-    parse_claim(world["con"], FakeClaude(partial(answer, claim=claim)), TEXT)
+    parse_claim(world["db"], FakeClaude(partial(answer, claim=claim)), TEXT)
     world["fake"] = FakeClaude(answer, refusal="bio")
     for q, choice in (("same_organism", same_organism), ("meets_conditions", "yes")):
         world["reply"]["answers"][q]["choice"] = choice
@@ -251,7 +251,7 @@ def paper_world(full_corpus, monkeypatch):
     a re-read answers w["reread"]."""
     papers, db = full_corpus
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    w = {"con": open_decisions(db), "reread": REREAD}
+    w = {"reread": REREAD}
 
     def reply(p):
         return {"Claim": CLAIM.model_dump_json(), "Verdict": json.dumps(FLAGGED)}.get(
@@ -260,9 +260,8 @@ def paper_world(full_corpus, monkeypatch):
     w["fake"] = FakeClaude(reply)
 
     def run(fn=judge_events, call=None, **kw):
-        return fn(TEXT, "personal", con=w["con"], search_fn=lambda q, e, n: [BODY_HIT],
-                  http=keeping_jev(), call=call or w["fake"], db_path=db, root=papers, drop=None,
-                  **kw)
+        return fn(TEXT, "personal", db=db, search_fn=lambda q, e, n: [BODY_HIT],
+                  http=keeping_jev(), call=call or w["fake"], root=papers, drop=None, **kw)
 
     w["run"] = run
     return w
