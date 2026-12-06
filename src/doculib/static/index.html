@@ -379,7 +379,6 @@ mark {
   <form id="ask">
     <label for="claim">Claim or question</label>
     <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required
-      aria-describedby="claim-help"
       placeholder="Vitamin D speeds sputum culture conversion in pulmonary tuberculosis."></textarea>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
@@ -390,8 +389,6 @@ mark {
       </div>
       <p id="announce" class="sr-only" role="status"></p>
     </div>
-    <p id="claim-help" class="help">Enter searches; Shift+Enter starts a new line. A new claim
-      takes about a minute; one asked before comes back at once.</p>
   </form>
 
   <section id="reading" hidden aria-label="How the claim was read">
