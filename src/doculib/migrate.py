@@ -30,6 +30,7 @@ from doculib.folders import (
     upload_id,
 )
 from doculib.index import ensure_collection
+from doculib.reread import read_paper
 from doculib.retrieve import Indexer, Search, real_indexer, real_search, visible
 
 STEPS = ("copy", "uploads", "papers", "qdrant", "check")
@@ -120,13 +121,17 @@ def _is_pdf(pid: str, root: Path) -> bool:
 
 def _carried(con: sqlite3.Connection, old: str, new: str, root: Path) -> list[dict]:
     """The decisions on paper `old`'s passages that hold for copy `new`, under its passage ids:
-    those on the same lines with the same text."""
+    those on a passage of the copy, made on the text it holds. claude, jev and gate key a
+    decision on its passage's sha (the same lines, the same text); reread on the whole paper's,
+    as reread computes it (the whole text the same)."""
     shas = {p["id"]: p["sha"] for p in record_of(new, root)["passages"]}
+    paper = read_paper(new, root).sha
     out = []
     for r in con.execute(f"{TABLES['decisions'][0]} WHERE passage_id GLOB ?", (f"{old}:*",)):
         d = _decision(r)
         d["passage_id"] = new + d["passage_id"][len(old):]
-        if shas.get(d["passage_id"]) == d["passage_sha"]:
+        made_on = paper if d["stage"] == "reread" else shas.get(d["passage_id"])
+        if d["passage_id"] in shas and d["passage_sha"] == made_on:
             out.append(d)
     return out
 

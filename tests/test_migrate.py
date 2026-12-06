@@ -16,6 +16,7 @@ from doculib.folders import _layout, _record_meta, _with_front, _write, build_pa
 from doculib.inbox import Unreadable, add_pdf
 from doculib.index import ensure_collection, index_passages, set_owners
 from doculib.jats import Block
+from doculib.reread import read_paper
 from doculib.retrieve import real_indexer, real_search
 
 # today's tables, as main (7666abf) creates them in src/doculib/db.py and decisions.py
@@ -135,6 +136,27 @@ def test_uploads_step_moves_the_pdf_paper(old):
     carried = list(old.db.decisions.find({}, {"_id": 0}))
     assert [(d["passage_id"], d["model"], d["response"]) for d in carried] == [
         (f"{uid}:{rng}", "claude-opus-5-5", {"verdict": VERDICT})]
+
+
+def test_a_reread_is_carried_only_when_the_whole_paper_is_the_same(old):
+    """A re-read is keyed on its whole paper's sha, not its passage's: carried when the copy's
+    text is the paper it read, and counted so by check."""
+    paper = read_paper("PMID111", old.papers).sha
+    rw = sqlite3.connect(old.sqlite)
+    rw.executemany("INSERT INTO decisions VALUES (?,?,?,?,?,?,?,?,?,?)", [
+        ("reread", "claude-opus-5-5", "p3", cs, old.body["id"], s,
+         json.dumps({"verdict": VERDICT}), 30.0, 0.5, ADDED)
+        for cs, s in (("c1", paper), ("c2", "1" * 16))])  # c2: read another text of the paper
+    rw.commit()
+    rw.close()
+    assert migrate.copy(old.con, old.db)
+    assert migrate.uploads(old.con, old.db, "local", old.data)
+    assert migrate.papers(old.con, old.db, old.data)
+    uid = id_map(old)["PMID111"]
+    assert [(d["passage_id"], d["passage_sha"]) for d in old.db.decisions.find(
+        {"stage": "reread", "passage_id": {"$regex": "^UP"}})] == [
+        (uid + old.body["id"][len("PMID111"):], paper)]
+    assert migrate.check(old.con, old.db, "local", old.data, lambda *a: [])
 
 
 def test_migrated_copies_trust_no_pdf_bytes(old):
