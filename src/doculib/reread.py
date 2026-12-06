@@ -104,17 +104,22 @@ def reread_params(claim: Claim, cand: Candidate, paper: Paper, model: str) -> di
 
 
 def check_reread(text: str, claim: Claim, cand: Candidate, n_lines: int) -> Checked:
-    """verdict.check, and the paper lines it cites; a support or refute with no evidence line
-    inside the passage is a failed re-read."""
+    """verdict.check, and the paper lines outside the passage it cites. A support or refute
+    with no evidence line inside the passage is returned (and so stored) for usable() to fail."""
     try:
         r = RereadVerdict.model_validate_json(text)
     except ValidationError as e:
         raise VerdictError("malformed re-read") from e
     c = check(r.model_dump_json(exclude={"context_lines"}), claim, cand)
-    if c.verdict.label != "neutral" and not c.evidence:
-        raise VerdictError("no evidence line inside the passage")
-    return Checked(c.verdict, c.evidence, c.dropped_lines,
-                   sorted({n for n in r.context_lines if 1 <= n <= n_lines}))
+    return Checked(c.verdict, c.evidence, c.dropped_lines, sorted(
+        {n for n in r.context_lines if 1 <= n <= n_lines and not cand.first <= n <= cand.last}))
+
+
+def usable(result: Checked | Refusal | None) -> bool:
+    """A re-read that can replace the first verdict: an answer, neutral or with evidence inside
+    the passage (one whose evidence lies elsewhere, a Discussion restating a Results line, fails)."""
+    return isinstance(result, Checked) and (result.verdict.label == "neutral"
+                                            or bool(result.evidence))
 
 
 def reread_step(papers: dict[str, Paper]) -> Step:

@@ -61,18 +61,23 @@ def test_the_reread_sends_the_passage_and_then_the_whole_paper(body):
     assert "never from another experiment" in p["system"]
 
 
-def test_context_lines_outside_the_paper_are_dropped(body):
+def test_context_lines_outside_the_paper_or_inside_the_passage_are_dropped(body):
     cand, paper = body
-    ch = check_reread(json.dumps(VERDICT | {"context_lines": [8, 99, 0, 8, 2]}), CLAIM, cand,
+    ch = check_reread(json.dumps(VERDICT | {"context_lines": [8, 99, 0, 8, 2, 6]}), CLAIM, cand,
                       len(paper.lines))
-    assert (ch.context, ch.evidence) == ([2, 8], [6])
+    assert (ch.context, ch.evidence) == ([2, 8], [6])  # 6 is the passage's own line
 
 
 @pytest.mark.parametrize("lines", [[8], []])
-def test_a_support_with_no_evidence_inside_the_passage_fails(body, lines):
+def test_a_support_with_no_evidence_inside_the_passage_is_kept_to_be_counted_failed(body, lines):
+    ch = check_reread(json.dumps(VERDICT | {"evidence_lines": lines, "context_lines": [8]}),
+                      CLAIM, body[0], 15)
+    assert ch.evidence == []  # stored, so a second ask answers the same; the judge fails it
+
+
+def test_a_malformed_reread_raises(body):
     with pytest.raises(VerdictError):
-        check_reread(json.dumps(VERDICT | {"evidence_lines": lines, "context_lines": [8]}),
-                     CLAIM, body[0], 15)
+        check_reread(json.dumps(VERDICT), CLAIM, body[0], 15)  # no context_lines
 
 
 def test_a_neutral_reread_needs_no_evidence(body):

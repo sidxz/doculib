@@ -28,7 +28,7 @@ from doculib.decisions import costs, get, open_decisions
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
 from doculib.llm import Call, load_env, make_call
 from doculib.rank import weight
-from doculib.reread import needs_reread, read_paper, reread_step, unchanged
+from doculib.reread import needs_reread, read_paper, reread_step, unchanged, usable
 from doculib.retrieve import Candidate, Search, candidates, real_search
 from doculib.verdict import (
     Checked,
@@ -202,7 +202,7 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
         with closing(claude_iter(con, call, claim, ok, model, refresh=fresh, step=step)) as stream:
             for c, result in stream:
                 first = items[at[c.passage_id]]
-                if isinstance(result, Checked):
+                if usable(result):
                     now = _item(c, jev[c.passage_id], result, named)
                     now.reread = {
                         "was": {"bucket": first.bucket, "flagged": first.flagged,
@@ -212,7 +212,7 @@ def judge_events(text: str, edition: str, *, con: sqlite3.Connection, search_fn:
                         "context_text": [papers[c.paper_id].lines[n - 1] for n in result.context]}
                     items[at[c.passage_id]] = now
                     tally[reread_outcome(first, now)] += 1
-                else:  # failed, refused or malformed: the first verdict stands
+                else:  # failed, refused, malformed or no evidence: the first verdict stands
                     tally["failed"] += 1
                 yield "reread", items[at[c.passage_id]]
         t.append(time.perf_counter())

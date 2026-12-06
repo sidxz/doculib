@@ -121,3 +121,4 @@ def test_the_page_shows_the_reread_phase_each_change_and_its_tally():
     assert "setProgress(rereadDone, rereadTotal, " in html
     assert '["reread", "Re-reads flagged passages"]' in html
     assert "rereadNode(item)," in html and '"Re-read with the whole paper"' in html
+    assert "though it cites no line of the paper" in html  # never "settles it" on no line

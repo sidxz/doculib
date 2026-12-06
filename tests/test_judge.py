@@ -326,6 +326,17 @@ def test_each_reread_outcome_is_tallied_apart(paper_world, change, outcome, buck
     assert j.counts["neutral"] == (bucket == "neutral")
 
 
+def test_a_reread_with_no_evidence_in_the_passage_fails_the_same_way_on_a_second_ask(paper_world):
+    paper_world["reread"] = REREAD | {"evidence_lines": [8]}  # the Discussion restates line 8
+    first = paper_world["run"](fn=judge, reread=True)
+    n = len(paper_world["fake"].calls)
+    second = paper_world["run"](fn=judge, reread=True)
+    for j in (first, second):
+        assert j.counts["reread"] == {"passages": 1, "papers": 1, **TALLY, "failed": 1}
+        assert j.supports[0].flagged and j.supports[0].reread is None
+    assert len(paper_world["fake"].calls) == n  # paid once, stored, read back
+
+
 def test_a_second_ask_rereads_from_the_cache(paper_world):
     first = paper_world["run"](fn=judge, reread=True)
     n = len(paper_world["fake"].calls)

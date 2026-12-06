@@ -995,10 +995,12 @@ function rereadNode(item) {
   const unstated = orList(CHECKS
     .filter(([k]) => r.was[k] === "not_stated" && (organism || k !== "organism_match"))
     .map(([, name]) => name));
+  const n = r.context_lines.length, open = openCited.has(item.passage_id);
   const outcome = item.bucket === "near_misses" ? "with the paper, it is a near miss"
     : item.bucket !== r.was.bucket ? `with the paper, it ${BUCKET_WORD[item.bucket]} the claim`
-      : item.flagged ? "the paper does not settle it either" : "the paper settles it";
-  const n = r.context_lines.length, open = openCited.has(item.passage_id);
+      : item.flagged ? "the paper does not settle it either"
+        : n ? "the paper settles it"
+          : "every check is now met, though it cites no line of the paper";
   return el("div", { className: "reread" },
     el("p", {}, `Re-read with the whole paper: the passage alone did not state ${unstated}; `
       + `${outcome}.`),
