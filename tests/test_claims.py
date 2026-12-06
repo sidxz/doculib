@@ -12,7 +12,7 @@ from doculib.claims import (
     parse_claim,
     search_query,
 )
-from doculib.decisions import get
+from doculib.decisions import get, put
 from doculib.llm import cost, read_message
 
 TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay"
@@ -25,7 +25,7 @@ def test_the_opus_claim_prompt_sha_is_unchanged():
     # replaced by the rules they stood for, each with its reason. Claims, verdicts and summaries
     # stored before it keep the old shas and are asked again; the experiment's reference
     # verdicts belong to cad1555345f43489.
-    assert claim_prompt_sha("claude-opus-5-5") == "d987219a38373227"
+    assert claim_prompt_sha("claude-opus-5-5") == "92f1f3053601cc60"
     assert verdict.prompt_sha("claude-opus-5-5") == "ede802fed06e431e"
     assert summary.PROMPT_SHA == "e5320d86f6ff17a2"
 
@@ -43,16 +43,31 @@ def test_a_question_is_parsed_once_then_served_from_the_cache(tmp_path):
     assert row["text"] == TEXT and row["claim_sha"] == claim_sha(CLAIM)
 
 
-def test_a_refusal_is_remembered_and_a_malformed_answer_is_not(tmp_path):
+def test_a_malformed_answer_is_not_cached(tmp_path):
     db = mongo_db(tmp_path)
-    refuser = FakeClaude(lambda p: None, refusal="bio")
-    for _ in range(2):
-        with pytest.raises(ClaimError):
-            parse_claim(db, refuser, "Is DnaN essential?")
-    assert len(refuser.calls) == 1
     with pytest.raises(ClaimError):
         parse_claim(db, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioA essential?")
-    assert db.decisions.count_documents({}) == 1
+    assert db.decisions.count_documents({}) == 0
+
+
+def test_a_refused_claim_is_not_cached(tmp_path):
+    db = mongo_db(tmp_path)
+    refuser = FakeClaude(lambda p: None, refusal="bio")
+    with pytest.raises(ClaimError, match="refused"):
+        parse_claim(db, refuser, "Is DnaN essential?")
+    assert db.decisions.count_documents({}) == 0
+    assert [c["outcome"] for c in db.calls.find()] == ["refused"]
+    assert parse_claim(db, FakeClaude(lambda p: CLAIM.model_dump_json()),
+                       "Is DnaN essential?") == CLAIM
+
+
+def test_a_stored_refusal_is_asked_again(tmp_path):
+    db = mongo_db(tmp_path)
+    put(db, claim_key("Is DnaN essential?"), {"refused": "bio"}, 1.0, 0.1)
+    fake = FakeClaude(lambda p: CLAIM.model_dump_json())
+    assert parse_claim(db, fake, "Is DnaN essential?") == CLAIM
+    assert len(fake.calls) == 1
+    assert "claim" in db.decisions.find_one()["response"]
 
 
 def test_a_claim_typing_call_is_recorded(tmp_path):
