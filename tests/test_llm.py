@@ -127,7 +127,7 @@ def test_a_cut_off_is_not_an_answer():
 def test_a_failed_response_is_logged_and_not_an_answer(caplog):
     t, info = read_response(response(text("Partial"), status="failed", error="server_error"))
     assert (t, info["refusal"], info["stop_reason"]) == (None, None, "failed")
-    assert "gpt-6-luna" in caplog.text and "failed: server_error" in caplog.text
+    assert "gpt-6-luna" in caplog.text and "server_error" in caplog.text
     caplog.clear()
     read_response(response(text('{"a"'), status="incomplete", reason="max_output_tokens"))
     assert caplog.text == ""  # a cut-off is an outcome, not a failure

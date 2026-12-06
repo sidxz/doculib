@@ -41,6 +41,7 @@ from doculib.db import Db, client, connect, rebuild
 from doculib.folders import build_paper
 from doculib.jats import parse_jats
 from doculib.judge import judge_events
+from doculib.logs import configure
 from doculib.verdict import claude_iter
 
 REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
@@ -63,6 +64,12 @@ def _mongo_answers():
                     " scripts/compose.sh up -d doculib-mongo")
     yield
     client().drop_database(MONGO_DB)
+
+
+@pytest.fixture(autouse=True)
+def _logs():
+    """Logs configured as a process does at its start, on this test's stderr."""
+    configure()
 
 
 @pytest.fixture(autouse=True)

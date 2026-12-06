@@ -244,7 +244,7 @@ def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_a
     assert [e["event"] for e in events] == ["claim", "error"]
     assert events[-1] == {"event": "error", "status": 500,
                           "detail": "internal error; see the server log"}
-    assert "boom" not in json.dumps(events) and "boom" in caplog.text
+    assert "boom" not in json.dumps(events) + caplog.text and "claims stream failed" in caplog.text
 
 
 def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(three_passages):

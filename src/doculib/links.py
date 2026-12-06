@@ -1,19 +1,20 @@
 """Where an abstract-only paper's PDF can be found, for the user's own browser to open. doculib
 never downloads from a publisher: it only looks up the link."""
 
-import logging
 import re
 from urllib.parse import quote, urlparse
 
 import httpx
+import structlog
 
 from doculib.db import Db, corpus_by_pmid
+from doculib.logs import cause
 from doculib.pubmed import _eutil
 
 CROSSREF = "https://api.crossref.org/works/"
 AGENT = {"User-Agent": "doculib (literature evidence search)"}  # no contact details
 _PII = re.compile(r"PII:([^?/]+)", re.IGNORECASE)  # api.elsevier.com/.../PII:S0140...?...
-log = logging.getLogger(__name__)
+slog = structlog.get_logger(__name__)
 
 
 def _usable(url: str) -> bool:
@@ -68,7 +69,7 @@ def pdf_link(db: Db, http: httpx.Client, pmid: int) -> dict | None:
         try:
             hit = lookup()
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:  # skip to the next
-            log.warning("PDF link lookup for PMID %s failed: %s", pmid, e)
+            slog.warning("PDF link lookup failed", pmid=pmid, **cause(e))
             continue
         if hit:
             return found(*hit)

@@ -265,7 +265,8 @@ def paper(a: argparse.Namespace, client: httpx.Client) -> None:
 def serve(a: argparse.Namespace, client: None) -> None:
     import uvicorn  # only here: every other command must start without loading the server
 
-    uvicorn.run("doculib.api:app", host=a.host, port=a.port, log_config=None)
+    uvicorn.run("doculib.api:app", host=a.host, port=a.port, log_config=None,
+                access_log=False)  # its line quotes the query string
 
 
 def parser() -> argparse.ArgumentParser:

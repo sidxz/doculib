@@ -17,11 +17,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+import structlog
 
 from doculib.config import INBOX, PAPERS, check_viewer
 from doculib.db import Db, copy_for, corpus_by_pmid, put_paper
 from doculib.folders import build_upload, copy_id, paper_dir, read_meta, update_meta
 from doculib.jats import Block
+from doculib.logs import cause
 from doculib.meta import classify_designs, fetch_citations
 from doculib.pubmed import efetch, parse_records
 from doculib.rank import design_from_types
@@ -44,6 +46,7 @@ _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\uf
 
 
 log = logging.getLogger(__name__)
+slog = structlog.get_logger(__name__)
 # a copy whose record has no passages is being taken down (its last owner's remove stopped
 # partway): it is made afresh, not joined
 _LIVE = {"passages.0": {"$exists": True}}
@@ -282,8 +285,8 @@ def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]
                                                             workers=1, pmids=[pmid]))):
         try:
             fetch()
-        except Exception:  # the paper is added either way
-            log.exception("inbox: %s for PMID %s", name, pmid)
+        except Exception as e:  # the paper is added either way  # noqa: BLE001 - logged with its cause
+            slog.error("inbox ranking failed", step=name, pmid=pmid, **cause(e))
     m = db.paper_meta.find_one({"_id": pmid}) or {}
     return {"citations": m.get("citations") is not None,
             "design": m.get("design") is not None or design_from_types(types) is not None}

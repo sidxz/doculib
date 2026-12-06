@@ -55,3 +55,39 @@ def test_a_503_logs_its_cause(claims_app, capsys):
     assert TestClient(claims_app(search_fn=search)).post("/claims/support", json=ASK).status_code == 503
     [r] = [r for r in records(capsys) if r["event"] == "request failed"]
     assert (r["status"], r["response"], r["level"]) == (404, 503, "error")
+
+
+SECRET = "SECRETTEXT"
+
+
+def test_the_access_log_does_not_carry_a_query(capsys):
+    configure()
+    logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET",
+                                             f"/search?q={SECRET}", "1.1", 200)
+    assert SECRET not in capsys.readouterr().err
+
+
+def test_serve_turns_the_access_log_off(monkeypatch):
+    import argparse
+
+    from doculib import cli
+
+    seen = {}
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: seen.update(kw))
+    cli.serve(argparse.Namespace(host="h", port=1), None)
+    assert seen["log_config"] is None and seen["access_log"] is False
+
+
+def test_a_5xx_logs_type_and_frames_but_not_the_message(capsys):
+    from doculib.api import failure
+
+    configure()
+    try:
+        raise ValueError(SECRET)
+    except ValueError as e:
+        failure(RuntimeError(SECRET))  # a RuntimeError with no frames of its own
+        failure(e)
+    out = capsys.readouterr().err
+    [r] = [r for r in map(json.loads, out.splitlines()) if r["error"] == "ValueError"] or [{}]
+    assert SECRET not in out
+    assert r["frames"] and "test_logs.py" in r["frames"][0]

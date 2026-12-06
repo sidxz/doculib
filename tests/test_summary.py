@@ -196,7 +196,7 @@ def test_any_other_failure_ends_on_the_fixed_500_line(claims_app, caplog):
     events = lines(claims_app(stream_call=FakeStream("Supported by ", boom)), REQ)
     assert events[-1] == {"event": "error", "status": 500,
                           "detail": "internal error; see the server log"}
-    assert "boom" not in json.dumps(events) and "boom" in caplog.text
+    assert "boom" not in json.dumps(events) + caplog.text and "summary stream failed" in caplog.text
 
 
 def test_a_summary_request_chooses_its_model_and_keeps_its_cache_key(db):

@@ -7,7 +7,10 @@ import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import structlog
+
 from doculib.config import EFFORT, ENV_FILE, PRICE, provider
+from doculib.logs import cause
 
 Call = Callable[[dict], tuple[str | None, dict]]  # params -> (JSON text or None, info)
 StreamCall = Callable[[dict], Iterator[str | dict]]  # params -> text pieces, then one info dict
@@ -16,6 +19,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # the policy codes the openai SDK's ResponseError lists (types/responses/response_error.py)
 POLICY = {"invalid_prompt", "bio_policy"}
 log = logging.getLogger(__name__)
+slog = structlog.get_logger(__name__)
 _unpriced: set[str] = set()  # served models PRICE lacks, already warned about
 
 
@@ -151,8 +155,8 @@ def read_response(r) -> tuple[str | None, dict]:
         return None, info | {"stop_reason": "refusal", "refusal": refusal}
     if r.status != "completed":  # cut off at max_output_tokens, or failed: billed, no answer
         if reason != "max_output_tokens":
-            log.error("OpenAI ended a %s response %s: %s", r.model, r.status,
-                      f"{r.error.code}: {r.error.message}" if r.error else reason)
+            slog.error("OpenAI ended a response", model=r.model, status=r.status,
+                       code=r.error.code if r.error else reason)
         return None, info | {"stop_reason": "max_tokens" if reason == "max_output_tokens"
                              else r.status}
     return "".join(c.text for c in parts if c.type == "output_text") or None, info
@@ -162,7 +166,7 @@ def _rejected(p: dict, e) -> dict:
     """The info of a request OpenAI turned away for policy; any other failure is logged and
     raised as a ModelError."""
     if e.code not in POLICY:
-        log.error("OpenAI failed a %s request: %s", p["model"], e)
+        slog.error("OpenAI failed a request", model=p["model"], **cause(e))
         raise ModelError(f"{type(e).__name__}: {e}") from e
     return {"input_tokens": 0, "output_tokens": 0, "served_by": p["model"],
             "stop_reason": "refusal", "refusal": "openai:policy", "attempts": []}

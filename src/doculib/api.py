@@ -21,7 +21,7 @@ from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from pymongo.errors import ConnectionFailure, PyMongoError
+from pymongo.errors import PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
@@ -43,6 +43,7 @@ from doculib.db import Db, connect
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
 from doculib.llm import Call, ModelError, StreamCall, load_env, make_call, make_stream_call
+from doculib.logs import cause
 from doculib.retrieve import (
     Indexer,
     Search,
@@ -132,9 +133,7 @@ def failure(e: Exception) -> tuple[int, str]:
     its cause (and its traceback, unless the database or index simply did not answer)."""
     status, detail = _failure(e)
     if status >= 500:
-        slog.error("request failed", response=status, error=type(e).__name__, message=str(e),
-                   status=getattr(e, "status_code", None),
-                   exc_info=None if isinstance(e, ConnectionFailure) else e)
+        slog.error("request failed", response=status, **cause(e))
     return status, detail
 
 
@@ -183,8 +182,8 @@ def support_lines(events: Events, req: SupportRequest, root: Path) -> Iterator[s
         except FAILURES as e:
             status, detail = failure(e)
             yield _line(event="error", status=status, detail=detail)
-        except Exception:  # the headers are sent: end on the contract's last line regardless,
-            log.exception("claims stream")  # and keep what broke in the server log, not the body
+        except Exception as e:  # the headers are sent: end on the contract's last line regardless,  # noqa: BLE001 - logged with its cause
+            slog.error("claims stream failed", **cause(e))  # and keep what broke in the server log, not the body
             yield _line(event="error", status=500, detail="internal error; see the server log")
     except GeneratorExit:  # the reader went away; Starlette drops us, possibly on the event loop
         # ponytail: one thread per abandoned request, no cap; it waits for the Claude calls in
@@ -210,8 +209,8 @@ def summary_lines(events: Events) -> Iterator[str]:
     except FAILURES as e:
         status, detail = failure(e)
         yield _line(event="error", status=status, detail=detail)
-    except Exception:  # as in support_lines: the contract's last line, the cause in the log
-        log.exception("summary stream")
+    except Exception as e:  # as in support_lines: the contract's last line, the cause in the log  # noqa: BLE001 - logged with its cause
+        slog.error("summary stream failed", **cause(e))
         yield _line(event="error", status=500, detail="internal error; see the server log")
     finally:  # a reader who left: closing the events closes the stream to Claude
         _release(events)
@@ -383,8 +382,8 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
             except PyMongoError as e:
                 status, detail = failure(e)
                 events.put(_line(event="error", status=status, detail=detail))
-            except Exception:  # the contract's last line; the cause goes to the log
-                log.exception("add pdf stream")
+            except Exception as e:  # the contract's last line; the cause goes to the log  # noqa: BLE001 - logged with its cause
+                slog.error("add pdf stream failed", **cause(e))
                 events.put(_line(event="error", status=500, detail="internal error; see the server log"))
             finally:
                 events.put(None)
