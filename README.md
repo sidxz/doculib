@@ -74,6 +74,14 @@ and `found` tells it how many passages each side has. `effort` (`medium`, the de
 Every paid model call is recorded in the `calls` table whatever came back, so an answer's
 `cost.usd` also counts the calls that were refused, cut off or failed.
 
+Experimental: with `"reread_flagged": true` in `POST /claims/support` (or its `/stream`), each
+passage of a full-text paper that the judge flagged because it does not state the entity,
+organism or conditions is judged again with its whole paper attached, before the answer is
+done; the new verdict replaces the first, and the item's `reread` says what it was and which
+paper lines settled it. The stream sends `rereading` (papers, passages) and then a `reread`
+line per passage; `counts.reread` tallies the outcomes. Off unless asked; the page's Settings
+tick it under Experimental by default.
+
 To try another model as the judge against the stored Opus verdicts of the experiment
 (`--effort` sets its reasoning effort; `judge` starts no further claim once it has spent
 `--max-usd`, $10 by default; `compare` writes its table to `data/experiment/`):

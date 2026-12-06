@@ -73,11 +73,12 @@ class SupportRequest(BaseModel):
     claim_model: step_model("claim") | None = None  # the server's setting when absent
     judge_model: step_model("judge") | None = None
     fresh: bool = False  # skip the cache: ask every step again, store the answers in its place
+    reread_flagged: bool = False  # experimental: judge each flagged passage again, whole paper
 
     def models(self) -> dict:
-        """judge's keyword arguments for the models this request chose."""
+        """judge's keyword arguments for the models this request chose, and the re-read."""
         return {"claim_model": self.claim_model or CLAIM_MODEL,
-                "model": self.judge_model or JUDGE_MODEL}
+                "model": self.judge_model or JUDGE_MODEL, "reread": self.reread_flagged}
 
 
 def evidence(item: Item, include_context: bool, root: Path) -> dict:
@@ -93,7 +94,7 @@ def evidence(item: Item, include_context: bool, root: Path) -> dict:
             "entity_match": v.get("entity_match", jev.get("same_entity")),
             "organism_match": v.get("organism_match", jev.get("same_organism")),
             "condition_match": v.get("condition_match", jev.get("meets_conditions")),
-            "note": v.get("note"), "weight": item.weight,
+            "note": v.get("note"), "weight": item.weight, "reread": item.reread,
             "paper": item.paper | {"authors": read_meta(item.paper["id"], root)["authors"]}}
 
 
@@ -149,10 +150,12 @@ def support_lines(events: Events, con: sqlite3.Connection, req: SupportRequest,
                 elif name == "provisional":
                     yield _line(event="provisional", **x | {
                         "items": [evidence(i, req.include_context, root) for i in x["items"]]})
-                elif name == "verdict":
-                    yield _line(event="verdict", bucket=x.bucket, passage_id=x.passage_id,
+                elif name in ("verdict", "reread"):
+                    yield _line(event=name, bucket=x.bucket, passage_id=x.passage_id,
                                 item=None if x.bucket == "neutral" and not x.provisional
                                 else evidence(x, req.include_context, root))
+                elif name == "rereading":
+                    yield _line(event="rereading", **x)
                 elif name == "done":
                     yield _line(event="done", response=support_body(x, req, root))
         except FAILURES as e:

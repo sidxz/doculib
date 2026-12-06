@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import httpx
 import pytest
 from conftest import (
+    BODY_HIT,
     CLAIM,
     REC,
     VERDICT,
@@ -371,3 +372,36 @@ def test_fresh_refuses_an_experiment_claim_whose_answers_are_its_yardstick(claim
     assert r.status_code == 409 and "experiment" in r.json()["detail"]
     assert lines(c, ASK | {"fresh": True})[-1]["status"] == 409
     assert c.post("/claims/support", json=ASK).status_code == 200  # an ordinary ask is answered
+
+
+def _flagging(p):
+    """The judge flags the Results passage of PMC999 for its condition; a re-read clears it."""
+    title = p["output_config"]["format"]["schema"]["title"]
+    if title == "Claim":
+        return CLAIM.model_dump_json()
+    v = VERDICT | {"evidence_lines": [6], "condition_match": "not_stated"}
+    return json.dumps(v if title == "Verdict" else v | {"condition_match": "yes",
+                                                         "context_lines": [8]})
+
+
+@pytest.mark.parametrize("ask,want", [(True, True), (False, False), (None, False)])
+def test_the_stream_rereads_flagged_passages_only_when_asked(claims_app, full_corpus, ask, want):
+    papers, db = full_corpus
+    c = TestClient(claims_app(search_fn=lambda q, e, n: [BODY_HIT], db_path=db, root=papers,
+                              call=FakeClaude(_flagging)))
+    body = ASK if ask is None else ASK | {"reread_flagged": ask}  # off unless asked
+    events = lines(c, body)
+    names = [e["event"] for e in events]
+    done = events[-1]["response"]
+    if not want:
+        assert "rereading" not in names and "reread" not in names
+        assert done["supports"][0]["flagged"] and done["supports"][0]["reread"] is None
+        assert "reread" not in done["counts"] and "reread" not in done["cost"]["by_stage"]
+        return
+    assert names[-3:] == ["rereading", "reread", "done"]
+    assert {k: events[-3][k] for k in ("papers", "passages")} == {"papers": 1, "passages": 1}
+    item = events[-2]["item"]
+    assert (events[-2]["passage_id"], events[-2]["bucket"]) == ("PMC999:6-7", "supports")
+    assert not item["flagged"] and item["reread"]["context_text"] == ["Extra methods."]
+    assert done["supports"] == [item] and done["counts"]["reread"]["cleared"] == 1
+    assert done["timing_ms"]["reread"] >= 0 and done["cost"]["by_stage"]["reread"]["calls"] == 1

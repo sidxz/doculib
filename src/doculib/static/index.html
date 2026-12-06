@@ -51,6 +51,7 @@ button, select, textarea { font: inherit; color: inherit; }
   align-items: center; margin-top: .6rem;
 }
 .settings .help { margin: .5rem 0 0; }
+.settings h3 { font: 600 .9375rem var(--sans); margin: 1.1rem 0 0; }
 #add-paper summary { right: 6.5rem; }  /* beside Settings */
 .add-card {
   max-width: 40rem; margin-top: .6rem; padding: 1rem 1.1rem 1.1rem; background: var(--surface);
@@ -293,6 +294,8 @@ mark {
 .reason, .flag, .note, .where { margin: .35rem 0 0; font-size: .875rem; }
 .reason { color: var(--near); font-weight: 600; }
 .flag { color: var(--soft); }
+.reread p { margin: .35rem 0 0; font-size: .875rem; color: var(--soft); }
+.cited { margin: .3rem 0 0; padding-left: 1.2rem; font-size: .875rem; }
 .note { color: var(--soft); }
 .who, .where { color: var(--muted); }
 .title { margin: .7rem 0 0; font-weight: 600; overflow-wrap: anywhere; }
@@ -334,6 +337,13 @@ mark {
       <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
       <label for="fresh">Skip the cache</label>
       <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
+      </div>
+      <h3>Experimental</h3>
+      <div class="grid">
+      <label for="reread">Re-read flagged passages with the whole paper</label>
+      <span><input type="checkbox" id="reread" checked> <span class="help">A passage flagged because
+        it does not state the organism or conditions is judged again with its whole paper
+        attached, before the summary. One more judge call for each.</span></span>
       </div>
     </details>
     <details class="settings" id="add-paper">
@@ -495,9 +505,11 @@ try {
 
 // The state; render() redraws the page from it.
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
+let rereadDone, rereadTotal, rereadPapers;  // the re-read phase, when the judge flagged any
 let running = false, sortBy = "suggested";
 const openPapers = new Set();     // "<tab> <paper id>" groups showing every passage
 const shortPassages = new Set();  // passage ids showing the evidence only; the rest show all
+const openCited = new Set();      // passage ids showing the paper lines their re-read cites
 let numbered = [];                // numbered[n - 1] = {side, item}: the summary's sources
 let summaryText = "", summaryLabel = null, summaryNote = null, summarizing = false;
 let summaryAbort = null;
@@ -508,11 +520,12 @@ reset();
 function reset() {
   lists = { supports: [], refutes: [], near_misses: [], unjudged: [] };
   typedClaim = answer = null;
-  toJudge = judged = 0;
+  toJudge = judged = rereadDone = rereadTotal = rereadPapers = 0;
   current = "supports";
   userPickedTab = showResults = false;
   openPapers.clear();
   shortPassages.clear();
+  openCited.clear();
   numbered = [];
   if (summaryAbort) summaryAbort.abort();
   summaryText = "";
@@ -629,7 +642,8 @@ async function ask(claim) {
     const response = await fetch("/claims/support/stream", {
       method: "POST", headers: JSON_HEADERS,
       body: JSON.stringify({ claim, include_context: true, limit: 200,
-        claim_model: chosen("claim"), judge_model: chosen("judge"), fresh: $("fresh").checked }),
+        claim_model: chosen("claim"), judge_model: chosen("judge"), fresh: $("fresh").checked,
+        reread_flagged: $("reread").checked }),
     });
     if (!response.ok) {
       ended = true;
@@ -676,6 +690,19 @@ const ON_EVENT = {
     judged += 1;
     placeVerdict(ev);
     setProgress(judged, toJudge);
+  },
+  rereading(ev) {
+    rereadDone = 0;
+    rereadTotal = ev.passages;
+    rereadPapers = ev.papers;
+    setProgress(rereadDone, rereadTotal, rereadText());
+    announce(`re-reading ${plural(ev.passages, "flagged passage", "flagged passages")}`
+      + " with the whole paper");
+  },
+  reread(ev) {
+    rereadDone += 1;
+    placeVerdict(ev);
+    setProgress(rereadDone, rereadTotal, rereadText());
   },
   done(ev) {
     answer = ev.response;
@@ -730,13 +757,19 @@ function setStatus(text) {  // the visible phase; not a live region
   statusLine.textContent = text;
 }
 
-function setProgress(done, total) {  // the verdicts as a bar; null hides it
+function setProgress(done, total, text = null) {  // the verdicts as a bar; null hides it
   const box = $("progress");
   box.hidden = done == null || !total;
   if (box.hidden) return;
   $("progress-bar").max = total;
   $("progress-bar").value = done;
-  $("progress-text").textContent = `Judging ${done} of ${plural(total, "passage", "passages")}`;
+  $("progress-text").textContent = text
+    || `Judging ${done} of ${plural(total, "passage", "passages")}`;
+}
+
+function rereadText() {
+  return `Re-reading flagged passages with the whole paper: ${rereadDone} of ${rereadTotal}`
+    + ` (${plural(rereadPapers, "paper", "papers")})`;
 }
 
 function announce(text) {  // the phases only, for screen readers
@@ -869,6 +902,7 @@ function resultNode(item, first) {
     passageToggle(item, whole),
     item.reason ? el("p", { className: "reason" }, "Near miss: " + item.reason) : null,
     flagNode(item),
+    rereadNode(item),
     item.note
       ? el("p", { className: "note" }, el("span", { className: "who" }, "DocuLib Reviewer's Note:"), " ",
         el("strong", {}, item.note))
@@ -946,12 +980,39 @@ function flagNode(item) {
   const named = CHECKS
     .filter(([k]) => item[k] === "not_stated" && (organism || k !== "organism_match"))
     .map(([, name]) => name);
-  const reasons = named.length ? [`the passage does not state ${orList(named)}`] : [];
+  const reasons = named.length
+    ? [`the ${item.reread ? "paper" : "passage"} does not state ${orList(named)}`] : [];
   if (item.decided_by === "claude" && !(item.evidence_lines || []).length) {
     reasons.push("the judge marked no evidence sentence");
   }
   if (!reasons.length) return null;
   return el("p", { className: "flag" }, `Flagged: ${reasons.join("; ")}.`);
+}
+
+// What a re-read with the whole paper changed, and the paper's lines it cites.
+function rereadNode(item) {
+  const r = item.reread;
+  if (!r) return null;
+  const organism = typedClaim && typedClaim.organism;
+  const unstated = orList(CHECKS
+    .filter(([k]) => r.was[k] === "not_stated" && (organism || k !== "organism_match"))
+    .map(([, name]) => name));
+  const outcome = item.bucket === "near_misses" ? "with the paper, it is a near miss"
+    : item.bucket !== r.was.bucket ? `with the paper, it ${BUCKET_WORD[item.bucket]} the claim`
+      : item.flagged ? "the paper does not settle it either" : "the paper settles it";
+  const n = r.context_lines.length, open = openCited.has(item.passage_id);
+  return el("div", { className: "reread" },
+    el("p", {}, `Re-read with the whole paper: the passage alone did not state ${unstated}; `
+      + `${outcome}.`),
+    n ? el("button", {
+      type: "button", className: "toggle", "aria-expanded": String(open),
+      "data-key": "cited " + item.passage_id,
+      onclick: () => { toggleIn(openCited, item.passage_id); render(); },
+    }, open ? "Hide the paper's lines" : `Show the paper's ${plural(n, "line", "lines")} it cites`)
+      : null,
+    n && open ? el("ul", { className: "cited" },
+      r.context_lines.map((x, i) => el("li", {}, `[${x}] ${r.context_text[i]}`))) : null,
+  );
 }
 
 function paperLines(item) {
@@ -969,7 +1030,10 @@ function paperLines(item) {
 }
 
 const STEPS = [["claim", "Reads the claim"], ["search", "Searches the index"],
-  ["jev", "Jev filters"], ["judge", "Judges passages"]];
+  ["jev", "Jev filters"], ["judge", "Judges passages"], ["reread", "Re-reads flagged passages"]];
+const REREAD_STATS = [["passages", "Passages"], ["papers", "Papers"], ["cleared", "Cleared"],
+  ["flipped", "Changed side"], ["still_flagged", "Still flagged"],
+  ["near_misses", "Now near misses"], ["neutral", "Now neutral"], ["failed", "Failed"]];
 const secs = (ms) => (ms == null ? "" : `${(ms / 1000).toFixed(1)} s`);
 // the model that answered, and the one asked for when a fallback answered in its place
 const servedAs = (served, asked) => (!asked || served === asked || served.startsWith(asked + "-")
@@ -990,6 +1054,7 @@ function renderFoot() {
   let calls = 0;
   for (const [step, name] of STEPS) {
     const s = by[step];
+    if (!s && !(step in t)) continue;  // a step this ask did not run (the re-read, unticked)
     if (!s) {  // the search runs on this server's own index: time, no bill
       rows.push(tableRow([name, "local index", "", "", secs(t[step]), "\u2014"]));
       continue;
@@ -1029,7 +1094,11 @@ function renderFoot() {
   const passages = el("table", {}, el("caption", {}, "Passages"),
     el("thead", {}, tableRow(stats.map(([k]) => k), true)),
     el("tbody", {}, el("tr", {}, stats.map(([, v]) => el("td", {}, String(v))))));
-  foot.replaceChildren(cost, passages);
+  const r = c.reread;  // present when the judge's flagged passages were re-read
+  const reread = r && el("table", {}, el("caption", {}, "Re-read with the whole paper"),
+    el("thead", {}, tableRow(REREAD_STATS.map(([, name]) => name), true)),
+    el("tbody", {}, el("tr", {}, REREAD_STATS.map(([k]) => el("td", {}, String(r[k]))))));
+  foot.replaceChildren(...[cost, passages, reread].filter(Boolean));
   foot.hidden = false;
 }
 
@@ -1301,6 +1370,7 @@ async function loadModels() {
   } catch {
     saved = {};
   }
+  $("reread").checked = saved.reread !== false;
   try {
     const response = await fetch("/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
@@ -1327,8 +1397,10 @@ async function loadModels() {
 
 $("settings").addEventListener("change", () => {
   try {
-    localStorage.setItem(SAVED_MODELS, JSON.stringify(
-      Object.fromEntries(modelBoxes.map((b) => [b.dataset.step, b.value]))));
+    localStorage.setItem(SAVED_MODELS, JSON.stringify({
+      ...Object.fromEntries(modelBoxes.map((b) => [b.dataset.step, b.value])),
+      reread: $("reread").checked,
+    }));
   } catch (err) {
     console.error(err);  // not saved, still used for this page
   }

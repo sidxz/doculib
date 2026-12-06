@@ -102,3 +102,22 @@ def test_the_page_adds_and_removes_a_paper():
     for outcome in ("added", "already_full_text", "not_tb", "mismatch", "unknown_pmid",
                     "unreadable", "no_text", "removed"):
         assert f"  {outcome}: " in html  # a message for every outcome the server gives
+
+
+def test_the_page_offers_the_whole_paper_reread_as_an_experimental_setting_ticked_by_default():
+    html = PAGE.read_text(encoding="utf-8")
+    settings = html[html.index('<details class="settings" id="settings">'):]
+    settings = settings[:settings.index("</details>")]
+    assert ">Experimental<" in settings
+    assert '<input type="checkbox" id="reread" checked>' in settings
+    assert settings.index(">Experimental<") < settings.index('id="reread"')
+    assert 'reread_flagged: $("reread").checked' in html
+    assert "saved.reread !== false" in html  # ticked when nothing is saved
+
+
+def test_the_page_shows_the_reread_phase_each_change_and_its_tally():
+    html = PAGE.read_text(encoding="utf-8")
+    assert "  rereading(ev) {" in html and "  reread(ev) {" in html
+    assert "setProgress(rereadDone, rereadTotal, " in html
+    assert '["reread", "Re-reads flagged passages"]' in html
+    assert "rereadNode(item)," in html and '"Re-read with the whole paper"' in html
