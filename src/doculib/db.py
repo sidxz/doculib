@@ -1,5 +1,5 @@
 """MongoDB: one record per corpus paper and per upload (an index over the folders, which stay
-the source of truth), ranking metadata, cached decisions and paid calls."""
+the source of truth), ranking metadata, cached decisions, paid calls and runs (runs.py)."""
 
 import threading
 from pathlib import Path

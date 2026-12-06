@@ -29,9 +29,12 @@ LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 
 
 def lines(c: TestClient, body: dict) -> list[dict]:
+    """The stream's lines after the first, which names the run (tests/test_runs.py)."""
     r = c.post("/claims/support/stream", json=body)
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
-    return [json.loads(x) for x in r.text.splitlines()]
+    run, *events = [json.loads(x) for x in r.text.splitlines()]
+    assert run["event"] == "run"
+    return events
 
 
 def jev_answering(**choices) -> httpx.Client:
@@ -112,7 +115,9 @@ def test_the_models_a_page_may_choose_are_listed(claims_app):
     assert "gpt-6.2-astra" not in r["steps"]["judge"] + r["steps"]["claim"]
     assert {"id": "gpt-6-luna", "usd_per_million": {"input": 0.10, "output": 0.50}} in r["models"]
     assert r["defaults"] == {"claim": "claude-opus-5-5", "judge": "gpt-6-luna",
-                             "summary": "claude-opus-5-5"}
+                             "summary": "claude-opus-5-5", "review": "gpt-6.2-sol"}
+    assert r["steps"]["review"] == ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna",
+                                    "claude-opus-5-5", "claude-haiku-5-5"]
 
 
 def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):

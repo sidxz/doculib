@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Generator
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -79,6 +79,7 @@ class Judgement:
     model: str
     cost: dict
     gate: dict | None
+    retrieved: list[dict] = field(default_factory=list)  # every candidate, dropped or kept
 
     def to_json(self) -> dict:
         return {"claim": self.claim.model_dump(),
@@ -252,8 +253,12 @@ def judge_events(text: str, edition: str, *, db: Db, search_fn: Search,
     log.info("ask", claim_sha=cs, claim_model=claim_model, judge_model=model, counts=counts,
              usd=cost["usd"], calls=sum(s["calls"] for s in stages),
              cached=sum(s["cached"] for s in stages))
+    ids = {c.passage_id for c in kept}
+    retrieved = [{"passage_id": c.passage_id, "paper_id": c.paper_id, "score": c.score,
+                  "relevant": None if (d := jev[c.passage_id]) is None else d.relevant,
+                  "dropped": c.passage_id not in ids} for c in cands]
     yield "done", Judgement(claim, **lists, counts=counts, timing_ms=timing, model=model,
-                            cost=cost | {"by_stage": by_stage}, gate=gate)
+                            cost=cost | {"by_stage": by_stage}, gate=gate, retrieved=retrieved)
 
 
 def judge(text: str, edition: str, *, db: Db, search_fn: Search,

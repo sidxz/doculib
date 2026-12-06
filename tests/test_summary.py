@@ -235,6 +235,21 @@ def test_a_label_may_be_dressed_but_a_sentence_is_not_one(first, label):
     assert summary.split_label(f"{first}\n\nText.")[0] == label
 
 
+def test_a_label_a_fallback_glued_to_the_text_is_still_the_label(db):
+    """Opus 5.5 wrote "Yes" and declined; the fallback model went on with no line break."""
+    events = run(db, FakeStream("Yes", "Multiple studies report ", "[1].", INFO))
+    assert events[:2] == [("label", "Yes"), ("delta", "Multiple studies report ")]
+    assert summary.split_label("Probably NoThe text.") == ("Probably No", "The text.")
+    assert summary.split_label("NorA pumps it out [1].") == (None, "NorA pumps it out [1].")
+
+
+def test_a_summary_stored_with_its_label_glued_on_is_read_with_the_label(db):
+    run(db, FakeStream("Yes", "Multiple studies [1].", INFO))
+    db.decisions.update_one({"stage": "summary"}, {"$set": {  # as stored before the fix
+        "response.label": None, "response.text": "YesMultiple studies [1]."}})
+    assert run(db, FakeStream())[:2] == [("label", "Yes"), ("delta", "Multiple studies [1].")]
+
+
 def test_the_effort_is_asked_for_and_part_of_the_cache_key(db):
     high = answering()
     run(db, high, REQ | {"effort": "high"})

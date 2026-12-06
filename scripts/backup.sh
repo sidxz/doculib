@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nightly backup of what cannot be rebuilt: the four Mongo collections and data/ minus raw/ and papers/.
+# Nightly backup of what cannot be rebuilt: every Mongo collection but the rebuilt papers, and data/ minus raw/ and papers/.
 # Usage: scripts/backup.sh [DEST]   (default /data-1/doculib-backups)
 set -euo pipefail
 PATH=/usr/local/bin:/usr/bin:/bin   # cron's PATH is minimal; docker is in /usr/local/bin

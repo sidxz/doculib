@@ -9,7 +9,7 @@ from pathlib import Path
 
 import structlog
 
-from doculib.config import EFFORT, ENV_FILE, PRICE, provider
+from doculib.config import EFFORT, ENV_FILE, PRICE, WEB_SEARCH_USD, provider
 from doculib.logs import cause
 
 Call = Callable[[dict], tuple[str | None, dict]]  # params -> (JSON text or None, info)
@@ -85,6 +85,8 @@ def read_message(m) -> tuple[str | None, dict]:
             "served_by": m.model, "stop_reason": m.stop_reason, "refusal": None,
             "attempts": [(a.model, a.input_tokens, a.output_tokens)  # one per fallback attempt
                          for a in getattr(m.usage, "iterations", None) or []]}
+    if searches := getattr(getattr(m.usage, "server_tool_use", None), "web_search_requests", 0):
+        info["searches"] = searches  # billed apiece
     if m.stop_reason == "refusal":
         info["refusal"] = getattr(m.stop_details, "category", None) or "unknown"
         return None, info
@@ -134,6 +136,8 @@ def openai_request(p: dict) -> dict:
          "max_output_tokens": p["max_tokens"],
          "reasoning": {"effort": p["output_config"]["effort"]},
          "store": False}  # never read back: the claims stay off OpenAI's stored responses
+    if tools := p.get("tools"):  # OpenAI's own tools (web_search); no Claude step sends any
+        r["tools"] = tools
     if fmt := p["output_config"].get("format"):
         r["text"] = {"format": {"type": "json_schema", "name": fmt["schema"].get("title", "answer"),
                                 "schema": strict_schema(fmt["schema"]), "strict": True}}
@@ -145,6 +149,8 @@ def read_response(r) -> tuple[str | None, dict]:
     info = {"input_tokens": r.usage.input_tokens if r.usage else 0,
             "output_tokens": r.usage.output_tokens if r.usage else 0,  # reasoning included
             "served_by": r.model, "stop_reason": "end_turn", "refusal": None, "attempts": []}
+    if searches := sum(o.type == "web_search_call" for o in r.output):  # billed apiece
+        info["searches"] = searches
     parts = [c for o in r.output if o.type == "message" and o.phase != "commentary"
              for c in o.content]  # the final answer's (or no phase), not a commentary's
     reason = r.incomplete_details.reason if r.incomplete_details else None
@@ -263,7 +269,7 @@ def cost(model: str, info: dict, batch: bool = False) -> float:
     for served, tin, tout in attempts:
         pin, pout = PRICE[model] if not served else PRICE.get(served) or _dearest(served)
         usd += tin * pin + tout * pout
-    return usd / 1e6 * (0.5 if batch else 1)
+    return (usd / 1e6 + info.get("searches", 0) * WEB_SEARCH_USD) * (0.5 if batch else 1)
 
 
 def _dearest(served: str) -> tuple[float, float]:

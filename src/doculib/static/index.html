@@ -161,6 +161,15 @@ button, select, textarea { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: no-preference) {
   .progress progress::-webkit-progress-value { transition: width .25s ease-out; }
 }
+.busy::before {  /* work under way with no count to show: a bar whose segment slides */
+  content: ""; display: inline-block; vertical-align: middle; width: 4rem; height: .375rem;
+  margin-right: .6rem; border-radius: 999px;
+  background: linear-gradient(var(--ink), var(--ink)) no-repeat 0 0 / 35% 100%, var(--chip);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .busy::before { animation: busy 1s ease-in-out infinite alternate; }
+}
+@keyframes busy { to { background-position: 100% 0, 0 0; } }
 .help { margin: .5rem 0 0; color: var(--muted); font-size: .8125rem; }
 
 #reading { margin: 2rem 0 0; }
@@ -177,7 +186,7 @@ button, select, textarea { font: inherit; color: inherit; }
 
 .error, .notice { margin: 1.25rem 0 0; padding: .6rem .8rem; border-radius: 4px; }
 .error { border: 1px solid var(--refutes); color: var(--refutes); font-weight: 600; }
-.notice { border: 1px solid var(--near); }
+.notice { padding: 0; color: var(--muted); font-size: .8125rem; }
 
 #results { margin-top: 2rem; }
 .bar {
@@ -233,6 +242,19 @@ select, .plain {
 }
 @keyframes bone { to { opacity: .45; } }
 #summary-note.bad { color: var(--refutes); font-weight: 600; }
+#review { margin: .8rem 0 0; padding-top: .7rem; border-top: 1px solid var(--rule); }
+#review-line { display: flex; align-items: center; gap: .5rem; margin: 0; font: 600 .875rem var(--sans); }
+#review-status { color: var(--muted); font-weight: 400; }
+#review-status.bad { color: var(--refutes); font-weight: 600; }
+#review-tag {
+  font: 600 .8125rem var(--sans); padding: .1rem .6rem; border: 1px solid currentColor;
+  border-radius: 999px; background: var(--surface); cursor: pointer;
+}
+#review-tag[data-verdict="agree"] { color: var(--supports); }
+#review-tag[data-verdict="caution"] { color: var(--near); }
+#review-tag[data-verdict="disagree"] { color: var(--refutes); }
+#review-reason p { margin: .55rem 0 0; font-size: .9375rem; line-height: 1.5; }
+#review-reason .review-note { color: var(--muted); font-size: .8125rem; }
 
 #years {
   position: relative; margin: 0 0 1.5rem; padding: .9rem 1rem; background: var(--surface);
@@ -374,6 +396,11 @@ mark {
       <div class="grid">
       <label for="reread">Re-read flagged passages with the whole paper</label>
       <span><input type="checkbox" id="reread" checked></span>
+      <label for="cross-validate">LLM cross validation</label>
+      <span><input type="checkbox" id="cross-validate"></span>
+      <label for="review-model">Cross-validates the answer</label> <select id="review-model" data-step="review"></select>
+      <label for="review-web">Cross validation searches the web</label>
+      <span><input type="checkbox" id="review-web" checked></span>
       </div>
     </details>
     <details class="settings" id="add-paper">
@@ -440,6 +467,12 @@ mark {
       <p id="summary-label" hidden></p>
       <div id="summary-text"></div>
       <p id="summary-note" role="status"></p>
+      <div id="review" hidden>
+        <p id="review-line">LLM Cross validation
+          <button type="button" id="review-tag" aria-expanded="false" aria-controls="review-reason" hidden></button>
+          <span id="review-status" role="status"></span></p>
+        <div id="review-reason" hidden></div>
+      </div>
     </section>
     <section id="years" hidden aria-labelledby="years-h">
       <h2 id="years-h">Evidence by year</h2>
@@ -554,10 +587,15 @@ let numbered = [];                // numbered[n - 1] = {side, item}: the summary
 let summaryText = "", summaryLabel = null, summaryNote = null, summarizing = false;
 let summaryAbort = null;
 let summaryRuns = [];             // {model, asked, usd, cached, ms}: each summary of this answer
+let review = null, reviewOpen = false;  // {running} | {error} | the reviewer's answer
+let reviewAbort = null, reviewRuns = [];  // reviewRuns as summaryRuns, one per review
+let runId = null;                 // the server's id for this ask, also in the URL
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
 function reset() {
+  runId = null;
+  history.replaceState(null, "", location.pathname);
   lists = { supports: [], refutes: [], near_misses: [], unjudged: [], neutral: [] };
   typedClaim = answer = null;
   toJudge = judged = rereadDone = rereadTotal = rereadPapers = rereadExpected = 0;
@@ -574,6 +612,8 @@ function reset() {
   summaryLabel = summaryNote = null;
   summaryRuns = [];
   summarizing = false;
+  dropReview();
+  reviewRuns = [];
   errorLine.hidden = foot.hidden = true;
   setProgress(null);
   announcer.textContent = "";
@@ -718,6 +758,10 @@ async function ask(claim) {
 }
 
 const ON_EVENT = {
+  run(ev) {
+    runId = ev.id;
+    history.replaceState(null, "", `${location.pathname}?run=${encodeURIComponent(ev.id)}`);
+  },
   claim(ev) {
     typedClaim = ev.typed_claim;
     setStatus("searching");
@@ -803,6 +847,7 @@ function selectTab(tab) {
 
 function setStatus(text) {  // the visible phase; not a live region
   statusLine.textContent = text;
+  statusLine.classList.toggle("busy", Boolean(text));
 }
 
 // Judging and re-reading as one bar, so it never starts over: until the re-read phase says how
@@ -860,6 +905,7 @@ function render() {
   keepFocus(panel, panelNodes);
   renderCacheNote();
   renderSummary();
+  renderReview();
   renderYears();
   renderFoot();
 }
@@ -1232,14 +1278,23 @@ function renderFoot() {
     rows.push(tableRow([summaryRuns.length ? "" : "Writes the summary",
       chosen("summary") || answer.models.summary, "", "", "", "writing"]));
   }
-  const summaryUsd = summaryRuns.reduce((a, r) => a + r.usd, 0);
-  const summaryMs = summaryRuns.reduce((a, r) => a + r.ms, 0);
+  reviewRuns.forEach((r, i) => {
+    calls += r.cached ? 0 : 1;
+    rows.push(tableRow([i ? "" : "Cross-validates the answer", servedAs(r.model, r.asked),
+      r.cached ? 0 : 1, r.cached ? 1 : 0, secs(r.ms), usd(r.usd)]));
+  });
+  if (review && review.running) {
+    rows.push(tableRow([reviewRuns.length ? "" : "Cross-validates the answer",
+      chosen("review") || "", "", "", "", "cross-validating"]));
+  }
+  const afterUsd = [...summaryRuns, ...reviewRuns].reduce((a, r) => a + r.usd, 0);
+  const afterMs = [...summaryRuns, ...reviewRuns].reduce((a, r) => a + r.ms, 0);
   const cost = el("table", {}, el("caption", {}, "Cost and time"),
     el("thead", {}, tableRow(["Step", "Model", "Calls", "From cache", "Time", "Cost"], true)),
     el("tbody", {}, rows),
     el("tfoot", {},
-      tableRow(["This question", "", calls, "", secs(t.total + summaryMs),
-        usd(answer.cost.usd + summaryUsd)]),
+      tableRow(["This question", "", calls, "", secs(t.total + afterMs),
+        usd(answer.cost.usd + afterUsd)]),
       tableRow(["Its evidence with nothing cached", "", "", "", "",
         usd(answer.cost.usd_if_uncached)]),
       tableRow(["Cumulative Session Cost", "", "", "", "", usd(sessionUsd)])));
@@ -1377,7 +1432,7 @@ function source(item, side) {
     journal: cut(p.journal, 300), year: p.year ?? null,
     design: cut(p.design, 300), evidence_kind: cut(item.evidence_kind, 300),
     reason: side === "near_misses" ? cut(item.reason, 1000) : null,
-    retracted: p.is_retracted === true,
+    retracted: p.is_retracted === true, passage_id: item.passage_id,
   };
 }
 
@@ -1386,16 +1441,17 @@ async function summarize() {
   if (!sources.length) return;
   const abort = summaryAbort = new AbortController();
   const asked = chosen("summary") || answer.models.summary, t0 = performance.now();
+  dropReview();
   summaryText = "";
   summaryNote = { text: "writing the summary", bad: false };
   summarizing = true;
   render();
-  let ended = false;
+  let ended = false, finished = false;
   try {
     const response = await fetch("/claims/summarize", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
       body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary"),
-        effort: effortOf("summary"), fresh: $("fresh").checked,
+        effort: effortOf("summary"), fresh: $("fresh").checked, run_id: runId,
         found: Object.fromEntries(BUCKETS.map((k) => [k, answer.counts[k]])) }),
     });
     if (!response.ok) {
@@ -1409,6 +1465,7 @@ async function summarize() {
         else if (ev.event === "label") summaryLabel = ev.label;
         else if (ev.event === "done") {
           summaryNote = { text: summaryCost(ev), bad: false };
+          finished = true;
           summaryRuns.push({ model: ev.model, asked, usd: ev.cost_usd || 0, cached: ev.cached,
             ms: performance.now() - t0 });
           spend(ev.cost_usd);
@@ -1438,6 +1495,96 @@ async function summarize() {
   }
   summarizing = false;
   render();
+  if (finished && summaryText && $("cross-validate").checked) reviewAnswer();
+}
+
+// ---- LLM cross validation: a second opinion on the whole run, shown under the summary
+
+function dropReview() {
+  if (reviewAbort) reviewAbort.abort();
+  review = null;
+  reviewOpen = false;
+}
+
+// Every passage of the run, as /claims/review takes it.
+function reviewPassages() {
+  return Object.entries(lists).flatMap(([bucket, list]) => list.map((item) => {
+    const p = item.paper, r = item.reread;
+    return {
+      passage_id: item.passage_id, bucket, n: item.n || null, flagged: item.flagged === true,
+      reason: cut(item.reason, 1000), decided_by: cut(item.decided_by, 20),
+      strength: cut(item.strength, 50), evidence_kind: cut(item.evidence_kind, 50),
+      entity_match: cut(item.entity_match, 50), organism_match: cut(item.organism_match, 50),
+      condition_match: cut(item.condition_match, 50), note: cut(item.note, 1000),
+      evidence: cut(item.evidence, 4000), text: cut((item.context || []).join(" "), 8000) || "",
+      title: cut(p.title, 1000), authors: cut(authorLine(p.authors), 300),
+      journal: cut(p.journal, 300), year: p.year ?? null, design: cut(p.design, 300),
+      retracted: p.is_retracted === true,
+      reread_was: r ? cut(JSON.stringify(r.was), 2000) : null,
+      reread_context: r ? cut((r.context_text || []).join(" "), 8000) : null,
+    };
+  }));
+}
+
+async function reviewAnswer() {
+  const abort = reviewAbort = new AbortController();
+  const asked = chosen("review"), t0 = performance.now();
+  review = { running: true };
+  render();
+  let next;
+  try {
+    const response = await fetch("/claims/review", {
+      method: "POST", headers: JSON_HEADERS, signal: abort.signal,
+      body: JSON.stringify({ claim: answer.claim, typed_claim: answer.typed_claim,
+        counts: answer.counts, passages: reviewPassages(), label: summaryLabel,
+        summary: cut(summaryText, 20000), model: asked, web: $("review-web").checked,
+        fresh: $("fresh").checked, run_id: runId }),
+    });
+    if (!response.ok) next = { error: await replyDetail(response) };
+    else {
+      next = await response.json();
+      reviewRuns.push({ model: next.model, asked, usd: next.cost_usd || 0, cached: next.cached,
+        ms: performance.now() - t0 });
+      spend(next.cost_usd);
+    }
+  } catch (e) {
+    if (abort.signal.aborted) return;  // a new ask or summary replaced this review
+    console.error(e);
+    next = { error: "The connection dropped before the cross validation came back." };
+  }
+  if (abort.signal.aborted) return;
+  review = next;
+  render();
+}
+
+function renderReview() {
+  $("review").hidden = !review;
+  if (!review) return;
+  const tag = $("review-tag"), status = $("review-status"), reason = $("review-reason");
+  tag.hidden = !review.verdict;
+  status.textContent = review.running ? "cross-validating the answer" : review.error || "";
+  status.className = review.error ? "bad" : review.running ? "busy" : "";
+  reason.hidden = !review.verdict || !reviewOpen;
+  if (!review.verdict) return;
+  tag.textContent = review.verdict;
+  tag.dataset.verdict = review.verdict.toLowerCase();
+  tag.setAttribute("aria-expanded", String(reviewOpen));
+  if (!reviewOpen) return;
+  const note = review.cached
+    ? `Cross validation from the cache, written ${fromCache([review.created_at, review.created_at])}.`
+    : `${review.model} · ${usd(review.cost_usd)} · ${plural(review.searches, "web search", "web searches")}`;
+  reason.replaceChildren(...[
+    review.answer !== summaryLabel && el("p", {}, "Would answer: ", el("b", {}, review.answer)),
+    ...review.reason.split(/\n\s*\n/).filter((t) => t.trim()).map((t) => el("p", {}, reviewLinks(t))),
+    el("p", { className: "review-note" }, note)].filter(Boolean));
+}
+
+// "[title](https://...)" in the review becomes a link to that page; "[n]" a link to source n.
+function reviewLinks(text) {
+  return text.split(/(\[[^\]]+\]\(https?:\/\/[^\s)]+\))/).flatMap((part) => {
+    const m = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
+    return m ? [outLink(m[2], m[1])] : citeLinks(part);
+  });
 }
 
 function spend(usd) {  // the session's running cost: asks and summaries since the tab opened
@@ -1527,6 +1674,8 @@ async function loadModels() {
     saved = {};
   }
   $("reread").checked = saved.reread !== false;
+  $("review-web").checked = saved.reviewWeb !== false;
+  $("cross-validate").checked = saved.crossValidate === true;  // off unless it was ticked
   try {
     const response = await fetch("/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
@@ -1555,7 +1704,8 @@ $("settings").addEventListener("change", () => {
   try {
     localStorage.setItem(SAVED_MODELS, JSON.stringify({
       ...Object.fromEntries(modelBoxes.map((b) => [b.dataset.step, b.value])),
-      reread: $("reread").checked,
+      reread: $("reread").checked, reviewWeb: $("review-web").checked,
+      crossValidate: $("cross-validate").checked,
     }));
   } catch (err) {
     console.error(err);  // not saved, still used for this page
@@ -1598,6 +1748,10 @@ sortBox.addEventListener("change", () => {
 });
 
 summarizeButton.addEventListener("click", summarize);
+$("review-tag").addEventListener("click", () => {
+  reviewOpen = !reviewOpen;
+  renderReview();
+});
 
 // ---- adding a paper from the user's own PDF, and removing it
 
@@ -1845,6 +1999,8 @@ for (const type of ["dragover", "drop"]) {  // a PDF dropped beside the box must
   });
 }
 
+// a past run is not shown (until there are logins): a URL naming one opens a new search
+if (new URLSearchParams(location.search).has("run")) history.replaceState(null, "", location.pathname);
 render();
 </script>
 </body>

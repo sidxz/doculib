@@ -77,6 +77,7 @@ def provider(model: str) -> Literal["anthropic", "openai"]:
 CLAIM_MODEL = setting("DOCULIB_CLAIM_MODEL", "claude-opus-5-5")
 JUDGE_MODEL = setting("DOCULIB_JUDGE_MODEL", "gpt-6-luna")
 SUMMARY_MODEL, SUMMARY_EFFORT = setting("DOCULIB_SUMMARY_MODEL", "claude-opus-5-5"), "medium"
+REVIEW_MODEL = setting("DOCULIB_REVIEW_MODEL", "gpt-6.2-sol")
 REFERENCE_MODEL = "claude-opus-5-5"
 CANDIDATE_MODEL = "claude-haiku-5-5"
 EFFORT = {"claude-opus-5-5": "high", "claude-haiku-5-5": "medium", "gpt-6-luna": "medium",
@@ -85,10 +86,16 @@ PRICE = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50),
          "claude-opus-5": (5.0, 25.0), "claude-opus-4-8": (5.0, 25.0),
          "gpt-6-luna": (0.10, 0.50), "gpt-6.1-terra": (1.0, 5.0), "gpt-6.2-sol": (2.0, 10.0),
          "gpt-6.2-astra": (8.0, 40.0)}  # $/1M in, out, under 272K input; batch halves
+# ponytail: OpenAI's 2025 list price for a web search call, and Anthropic's ($10 per 1,000); the
+# pages it reads are billed as input tokens. Check it against the invoice if the cost matters.
+WEB_SEARCH_USD = 0.01
 # the models each step may use, in the order the page lists them
 _EVERY_STEP = ("claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna")
 STEP_MODELS = {"claim": _EVERY_STEP, "judge": (*_EVERY_STEP, "gpt-6.2-sol", "gpt-6.1-terra"),
-               "summary": (*_EVERY_STEP, "gpt-6.2-astra", "gpt-6.2-sol")}
+               "summary": (*_EVERY_STEP, "gpt-6.2-astra", "gpt-6.2-sol"),
+               # each probed with its provider's web search and a json_schema, 2026-12-06
+               "review": ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna",
+                          "claude-opus-5-5", "claude-haiku-5-5")}
 def runnable(model: str, step: str | None = None) -> str:
     """The model, if doculib can run it (a provider and an effort row) and `step`, when given,
     may use it; else ValueError."""
@@ -105,7 +112,8 @@ def runnable(model: str, step: str | None = None) -> str:
 
 for _name, _model, _step in (("DOCULIB_CLAIM_MODEL", CLAIM_MODEL, "claim"),
                              ("DOCULIB_JUDGE_MODEL", JUDGE_MODEL, "judge"),
-                             ("DOCULIB_SUMMARY_MODEL", SUMMARY_MODEL, "summary")):
+                             ("DOCULIB_SUMMARY_MODEL", SUMMARY_MODEL, "summary"),
+                             ("DOCULIB_REVIEW_MODEL", REVIEW_MODEL, "review")):
     try:
         runnable(_model, _step)
     except ValueError as e:

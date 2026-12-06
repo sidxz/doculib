@@ -12,6 +12,7 @@ from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL, runnable
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import StreamCall, cost
+from doculib.runs import RUN_ID
 
 SUMMARY_SYSTEM = """\
 You summarise, for a reader, the evidence gathered on a claim about tuberculosis research. The
@@ -61,6 +62,9 @@ Side = Literal["supports", "refutes", "near_misses"]
 FOUND = {"supports": "supporting", "refutes": "refuting", "near_misses": "near misses"}
 LABELS = ("Yes", "Probably Yes", "No", "Probably No", "Insufficient Data")
 LABEL_OF = {_l.lower(): _l for _l in LABELS}
+# a label run into its text: a refusal fallback that takes over mid-answer goes on after the
+# declined model's "Yes" with no line break ("YesMultiple studies")
+_GLUED = re.compile(r"(Probably Yes|Probably No|Insufficient Data|Yes|No)(?=[A-Z])")
 
 
 class Source(BaseModel):
@@ -75,6 +79,7 @@ class Source(BaseModel):
     evidence_kind: str | None = Field(None, max_length=300)
     reason: str | None = Field(None, max_length=1000)  # a near miss's
     retracted: bool = False
+    passage_id: str | None = Field(None, max_length=100, exclude=True)  # for the run's record
 
 
 class SummaryRequest(BaseModel):
@@ -86,6 +91,7 @@ class SummaryRequest(BaseModel):
     effort: Literal["medium", "high"] | None = Field(None, exclude=True)  # in the prompt's sha
     fresh: bool = Field(False, exclude=True)  # skip the cache; the answer replaces the stored one
     found: dict[Side, int] | None = None  # passages found on each side, of which `sources` are some
+    run_id: str | None = Field(None, pattern=RUN_ID, exclude=True)  # the run this summary is of
 
     @field_validator("claim", mode="before")
     @classmethod
@@ -150,7 +156,9 @@ def split_label(text: str) -> tuple[str | None, str]:
     a label may be written with a leading "Answer:", in capitals or with punctuation."""
     head, _, rest = text.partition("\n")
     words = _words(head).removeprefix("answer ")
-    return (LABEL_OF[words], rest.lstrip("\n")) if words in LABEL_OF else (None, text)
+    if words in LABEL_OF:
+        return LABEL_OF[words], rest.lstrip("\n")
+    return (glued[1], text[glued.end():]) if (glued := _GLUED.match(text)) else (None, text)
 
 
 def may_be_label(text: str) -> bool:
@@ -166,9 +174,12 @@ def summarize(db: Db, stream_call: StreamCall,
     model = req.model or SUMMARY_MODEL
     key = Key("summary", model, prompt_sha(model, req.effort), sha(req.model_dump_json()))
     if not req.fresh and (hit := get(db, key)) is not None:
-        if hit["response"].get("label"):
-            yield "label", hit["response"]["label"]
-        yield "delta", hit["response"]["text"]
+        label, text = hit["response"].get("label"), hit["response"]["text"]
+        if not label:  # one stored before a glued label was read as one
+            label, text = split_label(text)
+        if label:
+            yield "label", label
+        yield "delta", text
         yield "done", {"cost_usd": 0.0, "cached": True, "created_at": hit["created_at"],
                        "model": hit["response"]["usage"]["served_by"]}
         return

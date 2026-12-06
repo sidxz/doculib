@@ -1,4 +1,5 @@
-"""GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize;
+"""GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize,
+/claims/review (each run of the first recorded in runs, with its summaries and reviews);
 GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the user's own PDFs);
 GET /papers/{pmid}/pdf-link (where to find a PDF)."""
 
@@ -9,6 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -24,8 +26,8 @@ from pymongo.errors import PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
-from doculib import links
-from doculib.claims import ClaimError
+from doculib import links, runs
+from doculib.claims import ClaimError, search_query
 from doculib.config import (
     CLAIM_MODEL,
     EFFORT,
@@ -33,7 +35,9 @@ from doculib.config import (
     JUDGE_MODEL,
     PAPERS,
     PRICE,
+    REVIEW_MODEL,
     STEP_MODELS,
+    SUMMARY_EFFORT,
     SUMMARY_MODEL,
     USER,
     check_viewer,
@@ -52,6 +56,7 @@ from doculib.retrieve import (
     real_search,
     visible,
 )
+from doculib.review import ReviewError, ReviewRequest, review
 from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
@@ -94,6 +99,11 @@ class SupportRequest(BaseModel):
         return {"claim_model": self.claim_model or CLAIM_MODEL,
                 "model": self.judge_model or JUDGE_MODEL, "reread": self.reread_flagged}
 
+    def as_run(self) -> dict:
+        """The request as its run's record keeps it, the server's models filled in."""
+        m = self.models()
+        return self.model_dump() | {"claim_model": m["claim_model"], "judge_model": m["model"]}
+
 
 def evidence(item: Item, include_context: bool, root: Path) -> dict:
     """One item as the API shows it; what Claude did not decide comes from Jev's answers."""
@@ -112,9 +122,10 @@ def evidence(item: Item, include_context: bool, root: Path) -> dict:
             "paper": item.paper | {"authors": read_meta(item.paper["id"], root)["authors"]}}
 
 
-def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
-    """The answer to POST /claims/support: each list cut to the limit, the counts before the cut."""
-    return {"id": uuid.uuid4().hex, "object": "claim_evidence", "claim": req.claim,
+def support_body(j: Judgement, req: SupportRequest, root: Path, run_id: str | None = None) -> dict:
+    """The answer to POST /claims/support: each list cut to the limit, the counts before the cut;
+    its id is the run's."""
+    return {"id": run_id or str(uuid.uuid4()), "object": "claim_evidence", "claim": req.claim,
             "typed_claim": j.claim.model_dump(), "edition": req.edition, "model_version": j.model,
             "models": {"claim": req.models()["claim_model"], "judge": j.model,
                        "summary": SUMMARY_MODEL},
@@ -124,6 +135,17 @@ def support_body(j: Judgement, req: SupportRequest, root: Path) -> dict:
             **{k: [evidence(i, req.include_context, root) for i in getattr(j, k)[:req.limit]]
                for k in LISTS},
             "timing_ms": j.timing_ms, "cost": j.cost}
+
+
+def kept(j: Judgement, body: dict) -> dict:
+    """What a finished run's record keeps: the answer without passage text (its id finds it)."""
+    return {"typed_claim": body["typed_claim"], "query": search_query(j.claim),
+            "retrieved": j.retrieved,
+            "response": body | {k: [e | {"context": None} for e in body[k]] for k in LISTS}}
+
+
+def error_of(e: Exception, status: int, detail: str) -> dict:
+    return {"error": {"status": status, "detail": detail, "type": type(e).__name__}}
 
 
 def failure(e: Exception) -> tuple[int, str]:
@@ -155,18 +177,28 @@ def _line(**event) -> str:
     return json.dumps(event) + "\n"
 
 
-def _release(events: Events) -> None:
-    """Close the events, which waits for the Claude calls in flight and stores them."""
+def _release(events: Events, left: Callable[[], None] | None = None) -> None:
+    """Record that the reader `left`, if so; then close the events, which waits for the Claude
+    calls in flight and stores them."""
+    if left is not None:
+        left()
     events.close()
 
 
-def support_lines(events: Events, req: SupportRequest, root: Path) -> Iterator[str]:
-    """judge_events as NDJSON lines; a failure is the last line, an `error` event."""
+def support_lines(events: Events, req: SupportRequest, root: Path, run_id: str | None = None,
+                  finish: Callable[..., None] = lambda status, **fields: None) -> Iterator[str]:
+    """judge_events as NDJSON lines, after a `run` line with the run's id when there is one; a
+    failure is the last line, an `error` event. `finish(status, **fields)` records how it ended."""
+    got: dict = {}  # what the run got to, kept if it ends early: its typed claim and query
+    ended = False
     try:
         try:
+            if run_id:
+                yield _line(event="run", id=run_id)
             for name, x in events:
                 if name == "claim":
-                    yield _line(event="claim", typed_claim=x.model_dump())
+                    got = {"typed_claim": x.model_dump(), "query": search_query(x)}
+                    yield _line(event="claim", typed_claim=got["typed_claim"])
                 elif name == "provisional":
                     yield _line(event="provisional", **x | {
                         "items": [evidence(i, req.include_context, root) for i in x["items"]]})
@@ -176,42 +208,60 @@ def support_lines(events: Events, req: SupportRequest, root: Path) -> Iterator[s
                 elif name == "rereading":
                     yield _line(event="rereading", **x)
                 elif name == "done":
-                    yield _line(event="done", response=support_body(x, req, root))
+                    body = support_body(x, req, root, run_id)
+                    ended = True
+                    finish("done", **kept(x, body))
+                    yield _line(event="done", response=body)
         except FAILURES as e:
             status, detail = failure(e)
+            ended = True
+            finish("error", **got, **error_of(e, status, detail))
             yield _line(event="error", status=status, detail=detail)
         except Exception as e:  # the headers are sent: end on the contract's last line regardless,  # noqa: BLE001 - logged with its cause
             slog.error("claims stream failed", **cause(e))  # and keep what broke in the server log, not the body
+            ended = True
+            finish("error", **got, **error_of(e, 500, "internal error"))
             yield _line(event="error", status=500, detail="internal error; see the server log")
     except GeneratorExit:  # the reader went away; Starlette drops us, possibly on the event loop
         # ponytail: one thread per abandoned request, no cap; it waits for the Claude calls in
         # flight and stores them. A bounded pool is the upgrade if abandoned requests pile up.
-        threading.Thread(target=_release, args=(events,), name=CLEANUP, daemon=False).start()
+        left = None if ended else partial(finish, "abandoned", **got)
+        threading.Thread(target=_release, args=(events, left), name=CLEANUP, daemon=False).start()
         raise
     _release(events)
 
 
-def summary_lines(events: Events) -> Iterator[str]:
-    """summarize's events as NDJSON lines; it ends on `done` or on an `error` line."""
+def summary_lines(events: Events, note: Callable[[dict], None] = lambda got: None) -> Iterator[str]:
+    """summarize's events as NDJSON lines; it ends on `done` or on an `error` line. `note` gets
+    how it went: outcome (answer, error or abandoned), label, text, cost or error, and time."""
+    t0 = time.perf_counter()
+    got: dict = {"outcome": "abandoned", "label": None, "text": ""}
     try:
         for name, x in events:
             if name == "delta":
+                got["text"] += x
                 yield _line(event="delta", text=x)
             elif name == "label":
+                got["label"] = x
                 yield _line(event="label", label=x)
             elif name == "done":
+                got |= {"outcome": "answer"} | x
                 yield _line(event="done", **x)
             else:
-                yield _line(event="error", status=422 if x.startswith("refused") else 502,
-                            detail=x)
+                status = 422 if x.startswith("refused") else 502
+                got |= {"outcome": "error", "error": {"status": status, "detail": x}}
+                yield _line(event="error", status=status, detail=x)
     except FAILURES as e:
         status, detail = failure(e)
+        got |= {"outcome": "error"} | error_of(e, status, detail)
         yield _line(event="error", status=status, detail=detail)
     except Exception as e:  # as in support_lines: the contract's last line, the cause in the log  # noqa: BLE001 - logged with its cause
         slog.error("summary stream failed", **cause(e))
+        got |= {"outcome": "error"} | error_of(e, 500, "internal error")
         yield _line(event="error", status=500, detail="internal error; see the server log")
     finally:  # a reader who left: closing the events closes the stream to Claude
         _release(events)
+        note(got | {"latency_ms": round((time.perf_counter() - t0) * 1000)})
 
 
 def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path = PAPERS,
@@ -243,17 +293,19 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
     def searcher() -> Search:
         return search_fn if search_fn is not None else real_search(store())
 
-    def judging() -> dict:
-        """judge's keyword arguments; the real model and Jev clients are built once, if needed."""
+    def calling() -> Call:
+        """The model Call; the real one is built once, if needed."""
         with lock:
             if "call" not in real:
-                if call is None or http is None:
+                if call is None:
                     load_env()
                 real["call"] = call or make_call()
-                if "http" not in real:  # web() may have built it for the inbox
-                    real["http"] = http or httpx.Client(timeout=30)
-        return {"search_fn": searcher(), "db": store(), "root": root,
-                "call": real["call"], "http": real["http"]}
+        return real["call"]
+
+    def judging() -> dict:
+        """judge's keyword arguments; the real model and Jev clients are built once, if needed."""
+        return {"search_fn": searcher(), "db": store(), "root": root, "call": calling(),
+                "http": web()}
 
     def streaming() -> StreamCall:
         """The summary's stream_call; the real one is built once, if needed."""
@@ -408,29 +460,71 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         return {"models": [{"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m]))}
                            for m in EFFORT],
                 "steps": STEP_MODELS,
-                "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL}}
+                "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL,
+                             "review": REVIEW_MODEL}}
 
     @app.post("/claims/support")
     def support_endpoint(req: SupportRequest, viewer: Viewer) -> dict:
         kw = judging()
+        run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=False)
         try:
             j = judge(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
                       **req.models())
-        except FAILURES as e:
-            raise HTTPException(*failure(e)) from e
-        return support_body(j, req, root)
+        except Exception as e:
+            status, detail = failure(e) if isinstance(e, FAILURES) else (500, "internal error")
+            runs.finish(kw["db"], run_id, "error", **error_of(e, status, detail))
+            if isinstance(e, FAILURES):
+                raise HTTPException(status, detail) from e
+            raise
+        body = support_body(j, req, root, run_id)
+        runs.finish(kw["db"], run_id, "done", **kept(j, body))
+        return body
 
     @app.post("/claims/support/stream")
     def support_stream(req: SupportRequest, viewer: Viewer) -> StreamingResponse:
-        events = judge_events(req.claim, req.edition, fresh=req.fresh, viewer=viewer,
-                              **judging(), **req.models())
-        return StreamingResponse(support_lines(events, req, root),
+        kw = judging()
+        run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=True)
+        events = judge_events(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
+                              **req.models())
+        return StreamingResponse(support_lines(events, req, root, run_id,
+                                               partial(runs.finish, kw["db"], run_id)),
                                  media_type="application/x-ndjson")
 
     @app.post("/claims/summarize")
     def summarize_endpoint(req: SummaryRequest) -> StreamingResponse:
-        return StreamingResponse(summary_lines(summarize(store(), streaming(), req)),
-                                 media_type="application/x-ndjson")
+        d = store()
+        asked = {"at": runs.now(),
+                 "request": {"model": req.model or SUMMARY_MODEL,
+                             "effort": req.effort or SUMMARY_EFFORT, "fresh": req.fresh,
+                             "found": req.found},
+                 "sources": [{"n": s.n, "side": s.side, "passage_id": s.passage_id}
+                             for s in req.sources]}
+        return StreamingResponse(
+            summary_lines(summarize(d, streaming(), req),
+                          lambda got: runs.attach(d, req.run_id, "summaries", asked | got)),
+            media_type="application/x-ndjson")
+
+    @app.post("/claims/review")
+    def review_endpoint(req: ReviewRequest) -> dict:
+        d, t0, at = store(), time.perf_counter(), runs.now()
+
+        def note(**got) -> None:
+            runs.attach(d, req.run_id, "reviews", {
+                "at": at, "request": {"model": req.model or REVIEW_MODEL, "web": req.web,
+                                      "fresh": req.fresh, "label": req.label},
+                "latency_ms": round((time.perf_counter() - t0) * 1000)} | got)
+
+        try:
+            out = review(d, calling(), req)
+        except ReviewError as e:
+            note(outcome="error", **error_of(e, e.status, str(e)))
+            raise HTTPException(e.status, str(e)) from e
+        except FAILURES as e:
+            status, detail = failure(e)
+            note(outcome="error", **error_of(e, status, detail))
+            raise HTTPException(status, detail) from e
+        note(outcome="answer", **out)
+        return out
 
     return app
 

@@ -45,10 +45,17 @@ def test_the_page_lets_a_person_choose_each_steps_model():
     assert 'model: chosen("summary")' in html
 
 
-def test_the_page_can_skip_the_cache_for_an_ask_and_its_summary():
+def test_cross_validation_is_off_until_it_is_ticked():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<input type="checkbox" id="cross-validate">' in html  # no `checked`
+    assert 'saved.crossValidate === true' in html
+    assert 'if (finished && summaryText && $("cross-validate").checked) reviewAnswer();' in html
+
+
+def test_the_page_can_skip_the_cache_for_an_ask_its_summary_and_its_review():
     html = PAGE.read_text(encoding="utf-8")
     assert '<input type="checkbox" id="fresh">' in html
-    assert html.count('fresh: $("fresh").checked') == 2
+    assert html.count('fresh: $("fresh").checked') == 3
 
 
 def test_the_page_summarizes_by_itself_shows_the_label_and_offers_luna_at_high_effort():
