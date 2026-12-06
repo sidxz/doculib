@@ -122,7 +122,7 @@ button, select, textarea { font: inherit; color: inherit; }
   color: var(--soft); background: var(--paper); border-left: 2px solid var(--rule);
 }
 #add-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }  /* a paragraph each */
-#add-remove { margin-top: .75rem; }
+#add-remove, #add-again { margin-top: .75rem; }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
@@ -380,6 +380,7 @@ mark {
         </div>
         <ul id="add-lines" hidden></ul>
         <button type="button" class="plain" id="add-remove" hidden>Remove</button>
+        <button type="button" class="plain" id="add-again" hidden>Ask again</button>
       </div>
     </details>
   </header>
@@ -512,6 +513,8 @@ try {
 // The state; render() redraws the page from it.
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
 let rereadDone, rereadTotal, rereadPapers;  // the re-read phase, when the judge flagged any
+let rereadAsked, rereadExpected;  // re-reads asked for; flagged verdicts so far, to come
+let progressTimer = 0;  // hides the bar a moment after it is shown full
 let running = false, sortBy = "suggested";
 const openPapers = new Set();     // "<tab> <paper id>" groups showing every passage
 const shortPassages = new Set();  // passage ids showing the evidence only; the rest show all
@@ -528,7 +531,7 @@ reset();
 function reset() {
   lists = { supports: [], refutes: [], near_misses: [], unjudged: [] };
   typedClaim = answer = null;
-  toJudge = judged = rereadDone = rereadTotal = rereadPapers = 0;
+  toJudge = judged = rereadDone = rereadTotal = rereadPapers = rereadExpected = 0;
   current = "supports";
   userPickedTab = showResults = false;
   openPapers.clear();
@@ -645,6 +648,7 @@ const SHOW_FAILED = "Something went wrong showing the results.";  // the cause g
 async function ask(claim) {
   reset();
   running = true;
+  rereadAsked = $("reread").checked;
   setStatus("typing the claim");
   render();
   let ended = false;
@@ -676,7 +680,10 @@ async function ask(claim) {
   if (!ended) showError(DROPPED);
   running = false;
   setStatus("");
-  setProgress(null);
+  if (answer && !$("progress").hidden) {  // seen full a moment, then gone
+    $("progress-bar").value = $("progress-bar").max;
+    progressTimer = setTimeout(() => setProgress(null), 700);
+  } else setProgress(null);
   render();
   if (answer && BUCKETS.some((k) => lists[k].length)) summarize();  // always: no click needed
 }
@@ -692,27 +699,28 @@ const ON_EVENT = {
     for (const item of ev.items) lists[tabFor(item, false)].push(item);
     showResults = true;
     setStatus("");
-    setProgress(0, toJudge);
+    showProgress();
     announce(`judging ${plural(toJudge, "passage", "passages")}`);
     pickTab();
   },
   verdict(ev) {
     judged += 1;
+    if (rereadAsked && willReread(ev.item)) rereadExpected += 1;
     placeVerdict(ev);
-    setProgress(judged, toJudge);
+    showProgress();
   },
   rereading(ev) {
     rereadDone = 0;
     rereadTotal = ev.passages;
     rereadPapers = ev.papers;
-    setProgress(rereadDone, rereadTotal, rereadText());
+    showProgress();
     announce(`re-reading ${plural(ev.passages, "flagged passage", "flagged passages")}`
       + " with the whole paper");
   },
   reread(ev) {
     rereadDone += 1;
     placeVerdict(ev);
-    setProgress(rereadDone, rereadTotal, rereadText());
+    showProgress();
   },
   done(ev) {
     answer = ev.response;
@@ -767,14 +775,26 @@ function setStatus(text) {  // the visible phase; not a live region
   statusLine.textContent = text;
 }
 
-function setProgress(done, total, text = null) {  // the verdicts as a bar; null hides it
+// Judging and re-reading as one bar, so it never starts over: until the re-read phase says how
+// many it has, the flagged verdicts so far stand in for them.
+function showProgress() {
+  setProgress(judged + rereadDone, toJudge + (rereadTotal || rereadExpected), rereadTotal
+    ? rereadText() : `Judging ${judged} of ${plural(toJudge, "passage", "passages")}`);
+}
+
+function willReread(item) {  // as the server picks them: flagged, full text, a side taken
+  return Boolean(item && item.flagged && item.paper.has_fulltext
+    && ["supports", "refutes"].includes(item.bucket));
+}
+
+function setProgress(done, total, text) {  // null hides the bar
+  clearTimeout(progressTimer);
   const box = $("progress");
   box.hidden = done == null || !total;
   if (box.hidden) return;
   $("progress-bar").max = total;
   $("progress-bar").value = done;
-  $("progress-text").textContent = text
-    || `Judging ${done} of ${plural(total, "passage", "passages")}`;
+  $("progress-text").textContent = text;
 }
 
 function rereadText() {
@@ -1609,6 +1629,7 @@ function showAdd(text, { label = "", tone = "", title = "", lines = [], refuse =
   refusal = refuse;
   addPmid = remove;
   $("add-remove").hidden = remove === null;
+  $("add-again").hidden = true;
 }
 
 function showAnswer(out, pmid, adding) {  // a server answer to Check, Add or Remove
@@ -1622,6 +1643,7 @@ function showAnswer(out, pmid, adding) {  // a server answer to Check, Add or Re
       ? pmid : null,
   });
   if (!refusal) anyway.clear();  // a new paper starts with nothing ticked
+  $("add-again").hidden = !(adding && out.outcome === "added" && answer);
 }
 
 function drawSteps() {
@@ -1691,7 +1713,12 @@ async function addPdf(pmid, file) {
     busy(false);
   }
   stepsEnd(out?.outcome === "added");
-  if (out?.outcome === "added") addedPmids.add(pmid);
+  if (out?.outcome === "added") {
+    addedPmids.add(pmid);
+    $("add-pmid").value = "";  // ready for the next paper; Remove still knows this one
+    $("add-file").value = "";
+    showFile();
+  }
   render();  // a listed paper's row now offers Ask again
   if (out) showAnswer(out, pmid, true);
   else showAdd(failure, { tone: "bad", title: addTitle });
@@ -1736,6 +1763,10 @@ $("add-check").addEventListener("click", () => {
 });
 $("add-pmid").addEventListener("keydown", (e) => {  // Enter in the PMID box checks it
   if (e.key === "Enter") $("add-check").click();
+});
+$("add-again").addEventListener("click", () => {
+  $("add-again").hidden = true;
+  if (!running && answer) ask(answer.claim);
 });
 $("add-remove").addEventListener("click", () => {
   if (addPmid !== null) inboxCall("DELETE", addPmid);

@@ -60,7 +60,7 @@ def test_the_page_summarizes_by_itself_shows_the_label_and_offers_luna_at_high_e
 
 def test_the_page_shows_progress_a_skeleton_and_the_session_cost():
     html = PAGE.read_text(encoding="utf-8")
-    assert '<progress id="progress-bar"' in html and "setProgress(judged, toJudge)" in html
+    assert '<progress id="progress-bar"' in html and "showProgress();" in html
     assert 'className: "skeleton"' in html and "summarizing && !summaryText" in html
     assert '<div id="foot" class="foot" hidden></div>' in html
     assert '"Cumulative Session Cost"' in html and '["Dropped by Jev", c.dropped]' in html
@@ -118,7 +118,7 @@ def test_the_page_offers_the_whole_paper_reread_as_an_experimental_setting_ticke
 def test_the_page_shows_the_reread_phase_each_change_and_its_tally():
     html = PAGE.read_text(encoding="utf-8")
     assert "  rereading(ev) {" in html and "  reread(ev) {" in html
-    assert "setProgress(rereadDone, rereadTotal, " in html
+    assert "rereadTotal\n    ? rereadText()" in html
     assert '["reread", "Re-reads flagged passages"]' in html
     assert "rereadNode(item)," in html and '"Re-read with the whole paper"' in html
     assert "though it cites no line of the paper" in html  # never "settles it" on no line
@@ -143,4 +143,25 @@ def test_open_pdf_opens_its_tab_in_the_click_and_an_add_offers_ask_again():
     for label in ('button("Add its PDF", "add"', 'button("Open PDF", "open"', '"experimental")',
                   'button("Ask again", "again"'):
         assert label in html
-    assert 'if (out?.outcome === "added") addedPmids.add(pmid);' in html
+    assert 'if (out?.outcome === "added") {\n    addedPmids.add(pmid);' in html
+
+
+def test_one_bar_runs_through_judging_and_rereading_and_is_seen_full():
+    html = PAGE.read_text(encoding="utf-8")
+    # one scale for both phases: the flagged verdicts so far stand in for the re-reads to come
+    assert "judged + rereadDone, toJudge + (rereadTotal || rereadExpected)" in html
+    assert "if (rereadAsked && willReread(ev.item)) rereadExpected += 1;" in html
+    assert "setProgress(rereadDone, rereadTotal" not in html  # never back to the start
+    end = html[html.index("if (!ended) showError(DROPPED);"):html.index("const ON_EVENT")]
+    assert '$("progress-bar").value = $("progress-bar").max;' in end
+    assert "progressTimer = setTimeout(() => setProgress(null)" in end
+
+
+def test_an_add_clears_the_pmid_and_file_and_the_panel_offers_ask_again():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<button type="button" class="plain" id="add-again" hidden>Ask again</button>' in html
+    add = html[html.index("async function addPdf"):html.index("async function inboxCall")]
+    added = add[add.index('if (out?.outcome === "added") {'):]
+    assert added.index('$("add-pmid").value = "";') < added.index("}")
+    assert added.index('$("add-file").value = "";') < added.index("}")
+    assert '$("add-again").hidden = !(adding && out.outcome === "added" && answer);' in html
