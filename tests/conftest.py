@@ -23,6 +23,7 @@ from doculib.api import create_app
 from doculib.claims import Claim, Entity
 from doculib.db import rebuild
 from doculib.folders import build_paper
+from doculib.jats import parse_jats
 from doculib.judge import judge_events
 from doculib.verdict import claude_iter
 
@@ -51,6 +52,24 @@ def hits_on(*pmids: int) -> list[dict]:
 def tiny_corpus(tmp_path):
     """(papers root, db path) holding PMID111, built from REC."""
     return corpus(tmp_path, REC)
+
+
+# PMC999, full text from tests/fixtures/article.xml: 15 lines; lines 6-7 are a Results passage,
+# line 8 ("Extra methods.", Appendix A) lies outside it
+BODY_HIT = {"passage_id": "PMC999:6-7", "score": 0.5, "paper_id": "PMC999", "first": 6, "last": 7,
+            "section": "Results > MIC determination", "kind": "body"}
+
+
+@pytest.fixture
+def full_corpus(tmp_path):
+    """(papers root, db path) holding PMC999, a full-text paper."""
+    papers, db = tmp_path / "papers", tmp_path / "c.sqlite"
+    article = (Path(__file__).parent / "fixtures" / "article.xml").read_bytes()
+    build_paper(REC | {"pmid": 999, "pmcid": "PMC999"},
+                {"pmcid": "PMC999", "version": 1, "license_code": "CC BY", "is_manuscript": False,
+                 "is_retracted": False}, parse_jats(article), papers)
+    rebuild(db, papers)
+    return papers, db
 
 
 CLAIM = Claim(

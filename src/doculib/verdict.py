@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Literal
@@ -83,6 +83,7 @@ class Checked:
     verdict: Verdict
     evidence: list[int]
     dropped_lines: list[int]
+    context: list[int] | None = None  # a re-read's paper lines that settled a check
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,7 @@ def answer_record(checked: Checked, info: dict) -> dict:
     """What the decisions table stores for an answer; the batch collector stores the same."""
     return {"verdict": checked.verdict.model_dump(), "evidence": checked.evidence,
             "dropped_lines": checked.dropped_lines,
+            **({} if checked.context is None else {"context_lines": checked.context}),
             "usage": {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}}
 
 
@@ -172,12 +174,24 @@ def read_record(response: dict) -> Checked | Refusal:
     if "refused" in response:
         return Refusal(response["refused"])
     return Checked(Verdict.model_validate(response["verdict"]), response["evidence"],
-                   response["dropped_lines"])
+                   response["dropped_lines"], response.get("context_lines"))
+
+
+@dataclass(frozen=True)
+class Step:
+    """What claude_iter asks and stores for each passage: the verdict, or a re-read of it."""
+    key: Callable[[str, str, Candidate], Key]        # (model, claim sha, candidate)
+    params: Callable[[Claim, Candidate, str], dict]  # (claim, candidate, model)
+    check: Callable[[str, Claim, Candidate], Checked]
+
+
+VERDICT_STEP = Step(verdict_key, verdict_params, check)
 
 
 def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[Candidate],
                 model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
-                refresh: bool = False) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
+                refresh: bool = False, step: Step = VERDICT_STEP,
+                ) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
     """Cached verdicts first, in candidate order; then each fresh one as its call completes.
 
     None where the call failed (not cached, asked again). A fresh result is stored before it is
@@ -190,7 +204,7 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
     cs = claim_sha(claim)
     todo = []
     for c in cands:
-        hit = get(con, verdict_key(model, cs, c)) if use_cache and not refresh else None
+        hit = get(con, step.key(model, cs, c)) if use_cache and not refresh else None
         if hit is None:
             todo.append(c)
         else:
@@ -203,7 +217,7 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
         """(c, result, what to store or None, (info, cost, latency, outcome) or None)."""
         t0 = time.perf_counter()
         try:
-            text, info = call(verdict_params(claim, c, model))
+            text, info = call(step.params(claim, c, model))
             paid = (info, cost(model, info), time.perf_counter() - t0)
         except Exception:  # noqa: BLE001 - fail open: an API error keeps the passage, caches
             return c, None, None, None  # nothing and records nothing (no usage to price)
@@ -213,13 +227,13 @@ def claude_iter(con: sqlite3.Connection, call: Call, claim: Claim, cands: list[C
             return c, None, None, (*paid, "cut_off" if info["stop_reason"] == "max_tokens"
                                    else "error")
         try:
-            checked = check(text, claim, c)
+            checked = step.check(text, claim, c)
             return c, checked, answer_record(checked, info), (*paid, "answer")
         except Exception:  # noqa: BLE001 - a malformed verdict, or anything else, keeps the
             return c, None, None, (*paid, "malformed")  # passage and caches nothing
 
     def store(done: list[tuple]) -> None:
-        paid = [(verdict_key(model, cs, c), rec, p) for c, _, rec, p in done if p is not None]
+        paid = [(step.key(model, cs, c), rec, p) for c, _, rec, p in done if p is not None]
         with con:  # one transaction: a decision is never kept without the call that paid for it
             record(con, [(k, *p) for k, _, p in paid])
             rows = [(k, rec, p[2], p[1]) for k, rec, p in paid if rec is not None]
