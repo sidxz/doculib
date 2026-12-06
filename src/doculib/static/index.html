@@ -184,6 +184,7 @@ button, select, textarea { font: inherit; color: inherit; }
 #tab-supports[aria-selected="true"] { border-bottom-color: var(--supports); }
 #tab-refutes[aria-selected="true"] { border-bottom-color: var(--refutes); }
 #tab-near_misses[aria-selected="true"] { border-bottom-color: var(--near); }
+#tab-more[aria-selected="true"] { border-bottom-color: var(--muted); }
 .count { font-weight: 400; font-variant-numeric: tabular-nums; }
 .tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding-bottom: .4rem;
@@ -257,6 +258,13 @@ select, .plain {
 #panel[data-side="refutes"] { --side: var(--refutes); }
 #panel[data-side="near_misses"] { --side: var(--near); }
 #panel[data-side="unjudged"] { --side: var(--muted); }
+#panel[data-side="more"] { --side: var(--muted); }
+.wanted .sides { margin: .4rem 0 0; padding-left: 1.2rem; font-size: .875rem; color: var(--soft); }
+.wanted .actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin: .5rem 0 0;
+}
+.wanted .found { margin: .35rem 0 0; font-size: .875rem; color: var(--soft); }
+.wanted .found.bad { color: var(--refutes); }
 .paper { border-left: 3px solid var(--side); padding: 0 0 0 1rem; margin: 0 0 2rem; }
 .paper.provisional { border-left-style: dashed; border-left-color: var(--rule); }
 .paper.retracted { border-left-color: var(--retracted); }
@@ -421,6 +429,8 @@ mark {
         <button type="button" role="tab" id="tab-near_misses" data-tab="near_misses"
           aria-controls="panel" aria-selected="false" tabindex="-1">Near misses
           <span class="count"></span></button>
+        <button type="button" role="tab" id="tab-more" data-tab="more" aria-controls="panel"
+          aria-selected="false" tabindex="-1">More evidence required <span class="count"></span></button>
         <button type="button" role="tab" id="tab-unjudged" data-tab="unjudged" aria-controls="panel"
           aria-selected="false" tabindex="-1" hidden>Unjudged <span class="count"></span></button>
       </div>
@@ -472,6 +482,7 @@ const CHECKS = [
 const EMPTY_TAB = {
   supports: "No passage supports the claim.", refutes: "No passage refutes the claim.",
   near_misses: "No near misses.", unjudged: "Every passage was judged.",
+  more: "Every paper behind this answer has its full text.",
 };
 const SORTS = {
   suggested: () => 0,
@@ -505,6 +516,8 @@ let running = false, sortBy = "suggested";
 const openPapers = new Set();     // "<tab> <paper id>" groups showing every passage
 const shortPassages = new Set();  // passage ids showing the evidence only; the rest show all
 const openCited = new Set();      // passage ids showing the paper lines their re-read cites
+const pdfNotes = new Map();       // pmid -> {text, bad, url}: what Open PDF did, on its row
+const addedPmids = new Set();     // listed papers whose PDF was added since this answer
 let numbered = [];                // numbered[n - 1] = {side, item}: the summary's sources
 let summaryText = "", summaryLabel = null, summaryNote = null, summarizing = false;
 let summaryAbort = null;
@@ -521,6 +534,8 @@ function reset() {
   openPapers.clear();
   shortPassages.clear();
   openCited.clear();
+  pdfNotes.clear();
+  addedPmids.clear();
   numbered = [];
   if (summaryAbort) summaryAbort.abort();
   summaryText = "";
@@ -822,7 +837,7 @@ function renderReading() {
 function renderTabs() {
   for (const tab of tabs) {
     const key = tab.dataset.tab;
-    tab.querySelector(".count").textContent = lists[key].length;
+    tab.querySelector(".count").textContent = key === "more" ? wanted().length : lists[key].length;
     tab.hidden = key === "unjudged" && !lists.unjudged.length;
     tab.setAttribute("aria-selected", String(key === current));
     tab.tabIndex = key === current ? 0 : -1;
@@ -844,6 +859,11 @@ function keepFocus(container, build) {
 }
 
 function panelNodes() {
+  if (current === "more") {
+    const rows = wanted();
+    return rows.length ? rows.map(wantedNode)
+      : [el("p", { className: "empty" }, answer ? EMPTY_TAB.more : "Nothing here yet.")];
+  }
   const items = lists[current];
   if (items.length) return groups(sorted(items)).map((g) => paperNode(current, g));
   if (answer && !Object.values(lists).some((l) => l.length)) {
@@ -919,6 +939,7 @@ function badgesNode(item, first) {
       ? el("span", { className: "badge design", title: DESIGN_SOURCE[p.design_source] },
         DESIGN[p.design] || words(p.design))
       : null,
+    first && !p.has_fulltext ? badge("Only the abstract is in the corpus", "abstract only") : null,
     item.evidence_kind
       ? badge("Evidence kind", KIND[item.evidence_kind] || words(item.evidence_kind)) : null,
     item.strength ? badge("Strength, as the judge rates it", item.strength) : null,
@@ -971,6 +992,12 @@ function passageToggle(item, whole) {
 
 function flagNode(item) {
   if (!item.flagged) return null;
+  const reasons = flagReasons(item);
+  if (!reasons.length) return null;
+  return el("p", { className: "flag" }, `Flagged: ${reasons.join("; ")}.`);
+}
+
+function flagReasons(item) {
   const organism = typedClaim && typedClaim.organism;  // a claim naming none has nothing to check
   const named = CHECKS
     .filter(([k]) => item[k] === "not_stated" && (organism || k !== "organism_match"))
@@ -980,8 +1007,90 @@ function flagNode(item) {
   if (item.decided_by === "claude" && !(item.evidence_lines || []).length) {
     reasons.push("the judge marked no evidence sentence");
   }
-  if (!reasons.length) return null;
-  return el("p", { className: "flag" }, `Flagged: ${reasons.join("; ")}.`);
+  return reasons;
+}
+
+// ---- abstract-only papers: the "More evidence required" tab
+
+const LINK_SOURCE = {
+  pmc: "Opened its PMC page.", crossref: "Opened the publisher's PDF.",
+  sciencedirect: "Opened its PDF on ScienceDirect.", publisher: "Opened the publisher's page.",
+  doi: "Opened its DOI.", pubmed: "Opened its PubMed record.",
+};
+
+// Each abstract-only paper behind a judged support, refute or near miss, with its passages'
+// sides, in the order of the tabs and of each tab's ranking.
+function wanted() {
+  const rows = new Map();
+  for (const side of BUCKETS) {
+    for (const item of lists[side]) {
+      if (item.provisional || item.paper.has_fulltext) continue;
+      if (!rows.has(item.paper.id)) rows.set(item.paper.id, { paper: item.paper, items: [] });
+      rows.get(item.paper.id).items.push([side, item]);
+    }
+  }
+  return [...rows.values()];
+}
+
+function wantedNode({ paper, items }) {
+  const pmid = paper.pmid, note = pdfNotes.get(pmid), added = addedPmids.has(pmid);
+  const button = (text, key, onclick) => el("button",
+    { type: "button", className: "plain", "data-key": `${key} ${pmid}`, onclick }, text);
+  const side = ([s, item]) => {
+    const why = s === "near_misses" ? item.reason
+      : item.flagged ? flagReasons(item).join("; ") : "";
+    const word = BUCKET_WORD[s];
+    return el("li", {}, word[0].toUpperCase() + word.slice(1) + (why ? `: ${why}` : ""));
+  };
+  return el("article", { className: "paper wanted" },
+    paperLines({ paper, passage_id: paper.id }),
+    el("ul", { className: "sides" }, items.map(side)),
+    el("p", { className: "actions" },
+      button("Add its PDF", "add", () => addFor(pmid)),
+      button("Open PDF", "open", () => openPdf(pmid)),
+      el("span", { className: "tag" }, "experimental"),
+      added ? button("Ask again", "again", () => { if (!running && answer) ask(answer.claim); })
+        : null),
+    added ? el("p", { className: "found" }, "Added.")
+      : note ? el("p", { className: "found" + (note.bad ? " bad" : "") }, note.text,
+        note.bad && note.url ? [" ", outLink(note.url, "Open it", "pdf " + pmid)] : null)
+        : null,
+  );
+}
+
+function addFor(pmid) {  // "Add a paper", opened with this PMID entered and checked
+  const box = $("add-pmid");
+  $("add-paper").open = true;
+  box.value = String(pmid);
+  box.dispatchEvent(new Event("input"));  // the last paper's answer no longer applies
+  $("add-check").click();
+  $("add-paper").scrollIntoView({ block: "nearest" });
+}
+
+// The PDF opens in a tab of its own, where the reader's own access applies; a page cannot fetch
+// it from the publisher itself. The reader then drops it on "Add a paper", opened for them.
+async function openPdf(pmid) {
+  const tab = window.open("", "_blank");  // in the click itself: one opened after an await is a blocked popup
+  addFor(pmid);
+  pdfNotes.set(pmid, { text: "Finding the PDF.", bad: false });
+  render();
+  try {
+    const r = await fetch(`/papers/${pmid}/pdf-link`);
+    if (!r.ok) throw new Error(await replyDetail(r));
+    const link = await r.json();
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = link.url;
+    }
+    pdfNotes.set(pmid, { text: tab ? LINK_SOURCE[link.source] : "The browser blocked the new tab.",
+      bad: !tab, url: link.url });
+  } catch (e) {
+    console.error(e);
+    if (tab) tab.close();
+    pdfNotes.set(pmid, { text: e instanceof TypeError ? "The server could not be reached."
+      : e.message, bad: true });
+  }
+  render();
 }
 
 // What a re-read with the whole paper changed, and the paper's lines it cites.
@@ -1582,6 +1691,8 @@ async function addPdf(pmid, file) {
     busy(false);
   }
   stepsEnd(out?.outcome === "added");
+  if (out?.outcome === "added") addedPmids.add(pmid);
+  render();  // a listed paper's row now offers Ask again
   if (out) showAnswer(out, pmid, true);
   else showAdd(failure, { tone: "bad", title: addTitle });
 }

@@ -122,3 +122,25 @@ def test_the_page_shows_the_reread_phase_each_change_and_its_tally():
     assert '["reread", "Re-reads flagged passages"]' in html
     assert "rereadNode(item)," in html and '"Re-read with the whole paper"' in html
     assert "though it cites no line of the paper" in html  # never "settles it" on no line
+
+
+def test_the_page_lists_abstract_only_papers_after_the_near_misses():
+    html = PAGE.read_text(encoding="utf-8")
+    assert (html.index('id="tab-near_misses"') < html.index('id="tab-more" data-tab="more"')
+            < html.index('id="tab-unjudged"'))
+    assert ">More evidence required <span" in html
+    assert 'more: "Every paper behind this answer has its full text."' in html
+    assert "item.provisional || item.paper.has_fulltext" in html  # judged items, abstract only
+    assert '"abstract only")' in html  # the badge on a card
+
+
+def test_open_pdf_opens_its_tab_in_the_click_and_an_add_offers_ask_again():
+    html = PAGE.read_text(encoding="utf-8")
+    open_pdf = html[html.index("async function openPdf"):]
+    open_pdf = open_pdf[:open_pdf.index("\n}\n")]
+    assert open_pdf.index('window.open("", "_blank")') < open_pdf.index("await fetch(")
+    assert "fetch(`/papers/${pmid}/pdf-link`)" in open_pdf and "addFor(pmid)" in open_pdf
+    for label in ('button("Add its PDF", "add"', 'button("Open PDF", "open"', '"experimental")',
+                  'button("Ask again", "again"'):
+        assert label in html
+    assert 'if (out?.outcome === "added") addedPmids.add(pmid);' in html

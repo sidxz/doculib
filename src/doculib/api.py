@@ -1,5 +1,6 @@
 """GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize;
-GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the user's own PDFs)."""
+GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the user's own PDFs);
+GET /papers/{pmid}/pdf-link (where to find a PDF)."""
 
 import json
 import logging
@@ -23,6 +24,7 @@ from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
+from doculib import links
 from doculib.claims import ClaimError
 from doculib.config import (
     CLAIM_MODEL,
@@ -360,6 +362,19 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 events.put(None)
         threading.Thread(target=run, daemon=True).start()
         return StreamingResponse(iter(events.get, None), media_type="application/x-ndjson")
+
+    @app.get("/papers/{pmid}/pdf-link")
+    def pdf_link_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
+        """Where paper `pmid`'s PDF can be found, for the reader's browser to open with their own
+        access; doculib downloads nothing."""
+        con = connect(db_path)
+        try:
+            found = links.pdf_link(con, web(), pmid)
+        finally:
+            con.close()
+        if found is None:
+            raise HTTPException(404, f"no paper with PMID {pmid} in the corpus")
+        return found
 
     @app.delete("/papers/{pmid}/pdf")
     def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:

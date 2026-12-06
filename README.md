@@ -82,6 +82,12 @@ paper lines settled it. The stream sends `rereading` (papers, passages) and then
 line per passage; `counts.reread` tallies the outcomes. Off unless asked; the page's Settings
 tick it under Experimental by default.
 
+`GET /papers/{pmid}/pdf-link` says where a paper's PDF may be found, for the reader's own
+browser to open with their own access: its PMC page, a PDF link from Crossref, ScienceDirect's
+PDF, PubMed's publisher link, its DOI or its PubMed record, the first that answers. doculib
+downloads nothing from a publisher. The page lists the abstract-only papers behind an answer
+under More evidence required, each with Add its PDF and an experimental Open PDF.
+
 To try another model as the judge against the stored Opus verdicts of the experiment
 (`--effort` sets its reasoning effort; `judge` starts no further claim once it has spent
 `--max-usd`, $10 by default; `compare` writes its table to `data/experiment/`):
