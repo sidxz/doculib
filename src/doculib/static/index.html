@@ -52,11 +52,76 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 .settings .help { margin: .5rem 0 0; }
 #add-paper summary { right: 6.5rem; }  /* beside Settings */
-#add-status { margin: .6rem 0 0; }
+.add-card {
+  max-width: 40rem; margin-top: .6rem; padding: 1rem 1.1rem 1.1rem; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 4px;
+}
+.add-card .help { margin: 0 0 .9rem; }
+.add-card .field { display: block; font-weight: 600; margin-bottom: .3rem; }
+.add-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; }
+#add-pmid {  /* the claim box's underline, at the size of a number */
+  width: 11rem; padding: .35rem .55rem; font: 1.05rem var(--sans); font-variant-numeric: tabular-nums;
+  color: inherit; background: var(--surface); border: 1px solid var(--rule);
+  border-bottom: 2px solid var(--ink); border-radius: 4px 4px 0 0;
+}
+#add-pmid::placeholder { color: var(--muted); }
+.drop {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: .2rem 1rem; margin: 1rem 0; padding: 1.1rem 1.2rem; cursor: pointer;
+  color: var(--soft); background: var(--paper); border: 1px dashed var(--muted); border-radius: 4px;
+}
+.drop:hover, .drop.over { color: var(--ink); border-color: var(--ink); }
+.drop.over { border-style: solid; }
+.drop:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.drop.has-file { color: var(--ink); border-style: solid; border-color: var(--rule); }
+#add-file-name { font-weight: 600; overflow-wrap: anywhere; }
+#add-file-size { color: var(--muted); font-variant-numeric: tabular-nums; }
+#add-force-label { color: var(--soft); }
+/* the steps of an add, as the server reports them: the one moment of motion in the panel */
+#add-steps {
+  list-style: none; margin: 1.1rem 0 0; padding: 0; font-size: .875rem; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#add-steps li {
+  display: grid; grid-template-columns: 1.2rem minmax(0, 1fr) auto; align-items: center;
+  column-gap: .5rem; padding: .15rem 0;
+}
+#add-steps li::before { content: "\25CB"; text-align: center; }
+#add-steps .done { color: var(--soft); }
+#add-steps .done::before { content: "\2713"; color: var(--supports); font-weight: 700; }
+#add-steps .now { color: var(--ink); font-weight: 600; }
+#add-steps .now::before { content: "\25CF"; }
+#add-steps .stopped { color: var(--refutes); font-weight: 600; }
+#add-steps .stopped::before { content: "\2715"; }
+#add-steps .bar {
+  grid-column: 2 / 4; position: relative; height: 3px; margin: .3rem 0 .2rem; overflow: hidden;
+  background: var(--chip); border-radius: 999px;
+}
+#add-steps .bar::after {
+  content: ""; position: absolute; inset: 0; width: 30%; background: var(--ink);
+  border-radius: inherit; animation: add-slide 1.5s ease-in-out infinite;
+}
+@keyframes add-slide { from { transform: translateX(-100%); } to { transform: translateX(335%); } }
+@media (prefers-reduced-motion: reduce) {
+  #add-steps .bar::after { animation: none; width: 100%; opacity: .35; }
+}
+#add-result { margin-top: 1rem; }
+#add-badge {
+  display: inline-block; padding: .05rem .5rem; font-size: .8125rem; font-weight: 600;
+  color: var(--soft); background: var(--chip); border-radius: 999px;
+}
+#add-badge.ok { color: var(--supports); background: color-mix(in srgb, var(--supports) 13%, var(--surface)); }
+#add-badge.bad { color: var(--refutes); background: color-mix(in srgb, var(--refutes) 11%, var(--surface)); }
+#add-paper-title { margin: .4rem 0 0; font: 1.15rem/1.35 var(--serif); }
+#add-status { margin: .3rem 0 0; color: var(--soft); }
+#add-status:empty { display: none; }
 #add-status.bad { color: var(--refutes); font-weight: 600; }
-#add-lines { margin: .3rem 0 0; font-size: .8125rem; color: var(--soft); }
+#add-lines {
+  margin: .5rem 0 0; padding: .5rem .75rem; list-style: none; font-size: .8125rem;
+  color: var(--soft); background: var(--paper); border-left: 2px solid var(--rule);
+}
 #add-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }  /* a paragraph each */
-#add-remove { margin-top: .4rem; }
+#add-remove { margin-top: .75rem; }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
 #claim {
@@ -273,21 +338,33 @@ mark {
     </details>
     <details class="settings" id="add-paper">
       <summary class="plain">Add a paper</summary>
-      <p class="help">Your own PDF of a TB paper, by its PMID. It joins your personal edition
-        only, and Remove takes it out again.</p>
-      <div class="grid">
-      <label for="add-pmid">PMID</label>
-      <span><input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
-        <button type="button" class="plain" id="add-check">Check</button></span>
-      <label for="add-file">PDF</label>
-      <input type="file" id="add-file" accept="application/pdf,.pdf">
-      <span></span>
-      <span><button type="button" class="plain" id="add-go">Add</button>
-        <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label></span>
+      <div class="add-card">
+        <p class="help">A TB paper you have as a PDF, found by its PMID. It joins your personal
+          edition only, and Remove takes it out again.</p>
+        <label class="field" for="add-pmid">PMID</label>
+        <div class="add-row">
+          <input id="add-pmid" inputmode="numeric" autocomplete="off" placeholder="26045430">
+          <button type="button" class="plain" id="add-check">Check</button>
+        </div>
+        <label class="drop" id="add-drop" for="add-file">
+          <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
+          <span id="add-file-none">Drop the PDF here, or <u>choose a file</u></span>
+          <span id="add-file-name" hidden></span>
+          <span id="add-file-size" hidden></span>
+        </label>
+        <div class="add-row">
+          <button type="button" class="go" id="add-go">Add paper</button>
+          <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label>
+        </div>
+        <ol id="add-steps" hidden></ol>
+        <div id="add-result" role="status">
+          <span id="add-badge" hidden></span>
+          <p id="add-paper-title" hidden></p>
+          <p id="add-status"></p>
+        </div>
+        <ul id="add-lines" hidden></ul>
+        <button type="button" class="plain" id="add-remove" hidden>Remove</button>
       </div>
-      <p id="add-status" role="status"></p>
-      <ul id="add-lines" hidden></ul>
-      <button type="button" class="plain" id="add-remove" hidden>Remove</button>
     </details>
   </header>
 
@@ -1296,37 +1373,38 @@ summarizeButton.addEventListener("click", summarize);
 
 // ---- adding a paper from the user's own PDF, and removing it
 
-const ADD = {
-  added: (r) => `Added: ${r.title} (${r.was_abstract ? "was abstract only" : "new to the corpus"};`
-    + ` now ${plural(r.lines, "line", "lines")}, ${plural(r.passages, "passage", "passages")}).`
-    + missing(r.ranking),
-  already_full_text: (r) => `We already have the full text of PMID ${r.pmid}`
-    + ` (${r.source === "pdf" ? "from your PDF" : "from PMC"}).`,
-  not_tb: (r) => `PMID ${r.pmid} does not look like a TB paper: ${r.title}`
-    + " Tick Add anyway to add it.",
-  mismatch: (r) => `This PDF does not look like PMID ${r.pmid} (${r.title}). Its first pages`
-    + " read as below. If it is that paper, tick Add anyway.",
-  unknown_pmid: (r) => `PubMed does not know PMID ${r.pmid}.`,
-  unreadable: (r) => `The PDF could not be read: ${r.reason}.`,
-  no_text: () => "Too little text could be read from this PDF (a scan?).",
-  removed: (r) => `Removed. PMID ${r.pmid} is `
-    + (r.now === "abstract" ? "back to its abstract" : "gone from the corpus")
-    + "; your PDF is kept.",
+const STEP_LABEL = {  // inbox.STEPS as the page names them, after the upload
+  upload: "Sending the PDF",
+  pubmed: "PubMed record",
+  read: "Reading the PDF",
+  match: "Checking it is this paper",
+  index: "Indexing passages",
+  ranking: "Citation count and study design",
 };
-const CHECK = {  // what Check says, before a PDF is chosen
-  already_full_text: (r) => `We already have the full text of PMID ${r.pmid}`
-    + ` (${r.source === "pdf" ? "from your PDF" : "from PMC"}): ${r.title}`,
-  abstract_only: (r) => `We have only the abstract of PMID ${r.pmid}: ${r.title}`
-    + " Add its PDF for the full text.",
-  new: (r) => `PMID ${r.pmid} is not in the corpus yet: ${r.title}`
-    + " Adding its PDF adds it as a new paper.",
-  not_tb: (r) => `PMID ${r.pmid} does not look like a TB paper: ${r.title}`
-    + " Its PDF can still be added: choose it, Add, then tick Add anyway.",
-  unknown_pmid: ADD.unknown_pmid,
+const MAX_PDF_MB = 100;
+const SAY = {  // outcome -> [label, tone, text]; the paper's title is shown above the text
+  added: (r) => ["Added", "ok", `${r.was_abstract ? "Was abstract only" : "New to the corpus"};`
+    + ` now ${plural(r.lines, "line", "lines")} in ${plural(r.passages, "passage", "passages")}.`
+    + missing(r.ranking)],
+  already_full_text: (r) => ["Full text", "ok", "We already have the full text, "
+    + `${r.source === "pdf" ? "from your PDF" : "from PMC"}.`],
+  abstract_only: () => ["Abstract only", "", "We have only its abstract. Add its PDF for the"
+    + " full text."],
+  new: () => ["Not in the corpus", "", "Adding its PDF adds it as a new paper."],
+  not_tb: (r, adding) => ["Not TB", "bad", "This does not look like a TB paper. " + (adding
+    ? "Tick Add anyway to add it." : "Its PDF can still be added: Add, then tick Add anyway.")],
+  mismatch: () => ["Wrong PDF?", "bad", "This PDF does not look like the paper above. Its first"
+    + " pages read as below. If it is that paper, tick Add anyway."],
+  unknown_pmid: (r) => ["Unknown PMID", "bad", `PubMed does not know PMID ${r.pmid}.`],
+  unreadable: (r) => ["Unreadable", "bad", `The PDF could not be read: ${r.reason}.`],
+  no_text: () => ["No text", "bad", "Too little text could be read from this PDF (a scan?)."],
+  removed: (r) => ["Removed", "", r.now === "abstract" ? "Back to its abstract; your PDF is kept."
+    : "Gone from the corpus; your PDF is kept."],
 };
-let addPmid = null;  // the paper the Remove button takes out
+let addPmid = null, addTitle = "";  // the paper Remove takes out; the title of the PMID entered
 let refusal = null;  // the refusal ("not_tb" or "mismatch") the Add anyway tick is shown for
 const anyway = new Set();  // refusals ticked so far for this PMID and file; each covers only itself
+let run = null;  // the add under way: when each step started and ended, which is current
 
 function missing(ranking) {  // iCite has no count yet for a paper out this week
   const gaps = [ranking.citations ? "" : "citation count", ranking.design ? "" : "study design"]
@@ -1339,10 +1417,13 @@ function pmidOf() {  // "PMID 26045430" or " 26045430 " -> 26045430; null if it 
   return /^[1-9]\d*$/.test(v) ? Number(v) : null;
 }
 
-function showAdd(text, { lines = [], refuse = null, remove = null, bad = false } = {}) {
-  const status = $("add-status");  // a live region: written only when it changes
+function showAdd(text, { label = "", tone = "", title = "", lines = [], refuse = null,
+  remove = null } = {}) {
+  Object.assign($("add-badge"), { textContent: label, className: tone, hidden: !label });
+  Object.assign($("add-paper-title"), { textContent: title, hidden: !title });
+  const status = $("add-status");
   if (status.textContent !== text) status.textContent = text;
-  status.className = bad ? "bad" : "";
+  status.className = tone === "bad" && !label ? "bad" : "";  // with a label, the label says it
   $("add-lines").replaceChildren(...lines.map((x) => el("li", {}, x)));
   $("add-lines").hidden = !lines.length;
   $("add-force-label").hidden = !refuse;
@@ -1352,55 +1433,164 @@ function showAdd(text, { lines = [], refuse = null, remove = null, bad = false }
   $("add-remove").hidden = remove === null;
 }
 
-async function inboxCall(method, pmid, body) {
-  if (method === "PUT" && $("add-force").checked && refusal) anyway.add(refusal);
+function showAnswer(out, pmid, adding) {  // a server answer to Check, Add or Remove
+  if (out.title) addTitle = out.title;
+  const [label, tone, text] = SAY[out.outcome](out, adding);
+  showAdd(text, {
+    label, tone, title: out.outcome === "unknown_pmid" ? "" : addTitle,
+    lines: out.first_lines || [],
+    refuse: adding && ["not_tb", "mismatch"].includes(out.outcome) ? out.outcome : null,
+    remove: out.outcome === "added" || (out.outcome === "already_full_text" && out.removable)
+      ? pmid : null,
+  });
+  if (!refusal) anyway.clear();  // a new paper starts with nothing ticked
+}
+
+function drawSteps() {
+  $("add-steps").hidden = false;
+  $("add-steps").replaceChildren(...Object.keys(STEP_LABEL).map((name) => {
+    const t = run.times[name];
+    const state = !t ? "" : name !== run.now ? "done" : run.stopped ? "stopped" : "now";
+    return el("li", { className: state }, el("span", {}, STEP_LABEL[name]),
+      el("span", {}, t ? secs((t[1] ?? performance.now()) - t[0]) : ""),
+      state === "now" ? el("span", { className: "bar" }) : null);
+  }));
+}
+
+function stepTo(name) {  // `name` starts; the current step is done
+  const t = performance.now();
+  if (run.now) run.times[run.now][1] = t;
+  run.times[name] = [t, null];
+  run.now = name;
+  drawSteps();
+}
+
+function stepsEnd(finished) {  // every step done, or the current one stopped the add
+  clearInterval(run.timer);
+  run.times[run.now][1] = performance.now();
+  if (finished) run.now = null;
+  else run.stopped = true;
+  drawSteps();
+  if (Object.keys(run.times).length === 1) $("add-steps").hidden = true;  // answered before any step
+}
+
+function busy(on) {
+  for (const id of ["add-go", "add-check", "add-remove"]) $(id).disabled = on;
+}
+
+async function addPdf(pmid, file) {
+  if ($("add-force").checked && refusal) anyway.add(refusal);
   const params = new URLSearchParams();
   for (const x of anyway) params.append("anyway", x);
-  $("add-go").disabled = $("add-remove").disabled = $("add-check").disabled = true;
-  showAdd({ PUT: "reading the PDF", DELETE: "removing", GET: "checking" }[method]);
+  busy(true);
+  clearInterval(run?.timer);
+  run = { times: {}, now: null, stopped: false, timer: setInterval(drawSteps, 200) };
+  stepTo("upload");
+  showAdd(STEP_LABEL.upload, { title: addTitle });
+  let out = null, failure = null;
   try {
-    const r = await fetch(`/papers/${pmid}/pdf` + (method === "PUT" ? `?${params}` : ""),
-      method === "PUT" ? { method: "PUT", headers: { "content-type": "application/pdf" }, body }
-        : { method });
+    const r = await fetch(`/papers/${pmid}/pdf/stream?${params}`,
+      { method: "PUT", headers: { "content-type": "application/pdf" }, body: file });
     if (!r.ok) {
-      showAdd(await replyDetail(r), { bad: true });
-      return;
+      failure = await replyDetail(r);
+    } else {
+      await readLines(r, (ev) => {
+        if (ev.event === "step") {
+          stepTo(ev.step);
+          showAdd(STEP_LABEL[ev.step], { title: addTitle });
+        } else if (ev.event === "done") {
+          out = ev;
+        } else if (ev.event === "error") {
+          failure = ev.detail;
+        }
+      });
+      if (!out && !failure) failure = "The connection dropped before the add was done. Check the PMID to see where it got to.";
     }
-    const out = await r.json();
-    showAdd((method === "GET" ? CHECK : ADD)[out.outcome](out), {
-      lines: out.first_lines || [],
-      refuse: method === "PUT" && ["not_tb", "mismatch"].includes(out.outcome) ? out.outcome : null,
-      remove: out.outcome === "added" || (out.outcome === "already_full_text" && out.removable)
-        ? pmid : null,
-      bad: ["not_tb", "mismatch", "unknown_pmid", "unreadable", "no_text"].includes(out.outcome),
-    });
-    if (!refusal) anyway.clear();  // a new paper starts with nothing ticked
   } catch (e) {
     console.error(e);
-    showAdd("The server could not be reached.", { bad: true });
+    failure = "The server could not be reached.";
   } finally {
-    $("add-go").disabled = $("add-remove").disabled = $("add-check").disabled = false;
+    busy(false);
   }
+  stepsEnd(out?.outcome === "added");
+  if (out) showAnswer(out, pmid, true);
+  else showAdd(failure, { tone: "bad", title: addTitle });
+}
+
+async function inboxCall(method, pmid) {  // Check (GET) and Remove (DELETE)
+  busy(true);
+  $("add-steps").hidden = true;
+  showAdd(method === "GET" ? "Checking" : "Removing", { title: addTitle });
+  try {
+    const r = await fetch(`/papers/${pmid}/pdf`, { method });
+    if (r.ok) showAnswer(await r.json(), pmid, false);
+    else showAdd(await replyDetail(r), { tone: "bad" });
+  } catch (e) {
+    console.error(e);
+    showAdd("The server could not be reached.", { tone: "bad" });
+  } finally {
+    busy(false);
+  }
+}
+
+function showFile() {
+  const f = $("add-file").files[0];
+  $("add-drop").classList.toggle("has-file", Boolean(f));
+  $("add-file-none").hidden = Boolean(f);
+  Object.assign($("add-file-name"), { textContent: f ? f.name : "", hidden: !f });
+  Object.assign($("add-file-size"), { textContent: f ? `${(f.size / 2 ** 20).toFixed(1)} MB` : "", hidden: !f });
 }
 
 $("add-go").addEventListener("click", () => {
   const pmid = pmidOf(), file = $("add-file").files[0];
-  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { bad: true });
-  else if (!file) showAdd("Choose the PDF.", { bad: true });
-  else inboxCall("PUT", pmid, file);
+  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { tone: "bad" });
+  else if (!file) showAdd("Choose the PDF, or drop it in the box.", { tone: "bad" });
+  else if (file.size > MAX_PDF_MB * 2 ** 20) {
+    showAdd(`This PDF is over ${MAX_PDF_MB} MB, the limit.`, { tone: "bad" });
+  } else addPdf(pmid, file);
 });
 $("add-check").addEventListener("click", () => {
   const pmid = pmidOf();
-  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { bad: true });
+  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { tone: "bad" });
   else inboxCall("GET", pmid);
+});
+$("add-pmid").addEventListener("keydown", (e) => {  // Enter in the PMID box checks it
+  if (e.key === "Enter") $("add-check").click();
 });
 $("add-remove").addEventListener("click", () => {
   if (addPmid !== null) inboxCall("DELETE", addPmid);
 });
-for (const id of ["add-pmid", "add-file"]) {  // a new paper or file: the last answer no longer applies
-  $(id).addEventListener("input", () => {
+$("add-pmid").addEventListener("input", () => {  // another paper: the last answer no longer applies
+  anyway.clear();
+  addTitle = "";
+  $("add-steps").hidden = true;
+  showAdd("");
+});
+$("add-file").addEventListener("input", () => {  // another file: only a refusal of the last one goes
+  showFile();
+  if (refusal) {
     anyway.clear();
-    showAdd("");
+    $("add-steps").hidden = true;
+    showAdd("", { title: addTitle });
+  }
+});
+const drop = $("add-drop");
+for (const type of ["dragenter", "dragover"]) {
+  drop.addEventListener(type, (e) => {
+    e.preventDefault();
+    drop.classList.add("over");
+  });
+}
+for (const type of ["dragleave", "drop"]) drop.addEventListener(type, () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (!e.dataTransfer.files.length) return;
+  $("add-file").files = e.dataTransfer.files;
+  $("add-file").dispatchEvent(new Event("input", { bubbles: true }));
+});
+for (const type of ["dragover", "drop"]) {  // a PDF dropped beside the box must not replace the page
+  window.addEventListener(type, (e) => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
   });
 }
 

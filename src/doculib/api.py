@@ -1,8 +1,9 @@
 """GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize;
-PUT and DELETE /papers/{pmid}/pdf (the user's own PDFs)."""
+GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the user's own PDFs)."""
 
 import json
 import logging
+import queue
 import re
 import sqlite3
 import threading
@@ -310,12 +311,10 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
         finally:
             con.close()
 
-    @app.put("/papers/{pmid}/pdf")
-    async def add_pdf_endpoint(
-            pmid: Annotated[int, PathParam(ge=1)], request: Request,
-            anyway: Annotated[list[Literal["not_tb", "mismatch"]], Query()] = []) -> dict:  # noqa: B006 - FastAPI copies it
-        """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
-        user ticked "Add anyway" for."""
+    async def adding(pmid: int, request: Request, anyway: list[str],
+                     step: Callable[[str], None] = lambda name: None) -> Callable[[], dict]:
+        """The add, ready to run: the body read here (at most MAX_PDF_BYTES), the work for
+        one_at_a_time."""
         body = bytearray()
         async for chunk in request.stream():
             body += chunk
@@ -323,9 +322,41 @@ def create_app(search_fn: Search | None = None, db_path: Path = DB, root: Path =
                 raise HTTPException(413, f"the PDF is larger than {MAX_PDF_BYTES // 2**20} MB")
         kw = await run_in_threadpool(inboxing)
         read = read_pdf or pdf_inbox.read_pdf
-        return await run_in_threadpool(one_at_a_time, lambda con: pdf_inbox.add_pdf(
+        return lambda: one_at_a_time(lambda con: pdf_inbox.add_pdf(
             pmid, bytes(body), anyway=frozenset(anyway), con=con, http=real["http"], read=read,
-            **kw))
+            step=step, **kw))
+
+    Anyway = Annotated[list[Literal["not_tb", "mismatch"]], Query()]
+
+    @app.put("/papers/{pmid}/pdf")
+    async def add_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], request: Request,
+                               anyway: Anyway = []) -> dict:  # noqa: B006 - FastAPI copies it
+        """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
+        user ticked "Add anyway" for."""
+        return await run_in_threadpool(await adding(pmid, request, anyway))
+
+    @app.put("/papers/{pmid}/pdf/stream")
+    async def add_pdf_stream(pmid: Annotated[int, PathParam(ge=1)], request: Request,
+                             anyway: Anyway = []) -> StreamingResponse:  # noqa: B006
+        """As PUT /papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),
+        then `done` with the answer, or `error` with a status and a detail. The add runs to the
+        end even if the reader leaves."""
+        events: queue.Queue[str | None] = queue.Queue()
+        work = await adding(pmid, request, anyway,
+                            step=lambda name: events.put(_line(event="step", step=name)))
+
+        def run() -> None:
+            try:
+                events.put(_line(event="done", **work()))
+            except HTTPException as e:
+                events.put(_line(event="error", status=e.status_code, detail=e.detail))
+            except Exception:  # the contract's last line; the cause goes to the log
+                log.exception("add pdf stream")
+                events.put(_line(event="error", status=500, detail="internal error; see the server log"))
+            finally:
+                events.put(None)
+        threading.Thread(target=run, daemon=True).start()
+        return StreamingResponse(iter(events.get, None), media_type="application/x-ndjson")
 
     @app.delete("/papers/{pmid}/pdf")
     def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:

@@ -311,11 +311,16 @@ def check_pmid(pmid: int, *, con: sqlite3.Connection, http: httpx.Client) -> dic
     return {"outcome": "new" if is_tb(rec) else "not_tb", "pmid": pmid, "title": rec["title"]}
 
 
+STEPS = ("pubmed", "read", "match", "index", "ranking")  # add_pdf's steps, in order
+
+
 def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
             con: sqlite3.Connection, http: httpx.Client, indexer: Indexer,
-            read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX) -> dict:
+            read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX,
+            step: Callable[[str], None] = lambda name: None) -> dict:
     """Add the paper PMID `pmid` from the user's PDF, or say why not. `anyway` names the
-    refusals the user ticked "Add anyway" for, each on its own: "not_tb" and "mismatch"."""
+    refusals the user ticked "Add anyway" for, each on its own: "not_tb" and "mismatch".
+    `step(name)` is called as each of STEPS starts, for a page that shows progress."""
     if not pdf.startswith(b"%PDF"):
         raise InboxError(415, "the file is not a PDF")
     row = con.execute("SELECT id, has_fulltext, source FROM documents WHERE pmid = ?",
@@ -325,12 +330,14 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
             indexer(con, row[0], root)
         return {"outcome": "already_full_text", "pmid": pmid, "id": row[0], "source": row[2],
                 "removable": row[2] == "pdf"}
+    step("pubmed")
     rec = _record(http, pmid)
     if rec is None:
         return {"outcome": "unknown_pmid", "pmid": pmid}
     if row is None and not is_tb(rec) and "not_tb" not in anyway:
         return {"outcome": "not_tb", "pmid": pmid, "title": rec["title"]}
 
+    step("read")
     inbox.mkdir(parents=True, exist_ok=True)
     pending = inbox / f"{pmid}.pending.pdf"  # kept as <pmid>.pdf only if the paper is added
     pending.write_bytes(pdf)
@@ -342,6 +349,7 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
         blocks = to_blocks(items, rec)
         if body_words(blocks) < MIN_BODY_WORDS:
             return {"outcome": "no_text", "pmid": pmid}
+        step("match")
         text = first_pages(items)
         if "mismatch" not in anyway and not matches(rec, text):
             return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
@@ -349,12 +357,14 @@ def add_pdf(pmid: int, pdf: bytes, *, anyway: frozenset[str] = frozenset(),
         pending.replace(inbox / f"{pmid}.pdf")
     finally:
         pending.unlink(missing_ok=True)
+    step("index")
     (inbox / f"{pmid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     pid = build_pdf_paper(rec, blocks, {"pdf_sha256": hashlib.sha256(pdf).hexdigest(),
                                         "added_at": datetime.now(UTC).isoformat(),
                                         "was_abstract": row is not None}, root)
     n = put_paper(con, pid, root)
     indexer(con, pid, root)
+    step("ranking")
     return {"outcome": "added", "pmid": pmid, "id": pid, "title": rec["title"],
             "was_abstract": row is not None, "lines": read_meta(pid, root)["n_lines"],
             "passages": n, "ranking": _ranking(con, http, pmid, root)}

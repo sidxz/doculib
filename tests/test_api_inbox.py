@@ -13,7 +13,7 @@ from test_index import PMC, dense, sparse
 from doculib.api import create_app
 from doculib.db import connect, rebuild
 from doculib.folders import build_paper, read_meta
-from doculib.inbox import Unreadable
+from doculib.inbox import STEPS, Unreadable
 from doculib.index import ensure_collection, index_passages, prune
 from doculib.jats import parse_jats
 
@@ -312,3 +312,19 @@ def test_a_pmid_can_be_checked_before_a_pdf_is_chosen(world):
     down = world["make"](http=web(down=("pubmed",)))
     assert check(111, down)["outcome"] == "already_full_text"
     assert down.get("/papers/444/pdf").status_code == 502
+
+
+def test_the_stream_reports_each_step_then_the_answer(world):
+    app = world["make"]()
+
+    def stream(pmid, body=PDF):
+        r = app.put(f"/papers/{pmid}/pdf/stream", content=body,
+                    headers={"content-type": "application/pdf"})
+        return [json.loads(x) for x in r.text.splitlines()]
+    added = stream(111)
+    assert [e["step"] for e in added if e["event"] == "step"] == list(STEPS)
+    assert added[-1]["event"] == "done" and added[-1]["outcome"] == "added"
+    refused = stream(555)  # stops after the PubMed step
+    assert [e.get("step") for e in refused] == ["pubmed", None] and refused[-1]["outcome"] == "not_tb"
+    assert stream(444, b"PK not a pdf") == [
+        {"event": "error", "status": 415, "detail": "the file is not a PDF"}]

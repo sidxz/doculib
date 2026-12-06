@@ -93,6 +93,7 @@ def test_the_page_adds_and_removes_a_paper():
                  'id="add-status"', 'id="add-remove"', 'accept="application/pdf,.pdf"'):
         assert hook in html
     assert "`/papers/${pmid}/pdf`" in html and 'params.append("anyway", x)' in html
+    assert "/pdf/stream?${params}" in html and 'id="add-steps"' in html
     assert 'method: "PUT", headers: { "content-type": "application/pdf" }' in html
     assert 'inboxCall("DELETE", addPmid)' in html and 'inboxCall("GET", pmid)' in html
     assert '<button type="button" class="plain" id="add-check">Check</button>' in html
