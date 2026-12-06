@@ -56,10 +56,13 @@ def test_response_is_a_document(tmp_path):
 
 
 def test_no_sqlite_left():
+    """Only the one-time move and its tests read SQLite."""
     word = "sqlite" + str(3)  # spelled apart, so a grep of the tests and their .pyc finds nothing
-    src = Path(__file__).parents[1] / "src" / "doculib"
-    assert [p.name for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-            and p.name != "migrate.py" and word in p.read_text(errors="ignore")] == []
+    top = Path(__file__).parents[1]
+    assert [p.name for d in (top / "src" / "doculib", top / "tests") for p in d.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts
+            and p.name not in ("migrate.py", "test_migrate.py")
+            and word in p.read_text(errors="ignore")] == []
 
 
 def test_a_corpus_rebuild_keeps_the_decisions(tiny_corpus):
