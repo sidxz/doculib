@@ -2,14 +2,16 @@
 # Nightly backup of what cannot be rebuilt: the four Mongo collections and data/ minus raw/ and papers/.
 # Usage: scripts/backup.sh [DEST]   (default /data-1/doculib-backups)
 set -euo pipefail
+PATH=/usr/local/bin:/usr/bin:/bin   # cron's PATH is minimal; docker is in /usr/local/bin
 
 DEST=${1:-/data-1/doculib-backups}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DAY=$(date +%F)
 TMP=$DEST/.tmp-$DAY-$$
 
-fail() { echo "backup failed: $1" >&2; exit 1; }
+fail() { echo "$(date -Is) backup failed: $1" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
+trap 'fail "line $LINENO"' ERR
 trap 'exit 1' INT TERM
 
 mkdir -p "$TMP" || fail "cannot create $TMP"
@@ -30,8 +32,14 @@ docker exec doculib-mongo sh -c '
 
 tar -C "$ROOT" --exclude=data/raw --exclude=data/papers -czf "$TMP/data.tar.gz" data || fail "tar of data/"
 
-rm -rf "$DEST/$DAY"
-mv "$TMP" "$DEST/$DAY" || fail "cannot move into $DEST/$DAY"
+# Set an earlier run of the same day aside, move the new folder in, then drop the old one.
+OLD=$DEST/.old-$DAY-$$
+if [ -e "$DEST/$DAY" ]; then mv "$DEST/$DAY" "$OLD" || fail "cannot set aside $DEST/$DAY"; fi
+if ! mv "$TMP" "$DEST/$DAY"; then
+  [ ! -e "$OLD" ] || mv "$OLD" "$DEST/$DAY" || true
+  fail "cannot move into $DEST/$DAY"
+fi
+rm -rf "$OLD"
 
 # Keep the newest 14 dated folders; nothing else in DEST is touched.
 find "$DEST" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
