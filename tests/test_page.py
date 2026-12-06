@@ -130,7 +130,7 @@ def test_the_page_lists_abstract_only_papers_after_the_near_misses():
             < html.index('id="tab-unjudged"'))
     assert ">More evidence required <span" in html
     assert 'more: "Every paper behind this answer has its full text."' in html
-    assert "item.provisional || item.paper.has_fulltext" in html  # judged items, abstract only
+    assert "!item.provisional && !item.paper.has_fulltext" in html  # judged items, abstract only
     assert '"abstract only")' in html  # the badge on a card
 
 
@@ -165,3 +165,9 @@ def test_an_add_clears_the_pmid_and_file_and_the_panel_offers_ask_again():
     assert added.index('$("add-pmid").value = "";') < added.index("}")
     assert added.index('$("add-file").value = "";') < added.index("}")
     assert '$("add-again").hidden = !(adding && out.outcome === "added" && answer);' in html
+
+
+def test_the_more_evidence_tab_follows_the_sort():
+    html = PAGE.read_text(encoding="utf-8")
+    rows = html[html.index("function wanted()"):html.index("function wantedNode")]
+    assert "pairs.sort(([, a], [, b]) => SORTS[sortBy](a, b));" in rows  # across every side

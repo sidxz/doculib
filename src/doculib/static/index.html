@@ -1039,15 +1039,15 @@ const LINK_SOURCE = {
 };
 
 // Each abstract-only paper behind a judged support, refute or near miss, with its passages'
-// sides, in the order of the tabs and of each tab's ranking.
+// sides, placed as the sort places its first passage; Suggested keeps the tabs' order.
 function wanted() {
+  const pairs = BUCKETS.flatMap((side) => lists[side]
+    .filter((item) => !item.provisional && !item.paper.has_fulltext).map((item) => [side, item]));
+  pairs.sort(([, a], [, b]) => SORTS[sortBy](a, b));  // stable: ties keep the tabs' order
   const rows = new Map();
-  for (const side of BUCKETS) {
-    for (const item of lists[side]) {
-      if (item.provisional || item.paper.has_fulltext) continue;
-      if (!rows.has(item.paper.id)) rows.set(item.paper.id, { paper: item.paper, items: [] });
-      rows.get(item.paper.id).items.push([side, item]);
-    }
+  for (const [side, item] of pairs) {
+    if (!rows.has(item.paper.id)) rows.set(item.paper.id, { paper: item.paper, items: [] });
+    rows.get(item.paper.id).items.push([side, item]);
   }
   return [...rows.values()];
 }
