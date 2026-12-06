@@ -134,6 +134,7 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 
 #ask label { display: block; font-weight: 600; margin-bottom: .35rem; }
+#claim::placeholder { color: var(--muted); }
 #claim {
   display: block; width: 100%; min-height: 5.5rem; max-height: 18rem; resize: vertical;
   field-sizing: content;  /* grows with a long claim; older browsers keep the fixed box */
@@ -412,7 +413,8 @@ mark {
 
   <form id="ask">
     <label for="claim">Claim</label>
-    <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required></textarea>
+    <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required
+      placeholder="Type your claim or question here"></textarea>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
       <p id="status"></p>
