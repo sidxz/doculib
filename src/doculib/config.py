@@ -9,7 +9,6 @@ from urllib.parse import quote_plus
 ROOT = Path(os.environ.get("DOCULIB_DATA", "data"))
 RAW, PAPERS = ROOT / "raw", ROOT / "papers"
 INBOX = ROOT / "inbox"  # the user's PDFs and their PubMed records, kept apart from the folders
-UPLOADS = ROOT / "uploads"  # papers read from a user's PDF, kept apart from the corpus
 TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
 PMC_FILTER = "pubmed pmc[sb]"                       # has full text in PMC
 OA_FILTER = "pubmed pmc open access[filter]"        # PMC open-access subset

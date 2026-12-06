@@ -4,6 +4,7 @@ Never log passage, paper, upload or PDF text, claim text (its sha) or keys."""
 
 import logging
 import sys
+import threading
 import traceback
 
 import structlog
@@ -12,6 +13,15 @@ from pymongo.errors import ConnectionFailure
 from doculib.config import LOG_LEVEL
 
 _MINE = "doculib-structlog"  # marks the handler configure() installs, so a second call replaces it
+
+
+def _no_messages(_, __, ev: dict) -> dict:
+    """An exception on any record, uvicorn.error's included, as cause(): no message, no locals."""
+    exc = ev.pop("exc_info", None)
+    exc = sys.exc_info()[1] if exc is True else exc[1] if isinstance(exc, tuple) else exc
+    if isinstance(exc, BaseException):
+        ev.update(cause(exc))
+    return ev
 
 
 def configure(level: str = LOG_LEVEL) -> None:
@@ -30,16 +40,20 @@ def configure(level: str = LOG_LEVEL) -> None:
     handler.setFormatter(structlog.stdlib.ProcessorFormatter(
         foreign_pre_chain=shared,
         processors=[structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-                    *([] if tty else [structlog.processors.format_exc_info]),
+                    _no_messages,
                     structlog.dev.ConsoleRenderer() if tty else structlog.processors.JSONRenderer()]))
     root = logging.getLogger()
     for h in [h for h in root.handlers if h.get_name() == _MINE]:
         root.removeHandler(h)
     root.addHandler(handler)
     root.setLevel(level.upper())
+    threading.excepthook = lambda a: a.exc_type is SystemExit or logging.getLogger(
+        "doculib.thread").error("thread failed", exc_info=a.exc_value)
+    logging.captureWarnings(True)
     # httpx: one INFO line per request, which says nothing here; uvicorn.access: its line quotes
-    # the query string, which is claim-like text
-    for noisy in ("httpx", "httpx2", "httpcore", "uvicorn.access"):
+    # the query string, which is claim-like text; anthropic and openai at DEBUG log whole
+    # prompts, pymongo's command logger whole command bodies
+    for noisy in ("httpx", "httpx2", "httpcore", "uvicorn.access", "anthropic", "openai", "pymongo"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 

@@ -21,10 +21,11 @@ TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicatin
 
 def test_the_opus_claim_prompt_sha_is_unchanged():
     # the shas Opus's answers are stored under in the workstation's database
-    # all three changed on 2026-12-05 when the examples taken from the evaluation claims were
+    # the claim prompt became v4 on 2026-12-06 (sha 92f1f3053601cc60). Before that all three
+    # changed on 2026-12-05 when the examples taken from the evaluation claims were
     # replaced by the rules they stood for, each with its reason. Claims, verdicts and summaries
     # stored before it keep the old shas and are asked again; the experiment's reference
-    # verdicts belong to cad1555345f43489.
+    # verdicts belong to cad1555345f43489 (the claim prompt of that time).
     assert claim_prompt_sha("claude-opus-5-5") == "92f1f3053601cc60"
     assert verdict.prompt_sha("claude-opus-5-5") == "ede802fed06e431e"
     assert summary.PROMPT_SHA == "e5320d86f6ff17a2"

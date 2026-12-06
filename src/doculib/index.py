@@ -107,10 +107,11 @@ def prune(client: QdrantClient, db: Db, paper_id: str | None = None) -> int:
     """Delete points whose passage the database no longer holds, of one paper when `paper_id`
     is given; return how many."""
     keep = {p["id"] for _, p in _passages(db, paper_id)}
-    if paper_id is None:  # the uploads' passages too: they share the collection
-        keep |= {p["id"] for d in db.uploads.find({}, {"passages.id": 1}) for p in d["passages"]}
-    only = None if paper_id is None else models.Filter(must=[models.FieldCondition(
-        key="paper_id", match=models.MatchValue(value=paper_id))])
+    # the whole-collection prune sees corpus points only: an upload indexed during its scroll
+    # would not be in any keep-set
+    only = models.Filter(must=[models.FieldCondition(key="paper_id", match=models.MatchValue(
+        value=paper_id))]) if paper_id else models.Filter(must=[models.IsEmptyCondition(
+            is_empty=models.PayloadField(key="owners"))])
     stale, offset = [], None
     while True:
         points, offset = client.scroll(COLLECTION, scroll_filter=only, limit=10_000, offset=offset,

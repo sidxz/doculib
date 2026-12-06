@@ -92,10 +92,6 @@ def rebuild(db: Db, root: Path = PAPERS, batch: int = 1000) -> tuple[int, int]:
     return n_docs, n_passages
 
 
-def find_paper(db: Db, pid: str) -> dict | None:
-    return db.papers.find_one({"_id": pid})
-
-
 def corpus_by_pmid(db: Db, pmid: int) -> dict | None:
     """The corpus paper with PMID `pmid`, without its passages."""
     return db.papers.find_one({"pmid": pmid}, {"passages": 0})

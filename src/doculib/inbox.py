@@ -5,7 +5,6 @@ per distinct text: whoever adds the same text joins that copy as an owner."""
 import hashlib
 import itertools
 import json
-import logging
 import multiprocessing
 import re
 import shutil
@@ -45,7 +44,6 @@ _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\uf
                             "\ufb04": "ffl"})
 
 
-log = logging.getLogger(__name__)
 slog = structlog.get_logger(__name__)
 # a copy whose record has no passages is being taken down (its last owner's remove stopped
 # partway): it is made afresh, not joined

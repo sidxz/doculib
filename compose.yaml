@@ -61,6 +61,8 @@ services:
       DOCULIB_MONGO_URL: mongodb://doculib:${DOCULIB_MONGO_PASSWORD}@doculib-mongo:27017/?authSource=admin
       DOCULIB_QDRANT_URL: http://doculib-qdrant:6333
       DOCULIB_QDRANT_KEY: ${DOCULIB_QDRANT_KEY}
+      TQDM_DISABLE: "1"
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
     volumes:
       - ./data:/app/data
       - ${HOME}/.config/doculib/env:/run/doculib/env:ro

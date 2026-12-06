@@ -2,6 +2,8 @@
 
 import json
 import logging
+import sys
+import threading
 
 import httpx
 from conftest import CLAIM
@@ -91,3 +93,44 @@ def test_a_5xx_logs_type_and_frames_but_not_the_message(capsys):
     [r] = [r for r in map(json.loads, out.splitlines()) if r["error"] == "ValueError"] or [{}]
     assert SECRET not in out
     assert r["frames"] and "test_logs.py" in r["frames"][0]
+
+
+def test_a_foreign_exception_logs_its_cause_not_its_message(capsys, monkeypatch):
+    for tty in (False, True):
+        monkeypatch.setattr(sys.stderr, "isatty", lambda tty=tty: tty)
+        configure()
+        try:
+            raise ValueError(SECRET)
+        except ValueError as e:
+            logging.getLogger("uvicorn.error").error("Exception in ASGI application", exc_info=e)
+        err = capsys.readouterr().err
+        assert SECRET not in err and "Traceback" not in err
+        if not tty:
+            [r] = records_of(err)
+            assert r["error"] == "ValueError" and r["frames"]
+
+
+def records_of(err):
+    return [json.loads(x) for x in err.splitlines() if x.startswith("{")]
+
+
+def test_a_thread_exception_is_logged_without_its_message(capsys):
+    configure()
+
+    def boom():
+        raise ValueError(SECRET)
+
+    t = threading.Thread(target=boom)
+    t.start()
+    t.join()
+    err = capsys.readouterr().err
+    assert SECRET not in err and records_of(err)[0]["error"] == "ValueError"
+
+
+def test_debug_still_keeps_prompt_and_command_loggers_quiet():
+    configure("DEBUG")
+    try:
+        for n in ("httpx", "anthropic", "openai", "pymongo", "pymongo.command"):
+            assert logging.getLogger(n).getEffectiveLevel() == logging.WARNING
+    finally:
+        configure("INFO")

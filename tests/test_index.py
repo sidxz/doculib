@@ -165,6 +165,15 @@ def test_one_paper_is_indexed_and_pruned_alone(tmp_path):
         "PMID111", "PMC999"}
 
 
+def test_the_whole_prune_leaves_an_upload_it_has_no_record_of(tmp_path):
+    client, db, papers = setup(tmp_path)
+    uid, n = add_upload(db, papers)
+    index_passages(client, db, dense, sparse, papers, paper_id=uid)
+    db.uploads.delete_many({})  # as if indexed after the prune built its keep-set
+    assert prune(client, db) == 0
+    assert len(client.scroll("passages", limit=100)[0]) == n
+
+
 def test_the_search_shows_a_viewer_its_own_uploads_in_place_of_their_abstracts(tmp_path):
     client, db, papers = setup(tmp_path)
     uid, _ = add_upload(db, papers)

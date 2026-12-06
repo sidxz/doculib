@@ -3,7 +3,6 @@ GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the us
 GET /papers/{pmid}/pdf-link (where to find a PDF)."""
 
 import json
-import logging
 import queue
 import re
 import threading
@@ -65,7 +64,6 @@ CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reade
 PAGE = Path(__file__).parent / "static" / "index.html"
 MAX_PDF_BYTES = 100 * 2**20
 BUSY = "another paper is being added or removed; try again when it is done"
-log = logging.getLogger(__name__)
 slog = structlog.get_logger(__name__)
 
 
