@@ -1,13 +1,11 @@
 """MongoDB: one record per corpus paper (an index over the folders, which stay the source of
 truth), ranking metadata, cached decisions and paid calls."""
 
-import logging
 import threading
 from pathlib import Path
 
 from pymongo import MongoClient
 from pymongo.database import Database
-from pymongo.errors import PyMongoError
 
 from doculib.config import MONGO_DB, MONGO_URL, PAPERS
 from doculib.folders import paper_dir, read_blocks, read_lines, read_meta
@@ -19,7 +17,6 @@ _DOC = ("id", "pmid", "pmcid", "doi", "title", "journal", "year", "date", "sourc
 _clients: dict[str, MongoClient] = {}
 _ensured: set[tuple[str, str]] = set()
 _lock = threading.Lock()
-log = logging.getLogger(__name__)
 
 
 def client(url: str = MONGO_URL) -> MongoClient:
@@ -31,19 +28,16 @@ def client(url: str = MONGO_URL) -> MongoClient:
 
 
 def connect(url: str = MONGO_URL, name: str = MONGO_DB) -> Db:
-    """The database `name`, its indexes ensured once. Never fails: a server that does not answer
-    fails the first query, and the indexes are tried again on the next connect."""
+    """The database `name`, its indexes ensured once per process. A server that does not answer
+    raises PyMongoError within 3 s: nothing runs without the unique decisions key, on which
+    put_many's "the first answer stands" depends."""
     db = client(url)[name]
     if (url, name) not in _ensured:
-        try:
-            db.papers.create_index("pmid")
-            db.decisions.create_index([(f, 1) for f in (
-                "stage", "model", "prompt_sha", "claim_sha", "passage_id", "passage_sha")],
-                unique=True)
-            db.calls.create_index([(f, 1) for f in ("stage", "model", "claim_sha", "created_at")])
-            _ensured.add((url, name))
-        except PyMongoError as e:
-            log.warning("the indexes of %s were not ensured: %s", name, e)
+        db.papers.create_index("pmid")
+        db.decisions.create_index([(f, 1) for f in (
+            "stage", "model", "prompt_sha", "claim_sha", "passage_id", "passage_sha")], unique=True)
+        db.calls.create_index([(f, 1) for f in ("stage", "model", "claim_sha", "created_at")])
+        _ensured.add((url, name))
     return db
 
 

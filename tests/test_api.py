@@ -1,7 +1,7 @@
 import time
 
 import pytest
-from conftest import HIT, REC, corpus
+from conftest import HIT, REC, FakeClaude, answer, corpus
 from fastapi.testclient import TestClient
 
 from doculib.api import create_app
@@ -61,10 +61,17 @@ def test_search_serves_no_hit_that_the_database_does_not_back(tmp_path):
         "PMID111:2-4"]
 
 
-def test_database_down_is_a_503(tiny_corpus):
+def test_database_down_is_a_503(tiny_corpus, monkeypatch):
+    """With the server down, each request that needs the database ends on the 503 within one
+    3 s server-selection timeout, connecting as the real app does."""
     papers, _ = tiny_corpus
-    c = TestClient(create_app(lambda q, e, n: [HIT], connect("mongodb://127.0.0.1:1", "x"), papers))
-    t = time.perf_counter()
-    r = c.get("/papers/PMID111")
-    assert r.status_code == 503 and "doculib-mongo" in r.json()["detail"]
-    assert time.perf_counter() - t < 5
+    monkeypatch.setattr("doculib.api.connect", lambda: connect("mongodb://127.0.0.1:1", "x"))
+    c = TestClient(create_app(lambda q, e, n: [HIT], None, papers, call=FakeClaude(answer)))
+    took = {}
+    for method, path, body in (("GET", "/papers/PMID111", None), ("GET", "/search?q=x", None),
+                               ("POST", "/claims/support", {"claim": "Is DnaN a target?"})):
+        t = time.perf_counter()
+        r = c.request(method, path, json=body)
+        took[path] = round(time.perf_counter() - t, 1)
+        assert r.status_code == 503 and "doculib-mongo" in r.json()["detail"], (path, r.text)
+    assert max(took.values()) < 5, took
