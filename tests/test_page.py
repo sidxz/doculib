@@ -218,3 +218,50 @@ def test_neutral_passages_have_the_last_tab():
     assert "neutral: answer.neutral," in html
     assert '![...BUCKETS, "neutral"].includes(item.bucket)' in html  # its own tab, not unjudged
     assert '![...BUCKETS, "unjudged"].some((k) => lists[k].length)' in html  # still "no evidence"
+
+
+def test_the_page_reads_me_and_applies_it():
+    html = PAGE.read_text(encoding="utf-8")
+    assert 'fetch("/me")' in html and "function applySite(me)" in html
+
+
+def test_the_page_offers_orcid_sign_in_and_sign_out():
+    html = PAGE.read_text(encoding="utf-8")
+    for hook in ('href="/auth/orcid?next=/"', ">Sign in with ORCID<", 'id="signout"',
+                 '"/auth/signout"', "Sign-in with ORCID failed. Try again."):
+        assert hook in html
+
+
+def test_the_page_counts_the_questions_left():
+    html = PAGE.read_text(encoding="utf-8")
+    for hook in ('id="left"', "questions left today", "1 question left today",
+                 "No questions left today"):
+        assert hook in html
+
+
+def test_the_page_names_where_questions_go():
+    html = PAGE.read_text(encoding="utf-8")
+    assert "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered." in html
+    assert 'id="site-foot"' in html
+
+
+def test_the_page_offers_add_its_pdf_only_with_add_a_paper():
+    html = PAGE.read_text(encoding="utf-8")
+    assert 'site.add_paper ? button("Add its PDF"' in html
+    assert "if (site.add_paper) addFor(pmid);" in html
+
+
+def test_the_page_points_at_settings_only_when_there_are_settings():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '(site.settings\n      ? " Tick \\u201cSkip the cache\\u201d in Settings' in html
+
+
+def test_the_page_reads_its_query_before_reset_clears_it():
+    html = PAGE.read_text(encoding="utf-8")
+    assert html.index("const landing = new URLSearchParams(location.search);") < html.index(
+        "\nreset();")
+
+
+def test_the_footer_links_are_flat_children():  # el() flattens one level; a link in a nested
+    html = PAGE.read_text(encoding="utf-8")       # array is printed as its href
+    assert "me.footer_links.flatMap((l, i) =>" in html

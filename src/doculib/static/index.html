@@ -59,6 +59,11 @@ button, select, textarea { font: inherit; color: inherit; }
 .settings .help { margin: .5rem 0 0; }
 .settings h3 { font: 600 .9375rem var(--sans); margin: 1.1rem 0 0; }
 #add-paper summary { right: 6.5rem; }  /* beside Settings */
+.account { position: absolute; top: 0; right: 0; line-height: 2.15rem; }  /* where Settings is */
+#left { font-size: .875rem; color: var(--soft); }
+#site-foot { max-width: 64rem; margin: -2rem auto 0; padding: 0 1rem 2rem; font-size: .8125rem;
+  color: var(--muted); }
+#site-foot p { margin: .3rem 0 0; }
 .add-card {
   max-width: 40rem; margin-top: .6rem; padding: 1rem 1.1rem 1.1rem; background: var(--surface);
   border: 1px solid var(--rule); border-radius: 4px;
@@ -380,6 +385,10 @@ mark {
       <polygon points="24,7.1 27.81,9.3 27.81,13.7 24,15.9 20.19,13.7 20.19,9.3" fill="none"
         stroke="url(#mark-hue)" stroke-width="2"/>
     </svg><span>DocuLib Evidence API (<i>M. tuberculosis</i>)</span></h1>
+    <span class="account">
+      <a id="signin" href="/auth/orcid?next=/" hidden>Sign in with ORCID</a>
+      <button type="button" class="plain" id="signout" hidden>Sign out</button>
+    </span>
     <hr>
     <details class="settings" id="settings">
       <summary class="plain">Settings</summary>
@@ -444,6 +453,7 @@ mark {
       placeholder="Type your claim or question here"></textarea>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
+      <span id="left" hidden></span>
       <p id="status"></p>
       <div id="progress" class="progress" hidden>
         <progress id="progress-bar" max="1" value="0" aria-label="Passages judged"></progress>
@@ -511,6 +521,7 @@ mark {
     <div id="foot" class="foot" hidden></div>
   </section>
 </main>
+<footer id="site-foot" hidden></footer>
 
 <script>
 "use strict";
@@ -590,6 +601,9 @@ let summaryRuns = [];             // {model, asked, usd, cached, ms}: each summa
 let review = null, reviewOpen = false;  // {running} | {error} | the reviewer's answer
 let reviewAbort = null, reviewRuns = [];  // reviewRuns as summaryRuns, one per review
 let runId = null;                 // the server's id for this ask, also in the URL
+const landing = new URLSearchParams(location.search);  // read before reset() clears the URL
+let site = { signin: false, orcid: null, per_day: null, left: null, settings: true,
+  add_paper: true, review: true, footer_links: [] };  // GET /me: what this site allows
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
@@ -700,6 +714,7 @@ async function readLines(response, onEvent) {
 }
 
 async function replyDetail(response) {
+  if (response.status === 401 && site.signin) applySite({ ...site, orcid: null });
   let body = null;
   try { body = await response.json(); } catch { /* not JSON */ }
   const d = body && body.detail;
@@ -754,6 +769,7 @@ async function ask(claim) {
     progressTimer = setTimeout(() => setProgress(null), 700);
   } else setProgress(null);
   render();
+  loadSite();  // the questions left
   if (answer && BUCKETS.some((k) => lists[k].length)) summarize();  // always: no click needed
 }
 
@@ -897,7 +913,7 @@ function render() {
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
   if (current === "unjudged" && !lists.unjudged.length) current = "supports";
-  goButton.disabled = running;
+  goButton.disabled = running || (site.signin && !site.orcid);
   summarizeButton.disabled = !answer || summarizing || !BUCKETS.some((k) => lists[k].length);
   renderReading();
   results.hidden = !showResults;
@@ -1142,7 +1158,7 @@ function wantedNode({ paper, items }) {
     paperLines({ paper, passage_id: paper.id }),
     el("ul", { className: "sides" }, items.map(side)),
     el("p", { className: "actions" },
-      button("Add its PDF", "add", () => addFor(pmid)),
+      site.add_paper ? button("Add its PDF", "add", () => addFor(pmid)) : null,
       button("Open PDF", "open", () => openPdf(pmid)),
       el("span", { className: "tag" }, "experimental"),
       added ? button("Ask again", "again", askAgain)
@@ -1167,7 +1183,7 @@ function addFor(pmid) {  // "Add a paper", opened with this PMID entered and che
 // it from the publisher itself. The reader then drops it on "Add a paper", opened for them.
 async function openPdf(pmid) {
   const tab = window.open("", "_blank");  // in the click itself: one opened after an await is a blocked popup
-  addFor(pmid);
+  if (site.add_paper) addFor(pmid);
   pdfNotes.set(pmid, { text: "Finding the PDF.", bad: false });
   render();
   try {
@@ -1330,8 +1346,8 @@ function renderCacheNote() {
   if (box.hidden) return;
   const sent = answer.counts.retrieved - answer.counts.dropped;
   const text = j.cached >= sent
-    ? `From the cache: judged ${fromCache(j.cached_at)}. Tick \u201cSkip the cache\u201d`
-      + " in Settings to ask again at full cost."
+    ? `From the cache: judged ${fromCache(j.cached_at)}.` + (site.settings
+      ? " Tick \u201cSkip the cache\u201d in Settings to ask again at full cost." : "")
     : `${j.cached} of ${sent} verdicts from the cache (judged ${fromCache(j.cached_at)});`
       + ` ${sent - j.cached} judged now.`;
   if (box.textContent !== text) box.textContent = text;  // a live region: written on change
@@ -1669,13 +1685,14 @@ function effortOf(step) {  // "high" for a high-effort choice; null leaves the s
 async function loadModels() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(SAVED_MODELS)) || {};
+    if (site.settings) saved = JSON.parse(localStorage.getItem(SAVED_MODELS)) || {};
   } catch {
     saved = {};
   }
   $("reread").checked = saved.reread !== false;
   $("review-web").checked = saved.reviewWeb !== false;
-  $("cross-validate").checked = saved.crossValidate === true;  // off unless it was ticked
+  $("cross-validate").checked = site.review && saved.crossValidate === true;  // off unless ticked
+  if (!site.settings) return;  // the server's choices apply
   try {
     const response = await fetch("/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
@@ -1712,7 +1729,57 @@ $("settings").addEventListener("change", () => {
   }
 });
 
-loadModels();
+// ---- what this site allows, and who is signed in
+
+async function loadSite() {
+  try {
+    const response = await fetch("/me");
+    if (response.ok) applySite(await response.json());
+  } catch (e) {
+    console.error(e);  // the page as it was
+  }
+}
+
+function applySite(me) {
+  site = me;
+  $("settings").hidden = !me.settings;
+  $("add-paper").hidden = !me.add_paper;
+  if (!me.review) {
+    $("cross-validate").checked = false;
+    for (const id of ["cross-validate", "review-model", "review-web"]) {
+      document.querySelector(`label[for="${id}"]`).hidden = true;
+      ($(id).closest("span") || $(id)).hidden = true;
+    }
+  }
+  const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
+  $("signin").hidden = !out;
+  $("signout").hidden = $("left").hidden = !inside;
+  if (inside) {
+    $("left").textContent = me.left === 0 ? "No questions left today"
+      : me.left === 1 ? "1 question left today" : `${me.left} questions left today`;
+  }
+  claimBox.disabled = out;
+  const siteFoot = $("site-foot");
+  siteFoot.replaceChildren(...[
+    me.footer_links.length ? el("p", {}, me.footer_links.flatMap((l, i) =>
+      [i ? " \u00b7 " : "", el("a", { href: l.url }, l.label)])) : null,
+    me.signin ? el("p", {}, "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered.")
+      : null,
+  ].filter(Boolean));
+  siteFoot.hidden = !siteFoot.childElementCount;
+  render();
+}
+
+$("signout").addEventListener("click", async () => {
+  try {
+    await fetch("/auth/signout", { method: "POST" });
+  } catch (e) {
+    console.error(e);
+  }
+  location.reload();
+});
+
+loadSite().then(loadModels);
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();
@@ -2000,6 +2067,7 @@ for (const type of ["dragover", "drop"]) {  // a PDF dropped beside the box must
 }
 
 // a past run is not shown (until there are logins): a URL naming one opens a new search
+if (landing.get("signin") === "failed") showError("Sign-in with ORCID failed. Try again.");
 if (new URLSearchParams(location.search).has("run")) history.replaceState(null, "", location.pathname);
 render();
 </script>
