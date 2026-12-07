@@ -79,7 +79,7 @@ services:
       driver: json-file
       options: {max-size: 50m, max-file: "5"}
     healthcheck:  # python, not curl: the slim image has neither curl nor wget
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/models', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       start_period: 120s

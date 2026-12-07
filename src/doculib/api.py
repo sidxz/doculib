@@ -1,7 +1,8 @@
 """GET / (the page), /search, /papers/{id}; POST /claims/support[/stream], /claims/summarize,
 /claims/review (each run of the first recorded in runs, with its summaries and reviews);
 GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the user's own PDFs);
-GET /papers/{pmid}/pdf-link (where to find a PDF)."""
+GET /papers/{pmid}/pdf-link (where to find a PDF); GET /me (what this site lets the page do) and
+/health. The Site decides which of them are served (site.py)."""
 
 import json
 import queue
@@ -57,6 +58,7 @@ from doculib.retrieve import (
     visible,
 )
 from doculib.review import ReviewError, ReviewRequest, review
+from doculib.site import Site
 from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
@@ -67,6 +69,10 @@ FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic
             ModelError, *INDEX_DOWN, PyMongoError)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
+# the paths each part of the page needs, left out of an app whose Site turns that part off
+SETTINGS_PATHS = {"/models"}
+ADD_PAPER_PATHS = {"/papers/{pmid}/pdf", "/papers/{pmid}/pdf/stream"}
+REVIEW_PATHS = {"/claims/review"}
 MAX_PDF_BYTES = 100 * 2**20
 BUSY = "another paper is being added or removed; try again when it is done"
 slog = structlog.get_logger(__name__)
@@ -103,6 +109,22 @@ class SupportRequest(BaseModel):
         """The request as its run's record keeps it, the server's models filled in."""
         m = self.models()
         return self.model_dump() | {"claim_model": m["claim_model"], "judge_model": m["model"]}
+
+
+def pinned_support(req: SupportRequest, site: Site) -> SupportRequest:
+    """`req`, or with Settings off a copy that leaves every choice the panel makes to the server:
+    its models, the cache always used, the re-read on."""
+    if site.settings:
+        return req
+    return req.model_copy(update={"claim_model": None, "judge_model": None, "fresh": False,
+                                  "reread_flagged": True})
+
+
+def pinned_summary(req: SummaryRequest, site: Site) -> SummaryRequest:
+    """As pinned_support, for a summary: the server's model and effort, the cache always used."""
+    if site.settings:
+        return req
+    return req.model_copy(update={"model": None, "effort": None, "fresh": False})
 
 
 def evidence(item: Item, include_context: bool, root: Path) -> dict:
@@ -267,8 +289,11 @@ def summary_lines(events: Events, note: Callable[[dict], None] = lambda got: Non
 def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path = PAPERS,
                call: Call | None = None, http: httpx.Client | None = None,
                stream_call: StreamCall | None = None, indexer: Indexer | None = None,
-               read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX) -> FastAPI:
+               read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX,
+               site: Site | None = None) -> FastAPI:
+    site = site if site is not None else Site.from_settings()
     app = FastAPI(title="doculib")
+    app.state.site = site
 
     @app.middleware("http")
     async def bind_request(request: Request, call_next):
@@ -463,8 +488,21 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL,
                              "review": REVIEW_MODEL}}
 
+    @app.get("/me")
+    def me() -> dict:
+        """What this site lets the page offer."""
+        return {"signin": site.signin is not None, "orcid": None, "per_day": None, "left": None,
+                "settings": site.settings, "add_paper": site.add_paper, "review": site.review,
+                "footer_links": list(site.footer_links)}
+
+    @app.get("/health")
+    def health() -> dict:
+        store().command("ping")  # a database that does not answer is the 503 above
+        return {"status": "ok"}
+
     @app.post("/claims/support")
     def support_endpoint(req: SupportRequest, viewer: Viewer) -> dict:
+        req = pinned_support(req, site)
         kw = judging()
         run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=False)
         try:
@@ -482,6 +520,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
 
     @app.post("/claims/support/stream")
     def support_stream(req: SupportRequest, viewer: Viewer) -> StreamingResponse:
+        req = pinned_support(req, site)
         kw = judging()
         run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=True)
         events = judge_events(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
@@ -492,6 +531,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
 
     @app.post("/claims/summarize")
     def summarize_endpoint(req: SummaryRequest) -> StreamingResponse:
+        req = pinned_summary(req, site)
         d = store()
         asked = {"at": runs.now(),
                  "request": {"model": req.model or SUMMARY_MODEL,
@@ -526,6 +566,10 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         note(outcome="answer", **out)
         return out
 
+    off = ((SETTINGS_PATHS if not site.settings else set())
+           | (ADD_PAPER_PATHS if not site.add_paper else set())
+           | (REVIEW_PATHS if not site.review else set()))
+    app.router.routes = [r for r in app.router.routes if getattr(r, "path", None) not in off]
     return app
 
 
