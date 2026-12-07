@@ -1,0 +1,104 @@
+"""ORCID sign-in: a signed session cookie that names an ORCID iD, the signed state that carries a
+sign-in to ORCID and back, and ORCID's two calls. Nothing ORCID returns is kept but the iD."""
+
+import hashlib
+import hmac
+import time
+from urllib.parse import urlencode
+
+import httpx
+
+from doculib.site import ORCID_ID, SignIn
+
+SESSION_COOKIE, STATE_COOKIE = "doculib_session", "doculib_oauth_state"
+SESSION_SECONDS, STATE_SECONDS = 30 * 86400.0, 600.0
+CALLBACK = "/auth/orcid/callback"
+
+
+def _sign(secret: str, purpose: str, payload: str) -> str:
+    # The purpose is signed too, so a value made for one use can never pass as another.
+    return hmac.new(secret.encode(), f"{purpose}|{payload}".encode(), hashlib.sha256).hexdigest()
+
+
+def _signed(secret: str, purpose: str, *fields: str) -> str:
+    payload = "|".join(fields)
+    return f"{payload}|{_sign(secret, purpose, payload)}"
+
+
+def _unsigned(secret: str, purpose: str, value: str | None, n: int) -> list[str] | None:
+    """The n fields of a value signed here, or None for anything tampered or foreign."""
+    if not value:
+        return None
+    parts = value.split("|")
+    if len(parts) != n + 1:
+        return None
+    # compare_digest raises on non-ASCII str, so compare the bytes.
+    expected = _sign(secret, purpose, "|".join(parts[:-1])).encode()
+    if not hmac.compare_digest(expected, parts[-1].encode()):
+        return None
+    return parts[:-1]
+
+
+def make_session(secret: str, orcid: str, now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    return _signed(secret, "session", orcid, str(int(now + SESSION_SECONDS)))
+
+
+def read_session(secret: str, cookie: str | None, now: float | None = None) -> str | None:
+    """The signed-in ORCID iD, or None: a bad cookie is no cookie, never an error."""
+    fields = _unsigned(secret, "session", cookie, 2)
+    if fields is None:
+        return None
+    orcid, expiry = fields
+    now = time.time() if now is None else now
+    if not ORCID_ID.fullmatch(orcid) or not expiry.isdigit() or int(expiry) <= now:
+        return None
+    return orcid
+
+
+def safe_next(path: str | None) -> str:
+    """A path on this site to come back to after sign-in, or `/`: never an open redirect."""
+    if (not path or not path.startswith("/") or path.startswith("//") or len(path) > 500
+            or any(c in path for c in "\\|")
+            or any(c.isspace() or not c.isprintable() for c in path)):
+        return "/"
+    return path
+
+
+def make_state(secret: str, nonce: str, next_path: str, now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    return _signed(secret, "state", nonce, safe_next(next_path), str(int(now + STATE_SECONDS)))
+
+
+def read_state(secret: str, cookie: str | None, now: float | None = None) -> tuple[str, str] | None:
+    fields = _unsigned(secret, "state", cookie, 3)
+    if fields is None:
+        return None
+    nonce, next_path, expiry = fields
+    now = time.time() if now is None else now
+    if not expiry.isdigit() or int(expiry) <= now:
+        return None
+    return nonce, next_path
+
+
+def authorize_url(signin: SignIn, nonce: str) -> str:
+    query = urlencode({"client_id": signin.client_id, "response_type": "code",
+                       # /authenticate reads the iD and nothing else, and can never write
+                       "scope": "/authenticate", "redirect_uri": signin.public_url + CALLBACK,
+                       "state": nonce})
+    return f"{signin.orcid_base}/oauth/authorize?{query}"
+
+
+def exchange_code(signin: SignIn, code: str, http: httpx.Client) -> str | None:
+    """The iD ORCID vouches for, or None. The access token and the name are discarded."""
+    try:
+        response = http.post(f"{signin.orcid_base}/oauth/token", data={
+            "client_id": signin.client_id, "client_secret": signin.client_secret,
+            "grant_type": "authorization_code", "code": code,
+            "redirect_uri": signin.public_url + CALLBACK},
+            headers={"Accept": "application/json"}, timeout=10.0)
+        body = response.json()
+        orcid = body.get("orcid") if response.status_code == 200 and isinstance(body, dict) else None
+    except Exception:  # noqa: BLE001 - any failure is no sign-in
+        return None
+    return orcid if isinstance(orcid, str) and ORCID_ID.fullmatch(orcid) else None

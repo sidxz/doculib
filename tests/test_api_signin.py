@@ -1,0 +1,156 @@
+"""The API with ORCID sign-in on: who may ask, and how often."""
+
+import json
+import time
+
+import httpx
+import pytest
+from conftest import jev_reply
+from fastapi.testclient import TestClient
+
+from doculib import orcid
+from doculib.site import SignIn, Site
+
+IRIS = "0000-0002-1825-0097"
+OTHER = "0000-0001-5109-3700"
+SIGNIN = SignIn("s", "APP-TEST", "orcid-secret", "https://doculib.example")
+ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
+
+
+def orcid_and_jev(request: httpx.Request) -> httpx.Response:
+    """ORCID's token URL vouches for IRIS when the code is "ok"; anything else is Jev."""
+    if request.url.path == "/oauth/token":
+        if b"code=ok" in request.content:
+            return httpx.Response(200, json={"orcid": IRIS})
+        return httpx.Response(401, json={"error": "invalid_grant"})
+    return httpx.Response(200, json=jev_reply(0.9))
+
+
+@pytest.fixture
+def signing(claims_app):
+    """make(site=…, **kw): a TestClient over https on a site with sign-in on."""
+    def make(site: Site | None = None, **kw) -> TestClient:
+        app = claims_app(site=site or Site(signin=SIGNIN),
+                         http=httpx.Client(transport=httpx.MockTransport(orcid_and_jev)), **kw)
+        return TestClient(app, base_url="https://testserver")
+    return make
+
+
+def signed_in(c: TestClient, who: str = IRIS) -> TestClient:
+    c.cookies.set(orcid.SESSION_COOKIE, orcid.make_session(SIGNIN.secret, who))
+    return c
+
+
+def cookie_attributes(response: httpx.Response, name: str) -> dict[str, str]:
+    """One Set-Cookie header's attributes, names lower-cased; flags map to ''."""
+    for header in response.headers.get_list("set-cookie"):
+        first, *rest = (part.strip() for part in header.split(";"))
+        if first.split("=", 1)[0] == name:
+            return {k.lower(): v for k, _, v in (p.partition("=") for p in rest)}
+    raise AssertionError(f"no Set-Cookie for {name}")
+
+
+def start(c: TestClient, next_path: str = "/x") -> str:
+    """Start a sign-in; the state ORCID would send back."""
+    r = c.get("/auth/orcid", params={"next": next_path}, follow_redirects=False)
+    assert r.status_code == 302
+    return r.headers["location"].split("state=")[1].split("&")[0]
+
+
+def test_signed_out_the_page_and_me_are_served_and_nothing_else(signing):
+    c = signing()
+    assert c.get("/").status_code == 200
+    me = c.get("/me").json()
+    assert me["signin"] is True and me["orcid"] is None
+    assert c.post("/claims/support/stream", json=ASK).status_code == 401
+    assert c.post("/claims/summarize", json={}).status_code == 401
+    assert c.get("/papers/111/pdf-link").status_code == 401
+
+
+def test_a_session_names_the_viewer(signing, tiny_corpus):
+    c = signed_in(signing())
+    r = c.post("/claims/support/stream", json=ASK)
+    assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
+    assert tiny_corpus[1].runs.find_one()["viewer"] == IRIS
+    assert c.get("/me").json()["orcid"] == IRIS
+
+
+def test_a_tampered_or_expired_session_is_signed_out(signing):
+    c = signing()
+    good = orcid.make_session(SIGNIN.secret, IRIS)
+    for cookie in (good[:-1] + ("0" if good[-1] != "0" else "1"),
+                   orcid.make_session(SIGNIN.secret, IRIS, now=time.time() - 31 * 86400)):
+        c.cookies.set(orcid.SESSION_COOKIE, cookie)
+        assert c.post("/claims/support/stream", json=ASK).status_code == 401
+        assert c.get("/me").json()["orcid"] is None
+
+
+def test_signin_serves_none_of_the_routes_the_page_does_not_use(signing):
+    c = signed_in(signing())
+    assert c.get("/search", params={"q": "x"}).status_code == 404
+    assert c.get("/papers/PMID111").status_code == 404
+    assert c.post("/claims/support", json=ASK).status_code in (404, 405)
+    assert c.get("/docs").status_code == 404 and c.get("/openapi.json").status_code == 404
+
+
+def test_sign_in_sends_the_reader_to_orcid(signing):
+    r = signing().get("/auth/orcid", params={"next": "/x"}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"].startswith("https://orcid.org/oauth/authorize?")
+    attrs = cookie_attributes(r, orcid.STATE_COOKIE)
+    assert {"httponly", "secure"} <= set(attrs) and attrs["samesite"].lower() == "lax"
+    assert attrs["path"] == "/" and attrs["max-age"] == "600" and "domain" not in attrs
+
+
+def test_the_callback_signs_in_and_returns_to_the_public_url(signing):
+    c = signing()
+    back = c.get("/auth/orcid/callback", params={"code": "ok", "state": start(c, "/x?y=1")},
+                 follow_redirects=False)
+    assert back.status_code == 302 and back.headers["location"] == "https://doculib.example/x?y=1"
+    attrs = cookie_attributes(back, orcid.SESSION_COOKIE)
+    assert {"httponly", "secure"} <= set(attrs) and attrs["samesite"].lower() == "lax"
+    assert attrs["max-age"] == str(int(orcid.SESSION_SECONDS)) and "domain" not in attrs
+    assert cookie_attributes(back, orcid.STATE_COOKIE)["max-age"] == "0"
+    assert c.get("/me").json()["orcid"] == IRIS
+
+
+def test_a_callback_whose_state_does_not_match_goes_home_failed(signing):
+    c = signing()
+    start(c)
+    for state in ("forged", "café"):
+        back = c.get("/auth/orcid/callback", params={"code": "ok", "state": state},
+                     follow_redirects=False)
+        assert back.headers["location"] == "https://doculib.example/?signin=failed"
+        assert not any(h.startswith(orcid.SESSION_COOKIE + "=")
+                       for h in back.headers.get_list("set-cookie"))
+        assert c.get("/me").json()["orcid"] is None
+
+
+def test_a_failed_exchange_returns_to_its_page_failed(signing):
+    c = signing()
+    back = c.get("/auth/orcid/callback", params={"code": "bad", "state": start(c, "/?x=1")},
+                 follow_redirects=False)
+    assert back.headers["location"] == "https://doculib.example/?x=1&signin=failed"
+    assert c.get("/me").json()["orcid"] is None
+
+
+def test_a_crafted_next_comes_back_home(signing):
+    c = signing()
+    back = c.get("/auth/orcid/callback",
+                 params={"code": "ok", "state": start(c, "//evil.example/steal")},
+                 follow_redirects=False)
+    assert back.headers["location"] == "https://doculib.example/"
+
+
+def test_sign_out_clears_the_session(signing):
+    c = signing()
+    c.get("/auth/orcid/callback", params={"code": "ok", "state": start(c)})
+    assert c.get("/me").json()["orcid"] == IRIS
+    r = c.post("/auth/signout")
+    assert r.status_code == 204 and cookie_attributes(r, orcid.SESSION_COOKIE)["max-age"] == "0"
+    assert c.get("/me").json()["orcid"] is None
+
+
+def test_without_signin_there_is_no_sign_in_route(claims_app):
+    c = TestClient(claims_app(site=Site()))
+    assert c.get("/auth/orcid", follow_redirects=False).status_code == 404

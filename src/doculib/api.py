@@ -7,6 +7,7 @@ GET /papers/{pmid}/pdf-link (where to find a PDF); GET /me (what this site lets 
 import json
 import queue
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -21,13 +22,19 @@ import structlog
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel, Field
 from pymongo.errors import PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
-from doculib import links, runs
+from doculib import links, orcid, runs
 from doculib.claims import ClaimError, search_query
 from doculib.config import (
     CLAIM_MODEL,
@@ -58,7 +65,7 @@ from doculib.retrieve import (
     visible,
 )
 from doculib.review import ReviewError, ReviewRequest, review
-from doculib.site import Site
+from doculib.site import SignIn, Site
 from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
@@ -73,18 +80,28 @@ PAGE = Path(__file__).parent / "static" / "index.html"
 SETTINGS_PATHS = {"/models"}
 ADD_PAPER_PATHS = {"/papers/{pmid}/pdf", "/papers/{pmid}/pdf/stream"}
 REVIEW_PATHS = {"/claims/review"}
+SIGNIN_PATHS = {"/search", "/papers/{paper_id}", "/claims/support"}  # the page does not use them
 MAX_PDF_BYTES = 100 * 2**20
 BUSY = "another paper is being added or removed; try again when it is done"
 slog = structlog.get_logger(__name__)
 
 
-def current_viewer() -> str:
-    """Who is asking: the setting DOCULIB_USER until there are logins. Checked here as at
-    start, so an id from a login will be too."""
-    try:
-        return check_viewer(USER)
-    except ValueError:
-        raise HTTPException(403, "not a valid user id") from None
+async def current_viewer(request: Request) -> str:
+    """Who is asking: with ORCID sign-in on, the session's iD (signed out is a 401); without it,
+    the setting DOCULIB_USER. Checked here as at start. Async so the viewer it binds to the log
+    context reaches the endpoint: a sync dependency runs, and binds, in a thread of its own."""
+    site: Site = request.app.state.site
+    if site.signin:
+        viewer = orcid.read_session(site.signin.secret, request.cookies.get(orcid.SESSION_COOKIE))
+        if viewer is None:
+            raise HTTPException(401, "sign in with ORCID")
+    else:
+        try:
+            viewer = check_viewer(USER)
+        except ValueError:
+            raise HTTPException(403, "not a valid user id") from None
+    structlog.contextvars.bind_contextvars(viewer=viewer)
+    return viewer
 
 
 Viewer = Annotated[str, Depends(current_viewer)]
@@ -292,13 +309,15 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX,
                site: Site | None = None) -> FastAPI:
     site = site if site is not None else Site.from_settings()
-    app = FastAPI(title="doculib")
+    # a public site does not describe its API
+    app = FastAPI(title="doculib", **({"docs_url": None, "redoc_url": None, "openapi_url": None}
+                                      if site.signin else {}))
     app.state.site = site
 
     @app.middleware("http")
     async def bind_request(request: Request, call_next):
         structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex, viewer=USER,
+        structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex,
                                                path=request.url.path)
         return await call_next(request)
 
@@ -466,7 +485,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         return StreamingResponse(iter(events.get, None), media_type="application/x-ndjson")
 
     @app.get("/papers/{pmid}/pdf-link")
-    def pdf_link_endpoint(pmid: Annotated[int, PathParam(ge=1)]) -> dict:
+    def pdf_link_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
         """Where paper `pmid`'s PDF can be found, for the reader's browser to open with their own
         access; doculib downloads nothing."""
         found = links.pdf_link(store(), web(), pmid)
@@ -489,9 +508,12 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                              "review": REVIEW_MODEL}}
 
     @app.get("/me")
-    def me() -> dict:
-        """What this site lets the page offer."""
-        return {"signin": site.signin is not None, "orcid": None, "per_day": None, "left": None,
+    def me(request: Request) -> dict:
+        """What this site lets the page offer, and who is signed in."""
+        who = site.signin and orcid.read_session(site.signin.secret,
+                                                 request.cookies.get(orcid.SESSION_COOKIE))
+        return {"signin": site.signin is not None, "orcid": who or None, "per_day": None,
+                "left": None,
                 "settings": site.settings, "add_paper": site.add_paper, "review": site.review,
                 "footer_links": list(site.footer_links)}
 
@@ -530,7 +552,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                                  media_type="application/x-ndjson")
 
     @app.post("/claims/summarize")
-    def summarize_endpoint(req: SummaryRequest) -> StreamingResponse:
+    def summarize_endpoint(req: SummaryRequest, viewer: Viewer) -> StreamingResponse:
         req = pinned_summary(req, site)
         d = store()
         asked = {"at": runs.now(),
@@ -545,7 +567,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
             media_type="application/x-ndjson")
 
     @app.post("/claims/review")
-    def review_endpoint(req: ReviewRequest) -> dict:
+    def review_endpoint(req: ReviewRequest, viewer: Viewer) -> dict:
         d, t0, at = store(), time.perf_counter(), runs.now()
 
         def note(**got) -> None:
@@ -566,11 +588,56 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         note(outcome="answer", **out)
         return out
 
+    if site.signin:
+        signing_in(app, site.signin, web)
     off = ((SETTINGS_PATHS if not site.settings else set())
            | (ADD_PAPER_PATHS if not site.add_paper else set())
-           | (REVIEW_PATHS if not site.review else set()))
+           | (REVIEW_PATHS if not site.review else set())
+           | (SIGNIN_PATHS if site.signin else set()))
     app.router.routes = [r for r in app.router.routes if getattr(r, "path", None) not in off]
     return app
+
+
+def _set_cookie(response: Response, name: str, value: str, max_age: float) -> None:
+    response.set_cookie(name, value, max_age=int(max_age), httponly=True, secure=True,
+                        samesite="lax", path="/")
+
+
+def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) -> None:
+    """GET /auth/orcid and its callback, POST /auth/signout. Every redirect goes to the site's
+    public URL, never one built from the request: behind the proxy the request says http."""
+
+    @app.get("/auth/orcid", include_in_schema=False)
+    def orcid_start(next: str = "/") -> RedirectResponse:
+        nonce = secrets.token_urlsafe(16)
+        response = RedirectResponse(orcid.authorize_url(signin, nonce), status_code=302)
+        _set_cookie(response, orcid.STATE_COOKIE, orcid.make_state(signin.secret, nonce, next),
+                    orcid.STATE_SECONDS)
+        return response
+
+    @app.get(orcid.CALLBACK, include_in_schema=False)
+    def orcid_callback(request: Request, code: str = "", state: str = "") -> RedirectResponse:
+        saved = orcid.read_state(signin.secret, request.cookies.get(orcid.STATE_COOKIE))
+        # compare_digest raises on non-ASCII str, so compare the bytes
+        state_ok = bool(saved and secrets.compare_digest(saved[0].encode(), state.encode()))
+        who = orcid.exchange_code(signin, code, web()) if state_ok and code else None
+        target = saved[1] if state_ok else "/"  # only a state that matches returns to its page
+        if who is None:
+            target += ("&" if "?" in target else "?") + "signin=failed"
+        response = RedirectResponse(signin.public_url + target, status_code=302)
+        response.delete_cookie(orcid.STATE_COOKIE, path="/", secure=True, httponly=True,
+                               samesite="lax")
+        if who:
+            _set_cookie(response, orcid.SESSION_COOKIE, orcid.make_session(signin.secret, who),
+                        orcid.SESSION_SECONDS)
+        return response
+
+    @app.post("/auth/signout", status_code=204, include_in_schema=False)
+    def signout() -> Response:
+        response = Response(status_code=204)
+        response.delete_cookie(orcid.SESSION_COOKIE, path="/", secure=True, httponly=True,
+                               samesite="lax")
+        return response
 
 
 app = create_app()
