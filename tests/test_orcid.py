@@ -16,6 +16,15 @@ def test_a_session_round_trips():
     assert orcid.read_session(SECRET, orcid.make_session(SECRET, IRIS, now=T0), now=T0 + 60) == IRIS
 
 
+@pytest.mark.parametrize("name", ["Iris Quill", "Ø | ‖ 名前", ""])
+def test_a_session_carries_the_name_orcid_gave(name):
+    cookie = orcid.make_session(SECRET, IRIS, name, now=T0)
+    assert orcid.read_session(SECRET, cookie, now=T0 + 60) == IRIS
+    assert orcid.session_name(SECRET, cookie, now=T0 + 60) == name
+    assert orcid.session_name(SECRET, cookie, now=T0 + orcid.SESSION_SECONDS + 1) is None
+    assert orcid.session_name(SECRET, cookie.replace("|", "x", 1), now=T0) is None
+
+
 @pytest.mark.parametrize("mangle", [
     lambda c: c.replace(IRIS, "0000-0001-5109-3700"),  # someone else's iD
     lambda c: c[:-1] + ("0" if c[-1] != "0" else "1"),  # a forged signature
@@ -102,7 +111,7 @@ def test_orcid_exchange_returns_the_id_and_sends_the_client_and_code():
         return httpx.Response(200, json={"orcid": IRIS, "name": "x", "access_token": "t"})
 
     assert orcid.exchange_code(SIGNIN, "code", httpx.Client(
-        transport=httpx.MockTransport(handle))) == IRIS
+        transport=httpx.MockTransport(handle))) == (IRIS, "x")
     [r] = seen
     assert str(r.url) == "https://orcid.org/oauth/token"
     form = r.content.decode()
@@ -110,3 +119,10 @@ def test_orcid_exchange_returns_the_id_and_sends_the_client_and_code():
                  "grant_type=authorization_code",
                  "redirect_uri=https%3A%2F%2Fdoculib.example%2Fauth%2Forcid%2Fcallback"):
         assert part in form
+
+
+@pytest.mark.parametrize(("given", "kept"), [
+    (None, ""), (5, ""), ("  Iris Quill  ", "Iris Quill"), ("y" * 300, "y" * 100)])
+def test_orcid_exchange_keeps_a_short_clean_name_or_none(given, kept):
+    reply = httpx.Response(200, json={"orcid": IRIS, "name": given})
+    assert orcid.exchange_code(SIGNIN, "code", answering(reply)) == (IRIS, kept)

@@ -232,16 +232,24 @@ def test_the_page_offers_orcid_sign_in_and_sign_out():
         assert hook in html
 
 
-def test_the_page_counts_the_questions_left():
+def test_the_page_counts_the_credits_left():
     html = PAGE.read_text(encoding="utf-8")
-    for hook in ('id="left"', "questions left today", "1 question left today",
-                 "No questions left today"):
+    for hook in ('id="left"', "credits left today", "1 credit left today", "Credits exhausted"):
+        assert hook in html
+    assert "question left" not in html and "questions left" not in html
+
+
+def test_the_page_shows_who_is_signed_in():
+    html = PAGE.read_text(encoding="utf-8")
+    for hook in ('id="who"', 'id="who-name"', 'class="orcid-icon"',
+                 '"https://orcid.org/" + me.orcid', "me.name || me.orcid"):
         assert hook in html
 
 
-def test_the_page_names_where_questions_go():
+def test_the_page_says_it_is_a_research_preview():
     html = PAGE.read_text(encoding="utf-8")
-    assert "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered." in html
+    assert "This application is a research preview. Submitted questions are stored and processed by large language models (LLMs) for analysis." in html
+    assert "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered." not in html
     assert 'id="site-foot"' in html
 
 

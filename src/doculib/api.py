@@ -520,18 +520,19 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
             if not a.admitted:
                 wait = wait_text(a.retry_after)
                 raise HTTPException(429, (
-                    f"You have no questions left today; the next opens in {wait}."
+                    f"You have no credits left today; the next opens in {wait}."
                     if a.refused_by == "own" else
-                    f"Today's questions for this site are used up; the next opens in {wait}."),
+                    f"Today's credits for this site are used up; the next opens in {wait}."),
                     headers={"Retry-After": str(max(1, math.ceil(a.retry_after)))})
             return start()
 
     @app.get("/me")
     def me(request: Request) -> dict:
         """What this site lets the page offer, and who is signed in."""
-        who = site.signin and orcid.read_session(site.signin.secret,
-                                                 request.cookies.get(orcid.SESSION_COOKIE))
-        return {"signin": site.signin is not None, "orcid": who or None,
+        cookie = request.cookies.get(orcid.SESSION_COOKIE)
+        who = site.signin and orcid.read_session(site.signin.secret, cookie)
+        name = orcid.session_name(site.signin.secret, cookie) if who else None
+        return {"signin": site.signin is not None, "orcid": who or None, "name": name or None,
                 "per_day": per_day(site, who) if who else None,
                 "left": allowance(store(), site, who).left if who else None,
                 "settings": site.settings, "add_paper": site.add_paper, "review": site.review,
@@ -666,7 +667,8 @@ def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) ->
         saved = orcid.read_state(signin.secret, request.cookies.get(orcid.STATE_COOKIE))
         # compare_digest raises on non-ASCII str, so compare the bytes
         state_ok = bool(saved and secrets.compare_digest(saved[0].encode(), state.encode()))
-        who = orcid.exchange_code(signin, code, web()) if state_ok and code else None
+        got = orcid.exchange_code(signin, code, web()) if state_ok and code else None
+        who, name = got or (None, "")
         target = saved[1] if state_ok else "/"  # only a state that matches returns to its page
         if who is None:
             target += ("&" if "?" in target else "?") + "signin=failed"
@@ -674,8 +676,8 @@ def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) ->
         response.delete_cookie(orcid.STATE_COOKIE, path="/", secure=True, httponly=True,
                                samesite="lax")
         if who:
-            _set_cookie(response, orcid.SESSION_COOKIE, orcid.make_session(signin.secret, who),
-                        orcid.SESSION_SECONDS)
+            _set_cookie(response, orcid.SESSION_COOKIE,
+                        orcid.make_session(signin.secret, who, name), orcid.SESSION_SECONDS)
         return response
 
     @app.post("/auth/signout", status_code=204, include_in_schema=False)

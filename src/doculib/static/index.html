@@ -59,7 +59,17 @@ button, select, textarea { font: inherit; color: inherit; }
 .settings .help { margin: .5rem 0 0; }
 .settings h3 { font: 600 .9375rem var(--sans); margin: 1.1rem 0 0; }
 #add-paper summary { right: 6.5rem; }  /* beside Settings */
-.account { position: absolute; top: 0; right: 0; line-height: 2.15rem; }  /* where Settings is */
+.account {  /* where Settings is, centred on the title's line */
+  position: absolute; top: 0; right: 0; height: 2.15rem;
+  display: flex; align-items: center; gap: .75rem;
+}
+.account .plain { line-height: 1.4; }
+#signin, #who { display: inline-flex; align-items: center; gap: .4rem; text-decoration: none; }
+#who { max-width: 18rem; color: var(--soft); }
+#who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#who:hover #who-name { text-decoration: underline; }
+.orcid-icon { width: 1.05rem; height: 1.05rem; flex: none; }
+@media (max-width: 40rem) { #who-name { display: none; } }  /* the iD icon alone */
 #left { font-size: .875rem; color: var(--soft); }
 #site-foot { max-width: 64rem; margin: -2rem auto 0; padding: 0 1rem 2rem; font-size: .8125rem;
   color: var(--muted); }
@@ -385,8 +395,20 @@ mark {
       <polygon points="24,7.1 27.81,9.3 27.81,13.7 24,15.9 20.19,13.7 20.19,9.3" fill="none"
         stroke="url(#mark-hue)" stroke-width="2"/>
     </svg><span>DocuLib Evidence API (<i>M. tuberculosis</i>)</span></h1>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <!-- ORCID's iD icon, as its brand guidelines ask beside an authenticated iD -->
+      <symbol id="orcid-id" viewBox="0 0 256 256">
+        <path fill="#A6CE39" d="M256,128c0,70.7-57.3,128-128,128C57.3,256,0,198.7,0,128C0,57.3,57.3,0,128,0C198.7,0,256,57.3,256,128z"/>
+        <path fill="#FFF" d="M86.3,186.2H70.9V79.1h15.4v48.4V186.2z"/>
+        <path fill="#FFF" d="M108.9,79.1h41.6c39.6,0,57,28.3,57,53.6c0,27.5-21.5,53.6-56.8,53.6h-41.8V79.1z M124.3,172.4h24.5c34.9,0,42.9-26.5,42.9-39.7c0-21.5-13.7-39.7-43.7-39.7h-23.7V172.4z"/>
+        <path fill="#FFF" d="M88.7,56.8c0,5.5-4.5,10.1-10.1,10.1c-5.6,0-10.1-4.6-10.1-10.1c0-5.6,4.5-10.1,10.1-10.1C84.2,46.7,88.7,51.3,88.7,56.8z"/>
+      </symbol>
+    </svg>
     <span class="account">
-      <a id="signin" href="/auth/orcid?next=/" hidden>Sign in with ORCID</a>
+      <a id="signin" class="plain" href="/auth/orcid?next=/" hidden><svg class="orcid-icon"
+        aria-hidden="true"><use href="#orcid-id"/></svg>Sign in with ORCID</a>
+      <a id="who" target="_blank" rel="noopener" hidden><svg class="orcid-icon"
+        aria-hidden="true"><use href="#orcid-id"/></svg><span id="who-name"></span></a>
       <button type="button" class="plain" id="signout" hidden>Sign out</button>
     </span>
     <hr>
@@ -602,7 +624,7 @@ let review = null, reviewOpen = false;  // {running} | {error} | the reviewer's 
 let reviewAbort = null, reviewRuns = [];  // reviewRuns as summaryRuns, one per review
 let runId = null;                 // the server's id for this ask, also in the URL
 const landing = new URLSearchParams(location.search);  // read before reset() clears the URL
-let site = { signin: false, orcid: null, per_day: null, left: null, settings: true,
+let site = { signin: false, orcid: null, name: null, per_day: null, left: null, settings: true,
   add_paper: true, review: true, footer_links: [] };  // GET /me: what this site allows
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
@@ -769,7 +791,7 @@ async function ask(claim) {
     progressTimer = setTimeout(() => setProgress(null), 700);
   } else setProgress(null);
   render();
-  loadSite();  // the questions left
+  loadSite();  // the credits left
   if (answer && BUCKETS.some((k) => lists[k].length)) summarize();  // always: no click needed
 }
 
@@ -1753,17 +1775,22 @@ function applySite(me) {
   }
   const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
   $("signin").hidden = !out;
-  $("signout").hidden = $("left").hidden = !inside;
+  $("signout").hidden = $("who").hidden = $("left").hidden = !inside;
   if (inside) {
-    $("left").textContent = me.left === 0 ? "No questions left today"
-      : me.left === 1 ? "1 question left today" : `${me.left} questions left today`;
+    $("who").href = "https://orcid.org/" + me.orcid;
+    $("who-name").textContent = me.name || me.orcid;
+    $("who").title = me.orcid;
+    $("who").setAttribute("aria-label", `${me.name || me.orcid}, ORCID record`);
+    $("left").textContent = me.left === 0 ? "Credits exhausted"
+      : me.left === 1 ? "1 credit left today" : `${me.left} credits left today`;
   }
   claimBox.disabled = out;
   const siteFoot = $("site-foot");
   siteFoot.replaceChildren(...[
     me.footer_links.length ? el("p", {}, me.footer_links.flatMap((l, i) =>
       [i ? " \u00b7 " : "", el("a", { href: l.url }, l.label)])) : null,
-    me.signin ? el("p", {}, "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered.")
+    me.signin ? el("p", {},
+      "This application is a research preview. Submitted questions are stored and processed by large language models (LLMs) for analysis.")
       : null,
   ].filter(Boolean));
   siteFoot.hidden = !siteFoot.childElementCount;

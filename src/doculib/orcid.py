@@ -1,6 +1,8 @@
 """ORCID sign-in: a signed session cookie that names an ORCID iD, the signed state that carries a
-sign-in to ORCID and back, and ORCID's two calls. Nothing ORCID returns is kept but the iD."""
+sign-in to ORCID and back, and ORCID's two calls. Of what ORCID returns, the iD and the name are
+kept, in the visitor's own cookie only; the token is discarded."""
 
+import base64
 import hashlib
 import hmac
 import time
@@ -39,21 +41,39 @@ def _unsigned(secret: str, purpose: str, value: str | None, n: int) -> list[str]
     return parts[:-1]
 
 
-def make_session(secret: str, orcid: str, now: float | None = None) -> str:
+def make_session(secret: str, orcid: str, name: str = "", now: float | None = None) -> str:
     now = time.time() if now is None else now
-    return _signed(secret, "session", orcid, str(int(now + SESSION_SECONDS)))
+    # base64url, so a name may hold "|" and any script and still be one cookie-safe field
+    coded = base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")
+    return _signed(secret, "session", orcid, coded, str(int(now + SESSION_SECONDS)))
 
 
-def read_session(secret: str, cookie: str | None, now: float | None = None) -> str | None:
-    """The signed-in ORCID iD, or None: a bad cookie is no cookie, never an error."""
-    fields = _unsigned(secret, "session", cookie, 2)
+def _session(secret: str, cookie: str | None, now: float | None) -> tuple[str, str] | None:
+    """(iD, name) of a live session, or None: a bad cookie is no cookie, never an error."""
+    fields = _unsigned(secret, "session", cookie, 3)
     if fields is None:
         return None
-    orcid, expiry = fields
+    orcid, coded, expiry = fields
     now = time.time() if now is None else now
     if not ORCID_ID.fullmatch(orcid) or not expiry.isdigit() or int(expiry) <= now:
         return None
-    return orcid
+    try:
+        name = base64.urlsafe_b64decode(coded + "=" * (-len(coded) % 4)).decode()
+    except ValueError:  # binascii.Error and UnicodeDecodeError both are
+        return None
+    return orcid, name
+
+
+def read_session(secret: str, cookie: str | None, now: float | None = None) -> str | None:
+    """The signed-in ORCID iD, or None."""
+    session = _session(secret, cookie, now)
+    return session[0] if session else None
+
+
+def session_name(secret: str, cookie: str | None, now: float | None = None) -> str | None:
+    """The signed-in name ORCID gave ("" when it gave none), or None when nobody is signed in."""
+    session = _session(secret, cookie, now)
+    return session[1] if session else None
 
 
 def safe_next(path: str | None) -> str:
@@ -89,8 +109,8 @@ def authorize_url(signin: SignIn, nonce: str) -> str:
     return f"{signin.orcid_base}/oauth/authorize?{query}"
 
 
-def exchange_code(signin: SignIn, code: str, http: httpx.Client) -> str | None:
-    """The iD ORCID vouches for, or None. The access token and the name are discarded."""
+def exchange_code(signin: SignIn, code: str, http: httpx.Client) -> tuple[str, str] | None:
+    """(the iD ORCID vouches for, the name it gives or ""), or None. The token is discarded."""
     try:
         response = http.post(f"{signin.orcid_base}/oauth/token", data={
             "client_id": signin.client_id, "client_secret": signin.client_secret,
@@ -98,7 +118,10 @@ def exchange_code(signin: SignIn, code: str, http: httpx.Client) -> str | None:
             "redirect_uri": signin.public_url + CALLBACK},
             headers={"Accept": "application/json"}, timeout=10.0)
         body = response.json()
-        orcid = body.get("orcid") if response.status_code == 200 and isinstance(body, dict) else None
+        ok = response.status_code == 200 and isinstance(body, dict)
+        orcid, name = (body.get("orcid"), body.get("name")) if ok else (None, None)
     except Exception:  # noqa: BLE001 - any failure is no sign-in
         return None
-    return orcid if isinstance(orcid, str) and ORCID_ID.fullmatch(orcid) else None
+    if not (isinstance(orcid, str) and ORCID_ID.fullmatch(orcid)):
+        return None
+    return orcid, name.strip()[:100] if isinstance(name, str) else ""

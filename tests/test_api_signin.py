@@ -26,7 +26,7 @@ def orcid_and_jev(request: httpx.Request) -> httpx.Response:
     """ORCID's token URL vouches for IRIS when the code is "ok"; anything else is Jev."""
     if request.url.path == "/oauth/token":
         if b"code=ok" in request.content:
-            return httpx.Response(200, json={"orcid": IRIS})
+            return httpx.Response(200, json={"orcid": IRIS, "name": "Iris Quill"})
         return httpx.Response(401, json={"error": "invalid_grant"})
     return httpx.Response(200, json=jev_reply(0.9))
 
@@ -116,7 +116,8 @@ def test_the_callback_signs_in_and_returns_to_the_public_url(signing):
     assert {"httponly", "secure"} <= set(attrs) and attrs["samesite"].lower() == "lax"
     assert attrs["max-age"] == str(int(orcid.SESSION_SECONDS)) and "domain" not in attrs
     assert cookie_attributes(back, orcid.STATE_COOKIE)["max-age"] == "0"
-    assert c.get("/me").json()["orcid"] == IRIS
+    me = c.get("/me").json()
+    assert me["orcid"] == IRIS and me["name"] == "Iris Quill"
 
 
 def test_a_callback_whose_state_does_not_match_goes_home_failed(signing):
@@ -153,7 +154,8 @@ def test_sign_out_clears_the_session(signing):
     assert c.get("/me").json()["orcid"] == IRIS
     r = c.post("/auth/signout")
     assert r.status_code == 204 and cookie_attributes(r, orcid.SESSION_COOKIE)["max-age"] == "0"
-    assert c.get("/me").json()["orcid"] is None
+    me = c.get("/me").json()
+    assert me["orcid"] is None and me["name"] is None
 
 
 def test_without_signin_there_is_no_sign_in_route(claims_app):
@@ -171,7 +173,7 @@ def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
     used(db, 5)
     r = signed_in(signing()).post("/claims/support/stream", json=ASK)
     assert r.status_code == 429 and 86000 < int(r.headers["retry-after"]) <= 86400
-    assert r.json()["detail"].startswith("You have no questions left today; the next opens in 2")
+    assert r.json()["detail"].startswith("You have no credits left today; the next opens in 2")
     assert db.runs.count_documents({}) == 5
 
 
@@ -180,7 +182,7 @@ def test_the_open_group_refusal_says_the_site_is_used_up(signing, tiny_corpus):
     r = signed_in(signing(Site(signin=SIGNIN, open_per_day_total=1))).post(
         "/claims/support/stream", json=ASK)
     assert r.status_code == 429
-    assert r.json()["detail"].startswith("Today's questions for this site are used up; ")
+    assert r.json()["detail"].startswith("Today's credits for this site are used up; ")
 
 
 def test_a_burst_of_asks_cannot_pass_the_count_together(signing, tiny_corpus):
