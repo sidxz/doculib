@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections.abc import Generator
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
@@ -11,6 +12,7 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator
 from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL, runnable
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
+from doculib.folders import read_lines
 from doculib.llm import StreamCall, cost
 from doculib.runs import RUN_ID
 
@@ -104,6 +106,50 @@ class SummaryRequest(BaseModel):
         if len({s.n for s in sources}) < len(sources):
             raise ValueError("two sources share a number n")
         return sources
+
+
+MAX_SOURCES = 40  # the most a summary of a stored run may cite
+
+
+def author_line(authors: list[str] | None) -> str | None:
+    """As the page's authorLine: the first author, "et al." when there are more."""
+    if not authors:
+        return None
+    return f"{authors[0]} et al." if len(authors) > 1 else authors[0]
+
+
+def _cut(value: str | None, most: int) -> str | None:
+    return value[:most] if value else None
+
+
+def from_run(req: SummaryRequest, run: dict, root: Path) -> SummaryRequest:
+    """`req` with every word the model reads taken from the stored run: the claim, the counts,
+    and each source's text and paper as the page builds them. Of each source only its number,
+    side and passage are the caller's. A ValueError for a passage the run did not return on that
+    side, and for more than MAX_SOURCES sources."""
+    if len(req.sources) > MAX_SOURCES:
+        raise ValueError(f"a summary cites at most {MAX_SOURCES} sources")
+    response = run["response"]
+    sources = []
+    for s in req.sources:
+        item = next((i for i in response[s.side] if i["passage_id"] == s.passage_id), None)
+        if item is None:
+            raise ValueError(f"source {s.n}: the answer has no such passage on {s.side}")
+        paper, text = item["paper"], item.get("evidence")
+        if not text:
+            pid, span = s.passage_id.rsplit(":", 1)
+            text = " ".join(read_lines(pid, *map(int, span.split("-")), root))
+        sources.append(Source(
+            n=s.n, side=s.side, passage_id=s.passage_id, text=text[:4000],
+            title=_cut(paper.get("title"), 1000), authors=_cut(author_line(paper.get("authors")), 1000),
+            journal=_cut(paper.get("journal"), 300), year=paper.get("year"),
+            design=_cut(paper.get("design"), 300), evidence_kind=_cut(item.get("evidence_kind"), 300),
+            reason=_cut(item.get("reason"), 1000) if s.side == "near_misses" else None,
+            retracted=paper.get("is_retracted") is True))
+    return SummaryRequest(claim=run["request"]["claim"], sources=sources,
+                          found={k: response["counts"][k] for k in ("supports", "refutes",
+                                                                    "near_misses")},
+                          model=req.model, effort=req.effort, fresh=req.fresh, run_id=req.run_id)
 
 
 def quoted(value: object) -> str:

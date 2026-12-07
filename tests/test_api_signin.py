@@ -11,6 +11,7 @@ import pytest
 from conftest import jev_reply
 from fastapi.testclient import TestClient
 from pymongo.errors import ServerSelectionTimeoutError
+from test_summary import INFO, FakeStream
 
 from doculib import orcid
 from doculib.site import SignIn, Site
@@ -214,3 +215,63 @@ def test_me_reports_the_questions_left(signing, tiny_corpus):
     used(tiny_corpus[1], 2)
     me = signed_in(signing()).get("/me").json()
     assert (me["per_day"], me["left"]) == (5, 3)
+
+
+def asked(c: TestClient, db) -> dict:
+    """The run of one streamed ask by the session's viewer."""
+    r = c.post("/claims/support/stream", json=ASK)
+    return db.runs.find_one({"_id": json.loads(r.text.splitlines()[0])["id"]})
+
+
+def summary_of(run: dict, **source) -> dict:
+    item = run["response"]["supports"][0]
+    return {"claim": ASK["claim"], "run_id": run["_id"], "sources": [
+        {"n": 1, "side": "supports", "text": "INJECTED", "passage_id": item["passage_id"]}
+        | source]}
+
+
+def test_a_signed_in_summary_needs_the_callers_own_finished_run(signing, tiny_corpus):
+    db = tiny_corpus[1]
+    c = signed_in(signing(stream_call=FakeStream("Yes\n\nSupported [1].", INFO)))
+    run = asked(c, db)
+    body = summary_of(run)
+    assert c.post("/claims/summarize", json=body | {"run_id": None}).status_code == 422
+    db.runs.update_one({"_id": run["_id"]}, {"$set": {"viewer": OTHER}})
+    assert c.post("/claims/summarize", json=body).status_code == 404
+    db.runs.update_one({"_id": run["_id"]}, {"$set": {"viewer": IRIS, "status": "running"}})
+    assert c.post("/claims/summarize", json=body).status_code == 409
+    db.runs.update_one({"_id": run["_id"]}, {"$set": {"status": "done"}})
+    for n in (2, 3):  # two different requests, so neither is from the cache
+        assert c.post("/claims/summarize", json=summary_of(run, n=n)).status_code == 200
+    r = c.post("/claims/summarize", json=summary_of(run, n=7))
+    assert r.status_code == 429 and r.json()["detail"] == "This answer has had its two summaries."
+
+
+def test_a_signed_in_summary_refuses_a_passage_its_run_did_not_return(signing, tiny_corpus):
+    c = signed_in(signing(stream_call=FakeStream("Yes\n\nSupported [1].", INFO)))
+    run = asked(c, tiny_corpus[1])
+    r = c.post("/claims/summarize", json=summary_of(run, passage_id="PMID999:1-2"))
+    assert r.status_code == 422
+    assert tiny_corpus[1].runs.find_one({"_id": run["_id"]})["summary_attempts"] == 0
+
+
+def test_a_signed_in_summary_sends_the_model_only_the_runs_text(signing, tiny_corpus):
+    fake = FakeStream("Yes\n\nSupported [1].", INFO)
+    c = signed_in(signing(stream_call=fake))
+    run = asked(c, tiny_corpus[1])
+    assert c.post("/claims/summarize", json=summary_of(run)).status_code == 200
+    [params] = fake.calls
+    text = params["messages"][0]["content"]
+    assert run["response"]["supports"][0]["evidence"] in text and "INJECTED" not in text
+
+
+def test_a_cached_summary_is_not_an_attempt(signing, tiny_corpus):
+    c = signed_in(signing(stream_call=FakeStream("Yes\n\nSupported [1].", INFO)))
+    run = asked(c, tiny_corpus[1])
+    done = []
+    for _ in range(3):
+        r = c.post("/claims/summarize", json=summary_of(run))
+        assert r.status_code == 200
+        done.append(json.loads(r.text.splitlines()[-1]))
+    assert [d["cached"] for d in done] == [False, True, True]
+    assert tiny_corpus[1].runs.find_one({"_id": run["_id"]})["summary_attempts"] == 1

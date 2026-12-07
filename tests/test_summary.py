@@ -9,8 +9,9 @@ from fastapi.testclient import TestClient
 
 from doculib import summary
 from doculib.config import SUMMARY_MODEL
+from doculib.folders import read_lines
 from doculib.llm import FALLBACK_BETA, stream_claude
-from doculib.summary import SummaryRequest, summarize, user_text
+from doculib.summary import MAX_SOURCES, SummaryRequest, author_line, from_run, summarize, user_text
 
 INFO = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-opus-5-5",
         "stop_reason": "end_turn", "refusal": None}
@@ -269,3 +270,54 @@ def test_the_endpoint_sends_the_label_as_its_own_line(claims_app):
     events = lines(claims_app(stream_call=FakeStream("Yes\n\n", "Supported [1].", INFO)), REQ)
     assert events[:2] == [{"event": "label", "label": "Yes"},
                           {"event": "delta", "text": "Supported [1]."}]
+
+
+def asked_run(claims_app, tiny_corpus) -> dict:
+    """A finished run of an ask over tiny_corpus, as it is stored."""
+    TestClient(claims_app()).post("/claims/support/stream", json={"claim": REQ["claim"]})
+    return tiny_corpus[1].runs.find_one()
+
+
+def test_author_line():
+    assert [author_line(a) for a in ([], None, ["A"], ["A", "B"])] == [None, None, "A", "A et al."]
+
+
+def test_from_run_takes_every_word_from_the_run(claims_app, tiny_corpus):
+    run = asked_run(claims_app, tiny_corpus)
+    item = run["response"]["supports"][0]
+    run["response"]["supports"][0]["paper"]["authors"] = ["A", "B"]
+    req = SummaryRequest(claim="Something else entirely?", found={"supports": 99}, sources=[
+        SOURCE | {"text": "INJECTED", "title": "x", "journal": "y", "passage_id": item["passage_id"]}])
+    got = from_run(req, run, tiny_corpus[0])
+    [s] = got.sources
+    assert (s.n, s.side, s.passage_id) == (1, "supports", item["passage_id"])
+    assert s.text == item["evidence"] and "INJECTED" not in s.text
+    assert (s.title, s.journal, s.year, s.authors) == (
+        item["paper"]["title"], item["paper"]["journal"], item["paper"]["year"], "A et al.")
+    assert (s.evidence_kind, s.reason, s.retracted) == (item["evidence_kind"], None, False)
+    assert got.claim == run["request"]["claim"]
+    assert got.found == {k: run["response"]["counts"][k] for k in ("supports", "refutes",
+                                                                  "near_misses")}
+
+
+def test_from_run_reads_the_passage_when_it_has_no_evidence_sentences(claims_app, tiny_corpus):
+    run = asked_run(claims_app, tiny_corpus)
+    run["response"]["supports"][0]["evidence"] = None
+    req = SummaryRequest(claim=REQ["claim"], sources=[SOURCE | {"passage_id": "PMID111:2-4"}])
+    [s] = from_run(req, run, tiny_corpus[0]).sources
+    assert s.text == " ".join(read_lines("PMID111", 2, 4, tiny_corpus[0]))
+
+
+def test_from_run_refuses_a_passage_the_run_did_not_return_on_that_side(claims_app, tiny_corpus):
+    run = asked_run(claims_app, tiny_corpus)
+    for source in (SOURCE | {"passage_id": "PMID111:2-4", "side": "refutes"},
+                   SOURCE | {"passage_id": "PMID222:2-4"}, SOURCE):
+        with pytest.raises(ValueError, match="passage"):
+            from_run(SummaryRequest(claim=REQ["claim"], sources=[source]), run, tiny_corpus[0])
+
+
+def test_from_run_refuses_more_than_40_sources(claims_app, tiny_corpus):
+    run = asked_run(claims_app, tiny_corpus)
+    sources = [SOURCE | {"n": n, "passage_id": "PMID111:2-4"} for n in range(1, MAX_SOURCES + 2)]
+    with pytest.raises(ValueError, match="40"):
+        from_run(SummaryRequest(claim=REQ["claim"], sources=sources), run, tiny_corpus[0])

@@ -62,3 +62,16 @@ def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
     # neither the run nor the passage ids are in the summary's cache key
     assert db.decisions.find_one({"stage": "summary"})["claim_sha"] == sha(
         SummaryRequest(**SUMMARY_REQ).model_dump_json())
+
+
+def test_a_run_allows_two_summary_attempts(tiny_corpus):
+    db = tiny_corpus[1]
+    run_id = runs.start(db, "me", {"claim": "x"}, streamed=True)
+    assert runs.reserve_summary(db, run_id, "me") is None  # still running
+    runs.finish(db, run_id, "done")
+    assert runs.reserve_summary(db, run_id, "someone else") is None
+    assert runs.reserve_summary(db, run_id, "me")["_id"] == run_id
+    assert runs.reserve_summary(db, run_id, "me")["_id"] == run_id
+    assert runs.reserve_summary(db, run_id, "me") is None
+    runs.give_back(db, run_id)
+    assert runs.reserve_summary(db, run_id, "me")["_id"] == run_id

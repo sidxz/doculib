@@ -67,7 +67,7 @@ from doculib.retrieve import (
 )
 from doculib.review import ReviewError, ReviewRequest, review
 from doculib.site import SignIn, Site, allowance, per_day, wait_text
-from doculib.summary import SummaryRequest, step_model, summarize
+from doculib.summary import SummaryRequest, from_run, step_model, summarize
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
@@ -576,6 +576,8 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
     def summarize_endpoint(req: SummaryRequest, viewer: Viewer) -> StreamingResponse:
         req = pinned_summary(req, site)
         d = store()
+        if site.signin:
+            req = own_run(d, req, viewer)
         asked = {"at": runs.now(),
                  "request": {"model": req.model or SUMMARY_MODEL,
                              "effort": req.effort or SUMMARY_EFFORT, "fresh": req.fresh,
@@ -583,9 +585,32 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                  "sources": [{"n": s.n, "side": s.side, "passage_id": s.passage_id}
                              for s in req.sources]}
         return StreamingResponse(
-            summary_lines(summarize(d, streaming(), req),
-                          lambda got: runs.attach(d, req.run_id, "summaries", asked | got)),
+            summary_lines(summarize(d, streaming(), req), partial(noted, d, req, asked)),
             media_type="application/x-ndjson")
+
+    def noted(d: Db, req: SummaryRequest, asked: dict, got: dict) -> None:
+        runs.attach(d, req.run_id, "summaries", asked | got)
+        if site.signin and got.get("cached") is True:  # from the cache, it cost nothing
+            runs.give_back(d, req.run_id)
+
+    def own_run(d: Db, req: SummaryRequest, viewer: str) -> SummaryRequest:
+        """With sign-in on: `req` as a summary of the viewer's own finished run, its text all
+        from the run, an attempt counted on it (two a run)."""
+        if req.run_id is None:
+            raise HTTPException(422, "a summary names the run it summarizes")
+        run = runs.reserve_summary(d, req.run_id, viewer)
+        if run is None:
+            had = d.runs.find_one({"_id": req.run_id, "viewer": viewer}, {"status": 1})
+            if had is None:
+                raise HTTPException(404, "no such answer")
+            if had["status"] != "done":
+                raise HTTPException(409, "the answer is not finished")
+            raise HTTPException(429, "This answer has had its two summaries.")
+        try:
+            return from_run(req, run, root)
+        except ValueError as e:  # nothing was asked of the model
+            runs.give_back(d, req.run_id)
+            raise HTTPException(422, str(e)) from e
 
     @app.post("/claims/review")
     def review_endpoint(req: ReviewRequest, viewer: Viewer) -> dict:
