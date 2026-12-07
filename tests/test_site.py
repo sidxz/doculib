@@ -33,13 +33,23 @@ def test_a_flag_other_than_on_or_off_stops_the_start(monkeypatch):
 
 
 def test_signin_is_on_with_all_four_settings(monkeypatch):
-    setenv(monkeypatch, **SIGNIN)
+    setenv(monkeypatch, **SIGNIN, DOCULIB_REVIEW="off")
     assert Site.from_settings().signin == SignIn("s", "id", "secret", "https://doculib.example")
 
 
 def test_signin_reads_another_orcid_base(monkeypatch):
-    setenv(monkeypatch, **SIGNIN, DOCULIB_ORCID_BASE="https://sandbox.orcid.org/")
+    setenv(monkeypatch, **SIGNIN, DOCULIB_REVIEW="off",
+           DOCULIB_ORCID_BASE="https://sandbox.orcid.org/")
     assert Site.from_settings().signin.orcid_base == "https://sandbox.orcid.org"
+
+
+def test_signin_with_review_on_stops_the_start(monkeypatch):  # a paid route nobody counts
+    setenv(monkeypatch, **SIGNIN)
+    with pytest.raises(ValueError, match="DOCULIB_REVIEW"):
+        Site.from_settings()
+    monkeypatch.setenv("DOCULIB_REVIEW", "on")
+    with pytest.raises(ValueError, match="DOCULIB_REVIEW"):
+        Site.from_settings()
 
 
 def test_signin_with_some_settings_missing_stops_the_start(monkeypatch):
@@ -52,9 +62,10 @@ def test_collaborators_are_trimmed_orcid_ids(monkeypatch):
     monkeypatch.setenv("DOCULIB_COLLABORATORS", " 0000-0002-1825-0097 , 0000-0001-5109-376X")
     assert Site.from_settings().collaborators == frozenset(
         {"0000-0002-1825-0097", "0000-0001-5109-376X"})
-    monkeypatch.setenv("DOCULIB_COLLABORATORS", "0000-0002-1825-009x")
-    with pytest.raises(ValueError, match="DOCULIB_COLLABORATORS"):
-        Site.from_settings()
+    for typo in ("0000-0002-1825-009x", "0000-0002-1825-0098", "0000-0002-1852-0097"):
+        monkeypatch.setenv("DOCULIB_COLLABORATORS", typo)  # its case, a digit, two swapped
+        with pytest.raises(ValueError, match="DOCULIB_COLLABORATORS"):
+            Site.from_settings()
 
 
 @pytest.mark.parametrize("name", ["DOCULIB_ASK_PER_DAY", "DOCULIB_COLLABORATOR_PER_DAY",

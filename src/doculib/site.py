@@ -42,13 +42,16 @@ class Site:
     def from_settings(cls) -> "Site":
         """The site the settings describe; a malformed value is a ValueError naming its setting,
         so the server stops at start rather than run a site nobody asked for."""
-        return cls(settings=_flag("DOCULIB_SETTINGS"), add_paper=_flag("DOCULIB_ADD_PAPER"),
+        site = cls(settings=_flag("DOCULIB_SETTINGS"), add_paper=_flag("DOCULIB_ADD_PAPER"),
                    review=_flag("DOCULIB_REVIEW"), signin=_signin(),
                    ask_per_day=_count("DOCULIB_ASK_PER_DAY", cls.ask_per_day),
                    collaborator_per_day=_count("DOCULIB_COLLABORATOR_PER_DAY",
                                                cls.collaborator_per_day),
                    open_per_day_total=_count("DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
                    collaborators=_collaborators(), footer_links=_footer_links())
+        if site.signin and site.review:  # it reads the browser's text and no allowance counts it
+            raise ValueError("DOCULIB_REVIEW must be off when ORCID sign-in is on")
+        return site
 
 
 @dataclass(frozen=True)
@@ -125,11 +128,23 @@ def _signin() -> SignIn | None:
                   orcid_base=(_get("DOCULIB_ORCID_BASE") or SignIn.orcid_base).rstrip("/"))
 
 
+def _is_orcid(x: str) -> bool:
+    """x is an ORCID iD with a check character that matches (ISO 7064 11-2), so one digit
+    wrong, and most swaps, are caught."""
+    if not ORCID_ID.fullmatch(x):
+        return False
+    total = 0
+    for digit in x[:-1].replace("-", ""):
+        total = (total + int(digit)) * 2
+    check = (12 - total % 11) % 11
+    return x[-1] == ("X" if check == 10 else str(check))
+
+
 def _collaborators() -> frozenset[str]:
     ids = [x.strip() for x in _get("DOCULIB_COLLABORATORS").split(",") if x.strip()]
-    if bad := [x for x in ids if not ORCID_ID.fullmatch(x)]:
-        raise ValueError(f"DOCULIB_COLLABORATORS: {', '.join(bad)} is not an ORCID iD "
-                         "(0000-0000-0000-000X, with a capital X)")
+    if bad := [x for x in ids if not _is_orcid(x)]:
+        raise ValueError(f"DOCULIB_COLLABORATORS: {', '.join(bad)} is not an ORCID iD; check "
+                         "each digit (0000-0000-0000-000X, with a capital X)")
     return frozenset(ids)
 
 

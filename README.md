@@ -109,7 +109,7 @@ stops the server, naming the setting.
 |---|---|---|
 | `DOCULIB_SETTINGS` | `on` | `off` drops the Settings panel and `GET /models`: every model, the cache and the re-read are the server's. |
 | `DOCULIB_ADD_PAPER` | `on` | `off` drops Add a paper and the `/papers/{pmid}/pdf` routes. Open PDF stays. |
-| `DOCULIB_REVIEW` | `on` | `off` drops LLM cross validation and `POST /claims/review`. |
+| `DOCULIB_REVIEW` | `on` | `off` drops LLM cross validation and `POST /claims/review`. It must be `off` with ORCID sign-in. |
 | `DOCULIB_SECRET` | | Signs the sign-in cookies. |
 | `DOCULIB_ORCID_CLIENT_ID` | | The site's ORCID client. |
 | `DOCULIB_ORCID_CLIENT_SECRET` | | Its secret. |
