@@ -1,6 +1,10 @@
-import pytest
+import uuid
+from datetime import UTC, datetime, timedelta
 
-from doculib.site import SignIn, Site
+import pytest
+from conftest import mongo_db
+
+from doculib.site import SignIn, Site, allowance, per_day, wait_text
 
 SIGNIN = {"DOCULIB_SECRET": "s", "DOCULIB_ORCID_CLIENT_ID": "id",
           "DOCULIB_ORCID_CLIENT_SECRET": "secret", "DOCULIB_PUBLIC_URL": "https://doculib.example/"}
@@ -85,3 +89,73 @@ def test_footer_links_are_a_json_list_of_https_links(monkeypatch):
         monkeypatch.setenv("DOCULIB_FOOTER_LINKS", bad)
         with pytest.raises(ValueError, match="DOCULIB_FOOTER_LINKS"):
             Site.from_settings()
+
+
+NOW = datetime(2026, 12, 7, 12, tzinfo=UTC)
+ME, PAL = "0000-0002-1825-0097", "0000-0001-5109-376X"
+ALLOW = Site(collaborators=frozenset({PAL}))
+
+
+def ran(db, viewer: str, ago: timedelta = timedelta(hours=1), n: int = 1) -> None:
+    db.runs.insert_many([{"_id": str(uuid.uuid4()), "viewer": viewer,
+                          "started_at": (NOW - ago).isoformat()} for _ in range(n)])
+
+
+def stranger(i: int) -> str:
+    return f"0000-0000-0000-{i:04d}"
+
+
+@pytest.fixture
+def db(tmp_path):
+    return mongo_db(tmp_path)
+
+
+def test_per_day_is_the_collaborators_or_everyone_elses():
+    assert (per_day(ALLOW, PAL), per_day(ALLOW, ME)) == (50, 5)
+
+
+def test_a_signed_in_visitor_has_5_a_day(db):
+    ran(db, ME, ago=timedelta(hours=3))
+    ran(db, ME, n=3)
+    a = allowance(db, ALLOW, ME, now=NOW)
+    assert (a.admitted, a.refused_by, a.left, a.retry_after) == (True, None, 1, 0.0)
+    ran(db, ME)
+    a = allowance(db, ALLOW, ME, now=NOW)
+    assert (a.admitted, a.refused_by, a.left) == (False, "own", 0)
+    assert a.retry_after == pytest.approx(21 * 3600, abs=1)  # the oldest, 3 h ago, + 24 h
+
+
+def test_a_collaborator_has_50_and_is_not_under_the_open_total(db):
+    for i in range(15):
+        ran(db, stranger(i))
+    ran(db, PAL, n=49)
+    a = allowance(db, ALLOW, PAL, now=NOW)
+    assert (a.admitted, a.left) == (True, 1)
+    ran(db, PAL)
+    assert allowance(db, ALLOW, PAL, now=NOW).refused_by == "own"
+
+
+def test_the_open_group_shares_15(db):
+    ran(db, PAL, n=30)
+    assert allowance(db, ALLOW, ME, now=NOW).left == 5
+    for i in range(12):
+        ran(db, stranger(i), ago=timedelta(hours=2 + i))
+    assert allowance(db, ALLOW, ME, now=NOW).left == 3  # the open group's remainder is smaller
+    for i in range(12, 15):
+        ran(db, stranger(i))
+    a = allowance(db, ALLOW, ME, now=NOW)
+    assert (a.admitted, a.refused_by, a.left) == (False, "open", 0)
+    assert a.retry_after == pytest.approx(11 * 3600, abs=1)  # the oldest, 13 h ago, + 24 h
+
+
+def test_the_window_is_the_last_24_hours(db):
+    ran(db, ME, ago=timedelta(hours=24, seconds=-1))
+    ran(db, ME, ago=timedelta(hours=24, seconds=1))
+    assert allowance(db, ALLOW, ME, now=NOW).left == 4
+
+
+@pytest.mark.parametrize(("seconds", "text"), [
+    (0.2, "1 min"), (60, "1 min"), (61, "2 min"), (3540, "59 min"), (3541, "1 h 0 min"),
+    (3 * 3600 + 5 * 60, "3 h 5 min"), (86399.5, "24 h 0 min")])
+def test_the_wait_is_hours_and_minutes_rounded_up(seconds, text):
+    assert wait_text(seconds) == text

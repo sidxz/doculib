@@ -5,6 +5,7 @@ GET /papers/{pmid}/pdf-link (where to find a PDF); GET /me (what this site lets 
 /health. The Site decides which of them are served (site.py)."""
 
 import json
+import math
 import queue
 import re
 import secrets
@@ -65,7 +66,7 @@ from doculib.retrieve import (
     visible,
 )
 from doculib.review import ReviewError, ReviewRequest, review
-from doculib.site import SignIn, Site
+from doculib.site import SignIn, Site, allowance, per_day, wait_text
 from doculib.summary import SummaryRequest, step_model, summarize
 
 Edition = Literal["personal", "public"]
@@ -323,6 +324,8 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
 
     real: dict = {}
     lock = threading.Lock()
+    # ponytail: one in-process lock, as the API is one process; a counter in MongoDB if it ever runs more
+    counting = threading.Lock()
     one_paper = threading.Lock()  # one add or remove at a time
 
     @app.exception_handler(PyMongoError)
@@ -507,13 +510,30 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL,
                              "review": REVIEW_MODEL}}
 
+    def admitted(d: Db, viewer: str, start: Callable[[], str]) -> str:
+        """start(), the run's id, if the viewer has a question left; else a 429. With sign-in off
+        nothing is counted."""
+        if not site.signin:
+            return start()
+        with counting:  # the count and the run it admits, so a burst cannot all pass the count
+            a = allowance(d, site, viewer)
+            if not a.admitted:
+                wait = wait_text(a.retry_after)
+                raise HTTPException(429, (
+                    f"You have no questions left today; the next opens in {wait}."
+                    if a.refused_by == "own" else
+                    f"Today's questions for this site are used up; the next opens in {wait}."),
+                    headers={"Retry-After": str(max(1, math.ceil(a.retry_after)))})
+            return start()
+
     @app.get("/me")
     def me(request: Request) -> dict:
         """What this site lets the page offer, and who is signed in."""
         who = site.signin and orcid.read_session(site.signin.secret,
                                                  request.cookies.get(orcid.SESSION_COOKIE))
-        return {"signin": site.signin is not None, "orcid": who or None, "per_day": None,
-                "left": None,
+        return {"signin": site.signin is not None, "orcid": who or None,
+                "per_day": per_day(site, who) if who else None,
+                "left": allowance(store(), site, who).left if who else None,
                 "settings": site.settings, "add_paper": site.add_paper, "review": site.review,
                 "footer_links": list(site.footer_links)}
 
@@ -544,7 +564,8 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
     def support_stream(req: SupportRequest, viewer: Viewer) -> StreamingResponse:
         req = pinned_support(req, site)
         kw = judging()
-        run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=True)
+        run_id = admitted(kw["db"], viewer, lambda: runs.start(kw["db"], viewer, req.as_run(),
+                                                               streamed=True))
         events = judge_events(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
                               **req.models())
         return StreamingResponse(support_lines(events, req, root, run_id,

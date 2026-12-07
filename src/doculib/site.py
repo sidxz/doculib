@@ -2,11 +2,16 @@
 and how many questions each may ask. Every setting unset is the lab's own site as it always was."""
 
 import json
+import math
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from doculib.config import setting
+from doculib.db import Db
 
+DAY = timedelta(hours=24)  # "a day" is the last 24 hours, not a calendar day
 ORCID_ID = re.compile(r"[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]")
 _SIGNIN = ("DOCULIB_SECRET", "DOCULIB_ORCID_CLIENT_ID", "DOCULIB_ORCID_CLIENT_SECRET",
            "DOCULIB_PUBLIC_URL")
@@ -44,6 +49,47 @@ class Site:
                                                cls.collaborator_per_day),
                    open_per_day_total=_count("DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
                    collaborators=_collaborators(), footer_links=_footer_links())
+
+
+@dataclass(frozen=True)
+class Allowance:
+    admitted: bool
+    refused_by: Literal["own", "open"] | None
+    left: int  # questions this viewer may still ask now; 0 when refused
+    retry_after: float  # seconds until the next opens; 0.0 when admitted
+
+
+def per_day(site: Site, viewer: str) -> int:
+    return site.collaborator_per_day if viewer in site.collaborators else site.ask_per_day
+
+
+def allowance(db: Db, site: Site, viewer: str, now: datetime | None = None) -> Allowance:
+    """Whether `viewer` may ask now, counted from the runs started in the last 24 hours: their
+    own against per_day and, for anyone not a collaborator, the open group's (every viewer not
+    a collaborator) against open_per_day_total. Every run counts, cached or failed."""
+    now = now or datetime.now(UTC)
+    limits = [("own", {"viewer": viewer}, per_day(site, viewer))]
+    if viewer not in site.collaborators:
+        limits.append(("open", {"viewer": {"$nin": sorted(site.collaborators)}},
+                       site.open_per_day_total))
+    left, refused = [], []
+    for name, query, most in limits:
+        starts = [r["started_at"] for r in db.runs.find(
+            query | {"started_at": {"$gte": (now - DAY).isoformat()}},
+            {"started_at": 1}).sort("started_at", 1)]
+        left.append(most - len(starts))
+        if len(starts) >= most:  # one opens when enough of the oldest leave the window
+            opens = datetime.fromisoformat(starts[len(starts) - most]) + DAY
+            refused.append((name, (opens - now).total_seconds()))
+    if refused:
+        return Allowance(False, refused[0][0], 0, max(wait for _, wait in refused))
+    return Allowance(True, None, min(left), 0.0)
+
+
+def wait_text(seconds: float) -> str:
+    """"3 h 5 min", or "5 min" under an hour; minutes rounded up, at least 1."""
+    hours, minutes = divmod(max(1, math.ceil(seconds / 60)), 60)
+    return f"{hours} h {minutes} min" if hours else f"{minutes} min"
 
 
 def _get(name: str) -> str:

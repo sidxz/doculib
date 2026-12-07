@@ -1,12 +1,16 @@
 """The API with ORCID sign-in on: who may ask, and how often."""
 
 import json
+import threading
 import time
+import uuid
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 from conftest import jev_reply
 from fastapi.testclient import TestClient
+from pymongo.errors import ServerSelectionTimeoutError
 
 from doculib import orcid
 from doculib.site import SignIn, Site
@@ -154,3 +158,59 @@ def test_sign_out_clears_the_session(signing):
 def test_without_signin_there_is_no_sign_in_route(claims_app):
     c = TestClient(claims_app(site=Site()))
     assert c.get("/auth/orcid", follow_redirects=False).status_code == 404
+
+
+def used(db, n: int, who: str = IRIS) -> None:
+    db.runs.insert_many([{"_id": str(uuid.uuid4()), "viewer": who,
+                          "started_at": datetime.now(UTC).isoformat()} for _ in range(n)])
+
+
+def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
+    db = tiny_corpus[1]
+    used(db, 5)
+    r = signed_in(signing()).post("/claims/support/stream", json=ASK)
+    assert r.status_code == 429 and 86000 < int(r.headers["retry-after"]) <= 86400
+    assert r.json()["detail"].startswith("You have no questions left today; the next opens in 2")
+    assert db.runs.count_documents({}) == 5
+
+
+def test_the_open_group_refusal_says_the_site_is_used_up(signing, tiny_corpus):
+    used(tiny_corpus[1], 1, who=OTHER)
+    r = signed_in(signing(Site(signin=SIGNIN, open_per_day_total=1))).post(
+        "/claims/support/stream", json=ASK)
+    assert r.status_code == 429
+    assert r.json()["detail"].startswith("Today's questions for this site are used up; ")
+
+
+def test_a_burst_of_asks_cannot_pass_the_count_together(signing, tiny_corpus):
+    db = tiny_corpus[1]
+    used(db, 4)
+    c = signed_in(signing())
+    codes: list[int] = []
+    barrier = threading.Barrier(6)
+
+    def ask() -> None:
+        barrier.wait()
+        codes.append(c.post("/claims/support/stream", json=ASK).status_code)
+
+    threads = [threading.Thread(target=ask) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(codes) == [200] + [429] * 5
+    assert db.runs.count_documents({}) == 5
+
+
+def test_a_count_that_fails_refuses_the_question(signing, tiny_corpus, monkeypatch):
+    def down(*a, **kw):
+        raise ServerSelectionTimeoutError("down")
+    monkeypatch.setattr("doculib.api.allowance", down)
+    assert signed_in(signing()).post("/claims/support/stream", json=ASK).status_code == 503
+    assert tiny_corpus[1].runs.count_documents({}) == 0
+
+
+def test_me_reports_the_questions_left(signing, tiny_corpus):
+    used(tiny_corpus[1], 2)
+    me = signed_in(signing()).get("/me").json()
+    assert (me["per_day"], me["left"]) == (5, 3)
