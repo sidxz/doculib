@@ -18,11 +18,14 @@ Sparse = Callable[..., list[tuple[list[int], list[float]]]]  # (texts, query=Fal
 SEARCH_MARGIN = 8
 
 
-def load_models(device: str = "cuda") -> tuple[Dense, Sparse]:
+def load_models(device: str | None = None) -> tuple[Dense, Sparse]:
+    """The dense and sparse embedders; `device` None is the GPU if there is one, else the CPU."""
+    import torch
     from fastembed import SparseTextEmbedding
     from sentence_transformers import SentenceTransformer
 
-    st = SentenceTransformer(EMBED_MODEL, device=device)
+    st = SentenceTransformer(EMBED_MODEL, device=device or (
+        "cuda" if torch.cuda.is_available() else "cpu"))
     bm25 = SparseTextEmbedding(SPARSE_MODEL)
 
     def dense(texts: list[str]) -> list[list[float]]:

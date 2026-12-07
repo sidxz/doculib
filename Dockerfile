@@ -12,12 +12,13 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PATH=/app/.venv/bin:$PATH \
     HOME=/tmp DOCULIB_DATA=/app/data
 
-# dependencies layer: reruns only when pyproject.toml or uv.lock change
+# dependencies layer: reruns only when pyproject.toml or uv.lock change. uv's download cache
+# (HOME=/tmp, so /tmp/.cache/uv) is a build cache, kept out of the image: 7 GB of wheels.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,target=/tmp/.cache/uv uv sync --frozen --no-dev --no-install-project
 
 COPY src/ src/
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/tmp/.cache/uv uv sync --frozen --no-dev
 
 # a fresh named volume takes its owner from the image: doculib-fastembed must be writable by 1002
 RUN mkdir -p /cache/fastembed && chown 1002:1002 /cache/fastembed

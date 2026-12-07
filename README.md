@@ -46,9 +46,9 @@ asking again costs nothing.
 ## Models
 
 Each model step runs on the model its setting names: `DOCULIB_CLAIM_MODEL` types the claim,
-`DOCULIB_JUDGE_MODEL` judges the passages and `DOCULIB_SUMMARY_MODEL` writes the summary. Each
-is `claude-opus-5-5` unless set, as a `KEY=value` line in `~/.config/doculib/env` or in the
-environment; the environment wins. A name starting `claude-` runs on Anthropic, one starting
+`DOCULIB_JUDGE_MODEL` judges the passages and `DOCULIB_SUMMARY_MODEL` writes the summary. The
+judge is `gpt-6-luna` and the others `claude-opus-5-5` unless set, as a `KEY=value` line in
+`~/.config/doculib/env` or in the environment; the environment wins. A name starting `claude-` runs on Anthropic, one starting
 `gpt-` on OpenAI. The names doculib runs are those with an effort and a price in `config.py`,
 today `claude-opus-5-5`, `claude-haiku-5-5` and `gpt-6-luna`; any other name stops the server
 at start, naming the setting. Once any setting names a `gpt-` model, put `OPENAI_API_KEY` in the
@@ -97,3 +97,43 @@ To try another model as the judge against the stored Opus verdicts of the experi
 uv run python -m doculib.experiment judge --model gpt-6-luna
 uv run python -m doculib.experiment compare --model gpt-6-luna
 ```
+
+## Shared site
+
+With none of these set, doculib is a site for one lab on its own machine, as above. Set, they
+make a site to share: who may sign in, how many questions each may ask, and which parts of the
+page are offered. Each is read at start, from the environment or the env file; a malformed value
+stops the server, naming the setting.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DOCULIB_SETTINGS` | `on` | `off` drops the Settings panel and `GET /models`: every model, the cache and the re-read are the server's. |
+| `DOCULIB_ADD_PAPER` | `on` | `off` drops Add a paper and the `/papers/{pmid}/pdf` routes. Open PDF stays. |
+| `DOCULIB_REVIEW` | `on` | `off` drops LLM cross validation and `POST /claims/review`. |
+| `DOCULIB_SECRET` | | Signs the sign-in cookies. |
+| `DOCULIB_ORCID_CLIENT_ID` | | The site's ORCID client. |
+| `DOCULIB_ORCID_CLIENT_SECRET` | | Its secret. |
+| `DOCULIB_PUBLIC_URL` | | The site's address, as `https://doculib.example.org`; ORCID returns to `{DOCULIB_PUBLIC_URL}/auth/orcid/callback`. |
+| `DOCULIB_ORCID_BASE` | `https://orcid.org` | `https://sandbox.orcid.org` to try sign-in against ORCID's sandbox. |
+| `DOCULIB_ASK_PER_DAY` | `5` | Questions each signed-in visitor may ask in any 24 hours. |
+| `DOCULIB_COLLABORATOR_PER_DAY` | `50` | The same, for a collaborator. |
+| `DOCULIB_OPEN_PER_DAY_TOTAL` | `15` | Questions everyone who is not a collaborator may ask in any 24 hours, together. |
+| `DOCULIB_COLLABORATORS` | | Collaborators' ORCID iDs, comma-separated. |
+| `DOCULIB_FOOTER_LINKS` | | A JSON list of `{"label": …, "url": "https://…"}`, shown at the foot of the page. |
+
+ORCID sign-in is on when the four settings from `DOCULIB_SECRET` to `DOCULIB_PUBLIC_URL` are all
+set; some but not all is a start error. With it on, every question needs a sign-in (only the
+`/authenticate` scope is asked for: the iD and nothing else), the routes the page does not use
+(`GET /search`, `GET /papers/{paper_id}`, plain `POST /claims/support`, the API docs) are not
+served, and a summary is of the visitor's own answer, its text taken from the stored answer, at
+most two to an answer. Every question counts against the allowance, from the cache or not. A
+refused question is a 429 that says when the next opens.
+
+The API runs as one process: the allowance is counted under one lock in that process.
+
+`GET /health` answers once the database does. `GET /me` tells the page which parts this site
+offers, and who is signed in with how many questions left.
+
+## Licence
+
+MIT; see `LICENSE`.
