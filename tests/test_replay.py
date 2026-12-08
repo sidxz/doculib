@@ -3,14 +3,16 @@
 import json
 from dataclasses import replace
 
-from conftest import CLAIM, FakeClaude, answer, hits_on, keeping_jev, mongo_db
+from conftest import CLAIM, TEST, FakeClaude, answer, hits_on, keeping_jev, mongo_db
 
 from doculib.claims import claim_key, parse_claim
-from doculib.config import CLAIM_MODEL, JUDGE_MODEL
+from doculib.config import DEFAULT_MODELS
 from doculib.decisions import put
 from doculib.judge import judge
 from doculib.tools.replay import capture, diff, normalize, stored_texts
 from doculib.web.app import SupportRequest, support_body
+
+CLAIM_MODEL, JUDGE_MODEL = DEFAULT_MODELS["claim"], DEFAULT_MODELS["judge"]
 
 
 def test_stored_texts_from_claim_decisions(tmp_path):
@@ -39,7 +41,7 @@ def _first(three_passages):
         call=fake,
         root=papers,
     )
-    body = support_body(j, SupportRequest(claim="Is DnaN a target?"), papers)
+    body = support_body(j, SupportRequest(claim="Is DnaN a target?"), papers, TEST)
     return papers, db, body
 
 
@@ -71,7 +73,7 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
         [("Is DnaN a target?", CLAIM_MODEL)],
         db=db,
         search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
-        root=papers,
+        s=TEST.model_copy(update={"data": papers.parent}),
         out=out,
     )
     lines = [json.loads(x) for x in out.read_text().splitlines()]
@@ -88,7 +90,7 @@ def test_capture_asks_as_the_server_does(three_passages, tmp_path):
     capture(
         [("Is DnaN a target?", CLAIM_MODEL)],
         db=db,
-        root=papers,
+        s=TEST.model_copy(update={"data": papers.parent}),
         out=tmp_path / "out.jsonl",
         search_fn=lambda q, e, n, v: seen.add(v) or hits_on(111, 222, 333),
     )
@@ -102,7 +104,7 @@ def test_capture_unstored_claim(three_passages, tmp_path):
         [("Never typed.", CLAIM_MODEL)],
         db=db,
         search_fn=lambda q, e, n, v: [],
-        root=papers,
+        s=TEST.model_copy(update={"data": papers.parent}),
         out=out,
     )
     assert json.loads(out.read_text())["error"] == "claim not stored"

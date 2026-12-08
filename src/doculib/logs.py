@@ -12,8 +12,6 @@ import structlog
 from pymongo.errors import ConnectionFailure
 from structlog.typing import EventDict, Processor, WrappedLogger
 
-from doculib.config import LOG_LEVEL
-
 _MINE = "doculib-structlog"  # marks the handler configure() installs, so a second call replaces it
 
 
@@ -26,7 +24,7 @@ def _no_messages(_: WrappedLogger, __: str, ev: EventDict) -> EventDict:
     return ev
 
 
-def configure(level: str = LOG_LEVEL) -> None:
+def configure(level: str = "INFO") -> None:
     """Send every log record to stderr through structlog; safe to call again."""
     shared: list[Processor] = [
         structlog.contextvars.merge_contextvars,

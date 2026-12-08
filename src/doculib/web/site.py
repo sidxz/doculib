@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from doculib.config import setting
+from pydantic import SecretStr
+
 from doculib.db import Db
+from doculib.settings import Settings
 
 DAY = timedelta(hours=24)  # "a day" is the last 24 hours, not a calendar day
 ORCID_ID = re.compile(r"[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]")
@@ -46,20 +48,22 @@ class Site:
     )
 
     @classmethod
-    def from_settings(cls) -> "Site":
+    def from_settings(cls, s: Settings) -> "Site":
         """The site the settings describe; a malformed value is a ValueError naming its setting,
         so the server stops at start rather than run a site nobody asked for."""
         site = cls(
-            settings=_flag("DOCULIB_SETTINGS"),
-            add_paper=_flag("DOCULIB_ADD_PAPER"),
-            review=_flag("DOCULIB_REVIEW"),
-            signin=_signin(),
-            ask_per_day=_count("DOCULIB_ASK_PER_DAY", cls.ask_per_day),
-            collaborator_per_day=_count("DOCULIB_COLLABORATOR_PER_DAY", cls.collaborator_per_day),
-            open_per_day_total=_count("DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
-            collaborators=_collaborators(),
-            footer_links=_footer_links(),
-            analytics=_analytics(),
+            settings=_flag(s, "DOCULIB_SETTINGS"),
+            add_paper=_flag(s, "DOCULIB_ADD_PAPER"),
+            review=_flag(s, "DOCULIB_REVIEW"),
+            signin=_signin(s),
+            ask_per_day=_count(s, "DOCULIB_ASK_PER_DAY", cls.ask_per_day),
+            collaborator_per_day=_count(
+                s, "DOCULIB_COLLABORATOR_PER_DAY", cls.collaborator_per_day
+            ),
+            open_per_day_total=_count(s, "DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
+            collaborators=_collaborators(s),
+            footer_links=_footer_links(s),
+            analytics=_analytics(s),
         )
         if site.signin and site.review:  # it reads the browser's text and no allowance counts it
             raise ValueError("DOCULIB_REVIEW must be off when ORCID sign-in is on")
@@ -114,20 +118,24 @@ def wait_text(seconds: float) -> str:
     return f"{hours} h {minutes} min" if hours else f"{minutes} min"
 
 
-def _get(name: str) -> str:
-    """The setting's value, stripped; an empty one is an unset one, as a blank env-file line."""
-    return setting(name, "").strip()
+def _get(s: Settings, name: str) -> str:
+    """The setting `name` (DOCULIB_REVIEW is s.review), stripped; empty when unset."""
+    field = (
+        "settings_panel" if name == "DOCULIB_SETTINGS" else name.removeprefix("DOCULIB_").lower()
+    )
+    v = getattr(s, field)
+    return (v.get_secret_value() if isinstance(v, SecretStr) else v).strip()
 
 
-def _flag(name: str) -> bool:
-    value = _get(name) or "on"
+def _flag(s: Settings, name: str) -> bool:
+    value = _get(s, name) or "on"
     if value not in ("on", "off"):
         raise ValueError(f"{name} must be on or off, not {value!r}")
     return value == "on"
 
 
-def _count(name: str, default: int) -> int:
-    value = _get(name)
+def _count(s: Settings, name: str, default: int) -> int:
+    value = _get(s, name)
     if not value:
         return default
     if not (value.isdecimal() and int(value) > 0):
@@ -135,8 +143,8 @@ def _count(name: str, default: int) -> int:
     return int(value)
 
 
-def _signin() -> SignIn | None:
-    values = {name: _get(name) for name in _SIGNIN}
+def _signin(s: Settings) -> SignIn | None:
+    values = {name: _get(s, name) for name in _SIGNIN}
     if not any(values.values()):
         return None
     if missing := [name for name, v in values.items() if not v]:
@@ -148,7 +156,7 @@ def _signin() -> SignIn | None:
         values["DOCULIB_ORCID_CLIENT_ID"],
         values["DOCULIB_ORCID_CLIENT_SECRET"],
         values["DOCULIB_PUBLIC_URL"].rstrip("/"),
-        orcid_base=(_get("DOCULIB_ORCID_BASE") or SignIn.orcid_base).rstrip("/"),
+        orcid_base=(_get(s, "DOCULIB_ORCID_BASE") or SignIn.orcid_base).rstrip("/"),
     )
 
 
@@ -164,8 +172,8 @@ def _is_orcid(x: str) -> bool:
     return x[-1] == ("X" if check == 10 else str(check))
 
 
-def _collaborators() -> frozenset[str]:
-    ids = [x.strip() for x in _get("DOCULIB_COLLABORATORS").split(",") if x.strip()]
+def _collaborators(s: Settings) -> frozenset[str]:
+    ids = [x.strip() for x in _get(s, "DOCULIB_COLLABORATORS").split(",") if x.strip()]
     if bad := [x for x in ids if not _is_orcid(x)]:
         raise ValueError(
             f"DOCULIB_COLLABORATORS: {', '.join(bad)} is not an ORCID iD; check "
@@ -174,8 +182,8 @@ def _collaborators() -> frozenset[str]:
     return frozenset(ids)
 
 
-def _footer_links() -> tuple[dict[str, Any], ...]:
-    raw = _get("DOCULIB_FOOTER_LINKS")
+def _footer_links(s: Settings) -> tuple[dict[str, Any], ...]:
+    raw = _get(s, "DOCULIB_FOOTER_LINKS")
     if not raw:
         return ()
     try:
@@ -198,8 +206,8 @@ def _footer_links() -> tuple[dict[str, Any], ...]:
     return tuple({"label": x["label"], "url": x["url"]} for x in links)
 
 
-def _analytics() -> dict[str, Any] | None:
-    src, website_id = _get("DOCULIB_UMAMI_SRC"), _get("DOCULIB_UMAMI_WEBSITE_ID")
+def _analytics(s: Settings) -> dict[str, Any] | None:
+    src, website_id = _get(s, "DOCULIB_UMAMI_SRC"), _get(s, "DOCULIB_UMAMI_WEBSITE_ID")
     if not (src or website_id):
         return None
     if not (src.startswith("https://") and website_id):

@@ -3,10 +3,11 @@ choice is the server's."""
 
 import json
 
+from conftest import TEST
 from fastapi.testclient import TestClient
 from test_summary import INFO, REQ, FakeStream
 
-from doculib.config import CLAIM_MODEL, JUDGE_MODEL, SUMMARY_EFFORT, SUMMARY_MODEL
+from doculib.config import DEFAULT_MODELS, SUMMARY_EFFORT
 from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
@@ -44,7 +45,10 @@ def test_settings_off_serves_no_models_and_pins_every_choice(claims_app, tiny_co
     )
     assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
     request = tiny_corpus[1].runs.find_one()["request"]
-    assert (request["claim_model"], request["judge_model"]) == (CLAIM_MODEL, JUDGE_MODEL)
+    assert (request["claim_model"], request["judge_model"]) == (
+        DEFAULT_MODELS["claim"],
+        DEFAULT_MODELS["judge"],
+    )
     assert request["fresh"] is False and request["reread_flagged"] is True
 
 
@@ -62,7 +66,7 @@ def test_settings_off_pins_the_summary(claims_app):
     )
     assert r.status_code == 200
     [params] = fake.calls
-    assert params["model"] == SUMMARY_MODEL
+    assert params["model"] == DEFAULT_MODELS["summary"]
     assert params["output_config"]["effort"] == SUMMARY_EFFORT
 
 
@@ -119,6 +123,6 @@ def test_health_pings_the_database(claims_app):
     assert TestClient(claims_app(site=OFF)).get("/health").json() == {"status": "ok"}
 
 
-def test_the_app_reads_its_site_from_the_settings_when_given_none(claims_app, monkeypatch):
-    monkeypatch.setenv("DOCULIB_REVIEW", "off")
-    assert TestClient(claims_app()).post("/claims/review", json={}).status_code == 404
+def test_the_app_reads_its_site_from_the_settings_when_given_none(claims_app):
+    app = claims_app(settings=TEST.model_copy(update={"review": "off"}))
+    assert TestClient(app).post("/claims/review", json={}).status_code == 404

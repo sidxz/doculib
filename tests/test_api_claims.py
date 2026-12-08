@@ -9,6 +9,7 @@ from conftest import (
     BODY_HIT,
     CLAIM,
     REC,
+    TEST,
     VERDICT,
     FakeClaude,
     answer,
@@ -184,9 +185,9 @@ def test_the_models_a_page_may_choose_are_listed(claims_app):
 
 def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
     luna, asked = "gpt-6-luna", []
-    monkeypatch.setattr("doculib.web.app.JUDGE_MODEL", luna)
-    monkeypatch.setattr("doculib.web.app.CLAIM_MODEL", luna)
-    monkeypatch.setattr("doculib.web.app.SUMMARY_MODEL", luna)
+    all_luna = TEST.model_copy(
+        update={"judge_model": luna, "claim_model": luna, "summary_model": luna}
+    )
 
     def create(**kw):  # OpenAI's Responses API: the claim typed, every passage supporting
         asked.append(kw["model"])
@@ -208,7 +209,7 @@ def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
         raise AssertionError("an Anthropic client was built")
 
     call = make_call(anthropic=no_anthropic, openai=lambda: NS(responses=NS(create=create)))
-    r = TestClient(claims_app(call=call)).post("/claims/support", json=ASK)
+    r = TestClient(claims_app(call=call, settings=all_luna)).post("/claims/support", json=ASK)
     assert r.status_code == 200
     body = r.json()
     assert body["counts"]["supports"] == 1 and body["counts"]["claude_failed"] == 0
@@ -284,12 +285,12 @@ def test_a_missing_key_is_a_503(claims_app, monkeypatch):
 def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(
     claims_app, monkeypatch, model, key
 ):
-    monkeypatch.setattr("doculib.web.app.JUDGE_MODEL", model)
     monkeypatch.delenv(key)
     monkeypatch.setattr(
         "anthropic.lib.credentials.default_credentials", lambda **kw: None
     )  # and no `ant auth login` profile either
-    c = TestClient(claims_app())  # the claim typed on a fake Claude, as it needs no key here
+    # the claim typed on a fake Claude, as it needs no key here
+    c = TestClient(claims_app(settings=TEST.model_copy(update={"judge_model": model})))
     r = c.post("/claims/support", json=ASK)
     assert r.status_code == 503 and key in r.json()["detail"]
     assert lines(c, ASK)[-1]["status"] == 503
@@ -342,7 +343,7 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
         return answer(p)
 
     fake = FakeClaude(held)
-    out = api.support_lines(run(fake), api.SupportRequest(**ASK), papers)
+    out = api.support_lines(run(fake), api.SupportRequest(**ASK), papers, TEST)
     assert next(x for x in map(json.loads, out) if x["event"] == "verdict")
     assert in_flight.wait(5)
     out.close()
@@ -434,7 +435,7 @@ def test_fresh_asks_every_step_again_and_its_answers_replace_the_stored_ones(cla
 
 
 def test_fresh_refuses_an_experiment_claim_whose_answers_are_its_yardstick(claims_app, monkeypatch):
-    monkeypatch.setattr("doculib.judge.reference_shas", lambda: {claim_sha(CLAIM)})
+    monkeypatch.setattr("doculib.judge.reference_shas", lambda path: {claim_sha(CLAIM)})
     c = TestClient(claims_app())
     r = c.post("/claims/support", json=ASK | {"fresh": True})
     assert r.status_code == 409 and "experiment" in r.json()["detail"]

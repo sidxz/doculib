@@ -3,10 +3,19 @@ import subprocess
 import sys
 
 import pytest
+from pydantic import SecretStr, ValidationError
 
-from doculib import config
-from doculib.config import DROP, DROP_VALIDATED, EFFORT, PRICE, editions_for, provider
+from doculib.config import (
+    DEFAULT_MODELS,
+    DROP,
+    DROP_VALIDATED,
+    EFFORT,
+    PRICE,
+    editions_for,
+    provider,
+)
 from doculib.jev import JEV_PROMPT_SHA
+from doculib.settings import Settings
 
 
 def test_public_needs_an_open_licence_full_text_and_no_manuscript():
@@ -29,25 +38,34 @@ def test_the_gate_is_calibrated_on_the_prompt_in_the_code_and_not_yet_validated(
 
 @pytest.fixture
 def env_file(tmp_path, monkeypatch):
-    """An env file naming luna as the judge, with a key beside it, that `setting` reads."""
+    """An env file naming haiku as the judge, with a key beside it."""
     path = tmp_path / "env"
-    path.write_text("# a comment\nOPENAI_API_KEY=x\nexport DOCULIB_JUDGE_MODEL='gpt-6-luna'\n")
-    monkeypatch.setenv("DOCULIB_ENV", str(path))
-    for name in ("DOCULIB_JUDGE_MODEL", "DOCULIB_CLAIM_MODEL", "OPENAI_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    path.write_text(
+        "# a comment\nOPENAI_API_KEY=x\nexport DOCULIB_JUDGE_MODEL='claude-haiku-5-5'\n"
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     return path
 
 
-def test_a_model_setting_comes_from_the_env_file(env_file):
-    assert config.setting("DOCULIB_JUDGE_MODEL", "claude-opus-5-5") == "gpt-6-luna"
-    assert config.setting("DOCULIB_CLAIM_MODEL", "claude-opus-5-5") == "claude-opus-5-5"
-    assert config.setting("OPENAI_API_KEY", "none") == "none"  # only DOCULIB_* lines are read
+def test_a_setting_comes_from_the_env_file(env_file):
+    assert Settings(_env_file=env_file).judge_model == "claude-haiku-5-5"
     assert "OPENAI_API_KEY" not in os.environ and "DOCULIB_JUDGE_MODEL" not in os.environ
 
 
 def test_the_environment_wins_over_the_env_file(env_file, monkeypatch):
-    monkeypatch.setenv("DOCULIB_JUDGE_MODEL", "claude-haiku-5-5")
-    assert config.setting("DOCULIB_JUDGE_MODEL", "claude-opus-5-5") == "claude-haiku-5-5"
+    monkeypatch.setenv("DOCULIB_JUDGE_MODEL", "claude-opus-5-5")
+    assert Settings(_env_file=env_file).judge_model == "claude-opus-5-5"
+
+
+def test_an_empty_setting_is_an_unset_one(monkeypatch):
+    monkeypatch.setenv("DOCULIB_JUDGE_MODEL", "")
+    assert Settings(_env_file=None).judge_model == DEFAULT_MODELS["judge"]
+
+
+def test_mongo_is_the_compose_projects_with_the_password_quoted():
+    s = Settings(_env_file=None, mongo_password=SecretStr("p@ss:/"))
+    assert s.mongo == "mongodb://doculib:p%40ss%3A%2F@127.0.0.1:27027/?authSource=admin"
+    assert Settings(_env_file=None, mongo_url="mongodb://elsewhere").mongo == "mongodb://elsewhere"
 
 
 def test_provider_is_chosen_by_name():
@@ -62,14 +80,33 @@ def test_luna_has_a_price_and_an_effort():
     assert EFFORT["gpt-6-luna"] == "medium"
 
 
-@pytest.mark.parametrize("model", ["gemini-3", "gpt-9"])  # no provider; no effort
-def test_a_setting_doculib_cannot_run_stops_the_import(tmp_path, model):
-    env = os.environ | {"DOCULIB_ENV": str(tmp_path / "none"), "DOCULIB_JUDGE_MODEL": model}
+def test_importing_doculib_reads_no_setting(tmp_path):
+    env = os.environ | {
+        "DOCULIB_ENV": str(tmp_path / "none"),
+        "DOCULIB_JUDGE_MODEL": "gemini-3",
+        "DOCULIB_USER": "not a user!",
+        "DOCULIB_REVIEW": "maybe",
+    }
     r = subprocess.run(
-        [sys.executable, "-c", "import doculib.config"],
+        [
+            sys.executable,
+            "-c",
+            "import doculib.web.app, doculib.tools.pilot, doculib.tools.replay, doculib.judge",
+        ],
         check=False,
         env=env,
         capture_output=True,
         text=True,
     )
-    assert r.returncode == 1 and f"ValueError: DOCULIB_JUDGE_MODEL={model}" in r.stderr
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("model", ["gemini-3", "gpt-9"])  # no provider; no effort
+def test_a_model_doculib_cannot_run_stops_the_start(model):
+    with pytest.raises(ValidationError, match=f"DOCULIB_JUDGE_MODEL={model}"):
+        Settings(_env_file=None, judge_model=model)
+
+
+def test_a_bad_user_stops_the_start():
+    with pytest.raises(ValidationError, match="DOCULIB_USER"):
+        Settings(_env_file=None, user="../x")

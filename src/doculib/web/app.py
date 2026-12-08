@@ -40,21 +40,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from doculib import inbox as pdf_inbox
 from doculib import links, runs
 from doculib.claims import ClaimError, search_query
-from doculib.config import (
-    CLAIM_MODEL,
-    DROP,
-    EFFORT,
-    INBOX,
-    JUDGE_MODEL,
-    PAPERS,
-    PRICE,
-    REVIEW_MODEL,
-    STEP_MODELS,
-    SUMMARY_EFFORT,
-    SUMMARY_MODEL,
-    USER,
-    check_viewer,
-)
+from doculib.config import DROP, EFFORT, PRICE, STEP_MODELS, SUMMARY_EFFORT, check_viewer
 from doculib.db import Db, connect
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.judge import Events, Item, Judgement, ReferenceClaim, judge, judge_events
@@ -70,6 +56,7 @@ from doculib.retrieve import (
     visible,
 )
 from doculib.review import ReviewError, ReviewRequest, review
+from doculib.settings import Settings, env_file, get_settings
 from doculib.summary import ClaimModel, JudgeModel, SummaryRequest, from_run, summarize
 from doculib.web import orcid
 from doculib.web.site import SignIn, Site, allowance, per_day, wait_text
@@ -123,7 +110,7 @@ slog = structlog.get_logger(__name__)
 
 async def current_viewer(request: Request) -> str:
     """Who is asking: with ORCID sign-in on, the session's iD (signed out is a 401); without it,
-    the setting DOCULIB_USER. Checked here as at start. Async so the viewer it binds to the log
+    the setting DOCULIB_USER, checked again here. Async so the viewer it binds to the log
     context reaches the endpoint: a sync dependency runs, and binds, in a thread of its own."""
     site: Site = request.app.state.site
     if site.signin:
@@ -132,7 +119,7 @@ async def current_viewer(request: Request) -> str:
             raise HTTPException(401, "sign in with ORCID")
     else:
         try:
-            viewer = check_viewer(USER)
+            viewer = check_viewer(request.app.state.settings.user)
         except ValueError:
             raise HTTPException(403, "not a valid user id") from None
     structlog.contextvars.bind_contextvars(viewer=viewer)
@@ -154,22 +141,22 @@ class SupportRequest(BaseModel):
     # Jev drops a passage it finds less relevant than this; None is the server's, 0 drops nothing
     jev_threshold: float | None = Field(None, ge=0, le=1)
 
-    def models(self) -> dict[str, Any]:
+    def models(self, s: Settings) -> dict[str, Any]:
         """judge's keyword arguments for the models this request chose, the re-read, and Jev's
         drop: the server's, at this request's threshold when it chose one."""
         drop = (
             DROP if self.jev_threshold is None or DROP is None else (self.jev_threshold, *DROP[1:])
         )
         return {
-            "claim_model": self.claim_model or CLAIM_MODEL,
-            "model": self.judge_model or JUDGE_MODEL,
+            "claim_model": self.claim_model or s.claim_model,
+            "model": self.judge_model or s.judge_model,
             "reread": self.reread_flagged,
             "drop": drop,
         }
 
-    def as_run(self) -> dict[str, Any]:
+    def as_run(self, s: Settings) -> dict[str, Any]:
         """The request as its run's record keeps it, the server's models filled in."""
-        m = self.models()
+        m = self.models(s)
         return self.model_dump() | {"claim_model": m["claim_model"], "judge_model": m["model"]}
 
 
@@ -225,7 +212,7 @@ def evidence(item: Item, include_context: bool, root: Path) -> dict[str, Any]:
 
 
 def support_body(
-    j: Judgement, req: SupportRequest, root: Path, run_id: str | None = None
+    j: Judgement, req: SupportRequest, root: Path, s: Settings, run_id: str | None = None
 ) -> dict[str, Any]:
     """The answer to POST /claims/support: each list cut to the limit, the counts before the cut;
     its id is the run's."""
@@ -237,9 +224,9 @@ def support_body(
         "edition": req.edition,
         "model_version": j.model,
         "models": {
-            "claim": req.models()["claim_model"],
+            "claim": req.models(s)["claim_model"],
             "judge": j.model,
-            "summary": SUMMARY_MODEL,
+            "summary": s.summary_model,
         },
         "gate": j.gate,
         "counts": {"retrieved": j.counts["candidates"]}
@@ -308,6 +295,7 @@ def support_lines(
     events: Events,
     req: SupportRequest,
     root: Path,
+    s: Settings,
     run_id: str | None = None,
     finish: Callable[..., None] = lambda status, **fields: None,
 ) -> Iterator[str]:
@@ -342,7 +330,7 @@ def support_lines(
                 elif name == "rereading":
                     yield _line(event="rereading", **x)
                 elif name == "done":
-                    body = support_body(x, req, root, run_id)
+                    body = support_body(x, req, root, s, run_id)
                     ended = True
                     finish("done", **kept(x, body))
                     yield _line(event="done", response=body)
@@ -406,20 +394,27 @@ def summary_lines(
 def create_app(
     search_fn: Search | None = None,
     db: Db | None = None,
-    root: Path = PAPERS,
+    root: Path | None = None,
     call: Call | None = None,
     http: httpx.Client | None = None,
     stream_call: StreamCall | None = None,
     indexer: Indexer | None = None,
     read_pdf: Callable[[Path], list[dict[str, Any]]] | None = None,
-    inbox: Path = INBOX,
+    inbox: Path | None = None,
     site: Site | None = None,
+    settings: Settings | None = None,
 ) -> FastAPI:
-    site = site if site is not None else Site.from_settings()
+    """The app, on `settings` (else the process's); each argument left out is the real one, built
+    from them."""
+    settings = settings if settings is not None else get_settings()
+    root = root if root is not None else settings.papers
+    inbox = inbox if inbox is not None else settings.inbox
+    site = site if site is not None else Site.from_settings(settings)
     # a public site does not describe its API
     no_docs: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="doculib", **(no_docs if site.signin else {}))
     app.state.site = site
+    app.state.settings = settings
 
     @app.middleware("http")
     async def bind_request(
@@ -443,17 +438,21 @@ def create_app(
 
     def store() -> Db:
         """`db`, else the configured database (connecting is cheap once its indexes exist)."""
-        return db if db is not None else connect()
+        return db if db is not None else connect(settings.mongo, settings.mongo_db)
 
     def searcher() -> Search:
-        return search_fn if search_fn is not None else real_search(store())
+        if search_fn is not None:
+            return search_fn
+        return real_search(
+            store(), qdrant_url=settings.qdrant_url, qdrant_key=settings.qdrant_api_key
+        )
 
     def calling() -> Call:
         """The model Call; the real one is built once, if needed."""
         with lock:
             if "call" not in real:
                 if call is None:
-                    load_env()
+                    load_env(env_file())
                 real["call"] = call or make_call()
         made: Call = real["call"]
         return made
@@ -466,6 +465,7 @@ def create_app(
             "root": root,
             "call": calling(),
             "http": web(),
+            "reference_run": settings.experiment / "run.json",
         }
 
     def streaming() -> StreamCall:
@@ -473,7 +473,7 @@ def create_app(
         with lock:
             if "stream_call" not in real:
                 if stream_call is None:
-                    load_env()
+                    load_env(env_file())
                 real["stream_call"] = stream_call or make_stream_call()
         made: StreamCall = real["stream_call"]
         return made
@@ -483,7 +483,7 @@ def create_app(
         with lock:
             if "http" not in real:
                 if http is None:
-                    load_env()  # Jev's key and NCBI's optional email
+                    load_env(env_file())  # Jev's key and NCBI's optional email
                 real["http"] = http or httpx.Client(timeout=30)
         made: httpx.Client = real["http"]
         return made
@@ -493,7 +493,9 @@ def create_app(
         web()
         with lock:
             if "indexer" not in real:
-                real["indexer"] = indexer or real_indexer()
+                real["indexer"] = indexer or real_indexer(
+                    qdrant_url=settings.qdrant_url, qdrant_key=settings.qdrant_api_key
+                )
         return {"indexer": real["indexer"], "root": root, "inbox": inbox}
 
     def one_at_a_time(work: Callable[[Db], dict[str, Any]]) -> dict[str, Any]:
@@ -685,10 +687,10 @@ def create_app(
             ],
             "steps": STEP_MODELS,
             "defaults": {
-                "claim": CLAIM_MODEL,
-                "judge": JUDGE_MODEL,
-                "summary": SUMMARY_MODEL,
-                "review": REVIEW_MODEL,
+                "claim": settings.claim_model,
+                "judge": settings.judge_model,
+                "summary": settings.summary_model,
+                "review": settings.review_model,
                 "jev_threshold": DROP and DROP[0],
             },
         }
@@ -742,16 +744,18 @@ def create_app(
     def support_endpoint(req: SupportRequest, viewer: Viewer) -> dict[str, Any]:
         req = pinned_support(req, site)
         kw = judging()
-        run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=False)
+        run_id = runs.start(kw["db"], viewer, req.as_run(settings), streamed=False)
         try:
-            j = judge(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw, **req.models())
+            j = judge(
+                req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw, **req.models(settings)
+            )
         except Exception as e:
             status, detail = failure(e) if isinstance(e, FAILURES) else (500, "internal error")
             runs.finish(kw["db"], run_id, "error", **error_of(e, status, detail))
             if isinstance(e, FAILURES):
                 raise HTTPException(status, detail) from e
             raise
-        body = support_body(j, req, root, run_id)
+        body = support_body(j, req, root, settings, run_id)
         runs.finish(kw["db"], run_id, "done", **kept(j, body))
         return body
 
@@ -760,13 +764,17 @@ def create_app(
         req = pinned_support(req, site)
         kw = judging()
         run_id = admitted(
-            kw["db"], viewer, lambda: runs.start(kw["db"], viewer, req.as_run(), streamed=True)
+            kw["db"],
+            viewer,
+            lambda: runs.start(kw["db"], viewer, req.as_run(settings), streamed=True),
         )
         events = judge_events(
-            req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw, **req.models()
+            req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw, **req.models(settings)
         )
         return StreamingResponse(
-            support_lines(events, req, root, run_id, partial(runs.finish, kw["db"], run_id)),
+            support_lines(
+                events, req, root, settings, run_id, partial(runs.finish, kw["db"], run_id)
+            ),
             media_type="application/x-ndjson",
         )
 
@@ -776,10 +784,11 @@ def create_app(
         d = store()
         if site.signin:
             req = own_run(d, req, viewer)
+        req = req.model_copy(update={"model": req.model or settings.summary_model})
         asked = {
             "at": runs.now(),
             "request": {
-                "model": req.model or SUMMARY_MODEL,
+                "model": req.model,
                 "effort": req.effort or SUMMARY_EFFORT,
                 "fresh": req.fresh,
                 "found": req.found,
@@ -820,6 +829,7 @@ def create_app(
     @app.post("/claims/review")
     def review_endpoint(req: ReviewRequest, viewer: Viewer) -> dict[str, Any]:
         d, t0, at = store(), time.perf_counter(), runs.now()
+        req = req.model_copy(update={"model": req.model or settings.review_model})
 
         def note(**got: Any) -> None:
             runs.attach(
@@ -829,7 +839,7 @@ def create_app(
                 {
                     "at": at,
                     "request": {
-                        "model": req.model or REVIEW_MODEL,
+                        "model": req.model,
                         "web": req.web,
                         "fresh": req.fresh,
                         "label": req.label,
@@ -915,6 +925,3 @@ def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) ->
             orcid.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax"
         )
         return response
-
-
-app = create_app()

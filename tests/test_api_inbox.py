@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import REC, FakeClaude, answer, mongo_db, no_sleep
+from conftest import QDRANT, REC, FakeClaude, answer, mongo_db, no_sleep
 from fastapi.testclient import TestClient
 from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
@@ -122,7 +122,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "doculib.retrieve._real", {"client": client, "dense": dense, "sparse": sparse}
     )
-    indexer = real_indexer()
+    indexer = real_indexer(**QDRANT)
 
     def make(read=by_doi, http=None, index=indexer):
         return TestClient(

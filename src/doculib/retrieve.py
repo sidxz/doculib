@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from doculib.config import PAPERS, QDRANT_KEY, QDRANT_URL
 from doculib.db import Db, uploads_of
 from doculib.folders import paper_dir, read_lines, read_meta
 from doculib.rank import design_from_types
@@ -72,7 +71,7 @@ def visible(db: Db, pid: str, viewer: str | None) -> dict[str, Any] | None:
 
 
 def candidates(
-    hits: list[dict[str, Any]], edition: str, db: Db, root: Path = PAPERS, viewer: str | None = None
+    hits: list[dict[str, Any]], edition: str, db: Db, root: Path, viewer: str | None = None
 ) -> list[Candidate]:
     """Hits on papers `viewer` may see, the database backs, in the edition, whose folder is
     still there and whose text still matches its sha; in hit order. What the index says about
@@ -119,8 +118,9 @@ _lock = threading.Lock()
 Indexer = Callable[[Db, str, Path], int]  # (db, paper id, root) -> points written
 
 
-def _load() -> dict[str, Any]:
-    """The models and the Qdrant client, loaded once and shared by search and indexing."""
+def _load(qdrant_url: str, qdrant_key: str | None) -> dict[str, Any]:
+    """The models and the Qdrant client, loaded once and shared by search and indexing (the
+    first caller's Qdrant is the process's)."""
     with _lock:
         if "client" not in _real:
             from qdrant_client import QdrantClient
@@ -128,16 +128,16 @@ def _load() -> dict[str, Any]:
             from doculib.index import load_models
 
             _real["dense"], _real["sparse"] = load_models()
-            _real["client"] = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY)
+            _real["client"] = QdrantClient(qdrant_url, api_key=qdrant_key)
     return _real
 
 
-def real_search(db: Db) -> Search:
+def real_search(db: Db, *, qdrant_url: str, qdrant_key: str | None) -> Search:
     """Plan 1's hybrid search, over the corpus and the viewer's own uploads; the abstract of a
     paper the viewer has a copy of is left out."""
     from doculib.index import search
 
-    r = _load()
+    r = _load(qdrant_url, qdrant_key)
 
     def run(q: str, edition: str, limit: int, viewer: str | None) -> list[dict[str, Any]]:
         hidden = [] if viewer is None else [f"PMID{u['pmid']}" for u in uploads_of(db, viewer)]
@@ -146,7 +146,7 @@ def real_search(db: Db) -> Search:
     return run
 
 
-def real_indexer() -> Indexer:
+def real_indexer(*, qdrant_url: str, qdrant_key: str | None) -> Indexer:
     """Index one paper's passages, then drop its points the database no longer holds; an
     upload's points then get the owners both its record and its meta.json name. The record
     grants (it is what the guard reads) and an owner change writes meta.json first, so a point
@@ -154,7 +154,7 @@ def real_indexer() -> Indexer:
     before the record lets them go."""
     from doculib.index import index_passages, prune, set_owners
 
-    r = _load()
+    r = _load(qdrant_url, qdrant_key)
 
     def index_one(db: Db, pid: str, root: Path) -> int:
         n = index_passages(r["client"], db, r["dense"], r["sparse"], root, paper_id=pid)

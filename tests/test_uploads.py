@@ -2,16 +2,14 @@
 through every route; one copy per distinct text, shared by everyone who added it."""
 
 import gzip
-import os
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import HIT, REC, FakeClaude, answer, corpus, keeping_jev, no_sleep
+from conftest import HIT, QDRANT, REC, TEST, FakeClaude, answer, corpus, keeping_jev, no_sleep
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from pymongo.collection import Collection
 from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
@@ -24,6 +22,7 @@ from doculib.folders import read_meta
 from doculib.inbox import add_pdf
 from doculib.index import ensure_collection, index_passages, prune, set_owners
 from doculib.retrieve import candidates, real_indexer, real_search
+from doculib.settings import Settings
 from doculib.tools.pilot import build
 from doculib.web.app import create_app, current_viewer
 
@@ -50,14 +49,15 @@ def world(tmp_path, monkeypatch):
     def app(viewer="local", **kw):
         a = create_app(
             **{
-                "search_fn": real_search(db),
+                "search_fn": real_search(db, **QDRANT),
                 "db": db,
                 "root": papers,
                 "call": FakeClaude(answer),
                 "http": web(),
-                "indexer": real_indexer(),
+                "indexer": real_indexer(**QDRANT),
                 "read_pdf": by_doi,
                 "inbox": w.inbox,
+                "settings": TEST,
             }
             | kw
         )
@@ -108,7 +108,7 @@ def test_search_gives_the_uploader_full_text_and_others_the_abstract(world):
     assert world.ids(local, "three") == {uid}  # the abstract is hidden, the copy shown
     assert world.ids(local, "cells grew slowly") == {uid}
     assert world.ids(bob, "three") == world.ids(bob, "cells grew slowly") == {"PMID111"}
-    hits = real_search(world.db)("three", "personal", 20, None)  # a job acting for no one
+    hits = real_search(world.db, **QDRANT)("three", "personal", 20, None)  # a job acting for no one
     assert {h["paper_id"] for h in hits} == {"PMID111"}
     assert {c.paper_id for c in candidates(hits, "personal", world.db, world.papers)} == {"PMID111"}
 
@@ -138,7 +138,7 @@ def test_guard_fails_closed(world):
     set_owners(world.client, uid, ["bob"])  # the index is wrong; the database is right
     hits = [
         h
-        for h in real_search(world.db)("cells grew slowly", "personal", 20, "bob")
+        for h in real_search(world.db, **QDRANT)("cells grew slowly", "personal", 20, "bob")
         if h["paper_id"] == uid
     ]
     assert hits  # the index let bob's search reach the copy
@@ -150,7 +150,7 @@ def test_guard_fails_closed(world):
 def test_guard_skips_a_vanished_folder(world):
     local = world.app("local")
     uid = put(local, 111).json()["id"]
-    hits = real_search(world.db)("cells grew slowly", "personal", 20, "local")
+    hits = real_search(world.db, **QDRANT)("cells grew slowly", "personal", 20, "local")
     assert {h["paper_id"] for h in hits} == {uid}
     shutil.rmtree(world.uploads / uid)  # removed between the search and the read
     assert candidates(hits, "personal", world.db, world.papers, viewer="local") == []
@@ -163,18 +163,10 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
         with pytest.raises(ValueError):
             check_viewer(bad)
     assert check_viewer("local") == "local" and check_viewer("A-b_9") == "A-b_9"
-    # at start
-    r = subprocess.run(
-        [sys.executable, "-c", "import doculib.config"],
-        check=False,
-        env=os.environ | {"DOCULIB_USER": "../x"},
-        capture_output=True,
-        text=True,
-    )
-    assert r.returncode == 1 and "ValueError: DOCULIB_USER" in r.stderr
-    # by the dependency
-    monkeypatch.setattr("doculib.web.app.USER", "../x")
-    c = world.app(viewer=None)
+    with pytest.raises(ValidationError, match="DOCULIB_USER"):  # at start
+        Settings(_env_file=None, user="../x")
+    # by the dependency, should a bad one get past the settings
+    c = world.app(viewer=None, settings=TEST.model_copy(update={"user": "../x"}))
     assert c.get("/search", params={"q": "three"}).status_code == 403
     assert c.get("/papers/PMID111").status_code == 403
     assert c.get("/papers/111/pdf").status_code == 403
@@ -189,7 +181,7 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
             viewer="../x",
             db=world.db,
             http=web(),
-            indexer=real_indexer(),
+            indexer=real_indexer(**QDRANT),
             read=by_doi,
             root=world.papers,
             inbox=world.inbox,

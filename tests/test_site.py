@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from conftest import mongo_db
 
+from doculib.settings import Settings
 from doculib.web.site import SignIn, Site, allowance, per_day, wait_text
 
 SIGNIN = {
@@ -20,58 +21,65 @@ def setenv(monkeypatch, **values: str) -> None:
 
 
 def test_no_settings_is_todays_site():
-    assert Site.from_settings() == Site()
+    assert Site.from_settings(Settings(_env_file=None)) == Site()
 
 
 def test_each_flag_reads_on_and_off(monkeypatch):
     setenv(monkeypatch, DOCULIB_SETTINGS="off", DOCULIB_ADD_PAPER="off", DOCULIB_REVIEW="off")
-    assert Site.from_settings() == Site(settings=False, add_paper=False, review=False)
+    assert Site.from_settings(Settings(_env_file=None)) == Site(
+        settings=False, add_paper=False, review=False
+    )
     setenv(monkeypatch, DOCULIB_SETTINGS="on", DOCULIB_ADD_PAPER="on", DOCULIB_REVIEW="on")
-    assert Site.from_settings() == Site()
+    assert Site.from_settings(Settings(_env_file=None)) == Site()
 
 
 def test_a_flag_other_than_on_or_off_stops_the_start(monkeypatch):
     monkeypatch.setenv("DOCULIB_REVIEW", "no")
     with pytest.raises(ValueError, match="DOCULIB_REVIEW"):
-        Site.from_settings()
+        Site.from_settings(Settings(_env_file=None))
 
 
 def test_signin_is_on_with_all_four_settings(monkeypatch):
     setenv(monkeypatch, **SIGNIN, DOCULIB_REVIEW="off")
-    assert Site.from_settings().signin == SignIn("s", "id", "secret", "https://doculib.example")
+    assert Site.from_settings(Settings(_env_file=None)).signin == SignIn(
+        "s", "id", "secret", "https://doculib.example"
+    )
 
 
 def test_signin_reads_another_orcid_base(monkeypatch):
     setenv(
         monkeypatch, **SIGNIN, DOCULIB_REVIEW="off", DOCULIB_ORCID_BASE="https://sandbox.orcid.org/"
     )
-    assert Site.from_settings().signin.orcid_base == "https://sandbox.orcid.org"
+    assert (
+        Site.from_settings(Settings(_env_file=None)).signin.orcid_base
+        == "https://sandbox.orcid.org"
+    )
 
 
 def test_signin_with_review_on_stops_the_start(monkeypatch):  # a paid route nobody counts
     setenv(monkeypatch, **SIGNIN)
     with pytest.raises(ValueError, match="DOCULIB_REVIEW"):
-        Site.from_settings()
+        Site.from_settings(Settings(_env_file=None))
     monkeypatch.setenv("DOCULIB_REVIEW", "on")
     with pytest.raises(ValueError, match="DOCULIB_REVIEW"):
-        Site.from_settings()
+        Site.from_settings(Settings(_env_file=None))
 
 
 def test_signin_with_some_settings_missing_stops_the_start(monkeypatch):
     setenv(monkeypatch, **{k: v for k, v in SIGNIN.items() if k != "DOCULIB_ORCID_CLIENT_SECRET"})
     with pytest.raises(ValueError, match="DOCULIB_ORCID_CLIENT_SECRET"):
-        Site.from_settings()
+        Site.from_settings(Settings(_env_file=None))
 
 
 def test_collaborators_are_trimmed_orcid_ids(monkeypatch):
     monkeypatch.setenv("DOCULIB_COLLABORATORS", " 0000-0002-1825-0097 , 0000-0001-5109-376X")
-    assert Site.from_settings().collaborators == frozenset(
+    assert Site.from_settings(Settings(_env_file=None)).collaborators == frozenset(
         {"0000-0002-1825-0097", "0000-0001-5109-376X"}
     )
     for typo in ("0000-0002-1825-009x", "0000-0002-1825-0098", "0000-0002-1852-0097"):
         monkeypatch.setenv("DOCULIB_COLLABORATORS", typo)  # its case, a digit, two swapped
         with pytest.raises(ValueError, match="DOCULIB_COLLABORATORS"):
-            Site.from_settings()
+            Site.from_settings(Settings(_env_file=None))
 
 
 @pytest.mark.parametrize(
@@ -81,7 +89,7 @@ def test_collaborators_are_trimmed_orcid_ids(monkeypatch):
 def test_allowances_are_positive_whole_numbers(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=name):
-        Site.from_settings()
+        Site.from_settings(Settings(_env_file=None))
 
 
 def test_an_empty_setting_is_an_unset_one(monkeypatch):  # as a blank line in an env file reads
@@ -95,7 +103,7 @@ def test_an_empty_setting_is_an_unset_one(monkeypatch):  # as a blank line in an
         DOCULIB_UMAMI_SRC="",
         DOCULIB_UMAMI_WEBSITE_ID="",
     )
-    assert Site.from_settings() == Site()
+    assert Site.from_settings(Settings(_env_file=None)) == Site()
 
 
 def test_allowances_are_read(monkeypatch):
@@ -105,7 +113,7 @@ def test_allowances_are_read(monkeypatch):
         DOCULIB_COLLABORATOR_PER_DAY="40",
         DOCULIB_OPEN_PER_DAY_TOTAL="9",
     )
-    s = Site.from_settings()
+    s = Site.from_settings(Settings(_env_file=None))
     assert (s.ask_per_day, s.collaborator_per_day, s.open_per_day_total) == (3, 40, 9)
 
 
@@ -113,7 +121,7 @@ def test_footer_links_are_a_json_list_of_https_links(monkeypatch):
     monkeypatch.setenv(
         "DOCULIB_FOOTER_LINKS", '[{"label": "Site policies", "url": "https://example.org/p"}]'
     )
-    assert Site.from_settings().footer_links == (
+    assert Site.from_settings(Settings(_env_file=None)).footer_links == (
         {"label": "Site policies", "url": "https://example.org/p"},
     )
     for bad in (
@@ -124,7 +132,7 @@ def test_footer_links_are_a_json_list_of_https_links(monkeypatch):
     ):
         monkeypatch.setenv("DOCULIB_FOOTER_LINKS", bad)
         with pytest.raises(ValueError, match="DOCULIB_FOOTER_LINKS"):
-            Site.from_settings()
+            Site.from_settings(Settings(_env_file=None))
 
 
 def test_umami_needs_an_https_script_and_a_website_id(monkeypatch):
@@ -133,7 +141,7 @@ def test_umami_needs_an_https_script_and_a_website_id(monkeypatch):
         DOCULIB_UMAMI_SRC="https://stats.example.org/s.js",
         DOCULIB_UMAMI_WEBSITE_ID="site-1",
     )
-    assert Site.from_settings().analytics == {
+    assert Site.from_settings(Settings(_env_file=None)).analytics == {
         "src": "https://stats.example.org/s.js",
         "website_id": "site-1",
     }
@@ -144,7 +152,7 @@ def test_umami_needs_an_https_script_and_a_website_id(monkeypatch):
     ):
         setenv(monkeypatch, DOCULIB_UMAMI_SRC=src, DOCULIB_UMAMI_WEBSITE_ID=website_id)
         with pytest.raises(ValueError, match="DOCULIB_UMAMI"):
-            Site.from_settings()
+            Site.from_settings(Settings(_env_file=None))
 
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=UTC)

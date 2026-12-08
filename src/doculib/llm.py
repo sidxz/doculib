@@ -11,8 +11,9 @@ from typing import Any
 import structlog
 from pydantic import BaseModel
 
-from doculib.config import EFFORT, ENV_FILE, PRICE, WEB_SEARCH_USD, provider
+from doculib.config import EFFORT, PRICE, WEB_SEARCH_USD, provider
 from doculib.logs import cause
+from doculib.settings import env_file
 
 Call = Callable[
     [dict[str, Any]], tuple[str | None, dict[str, Any]]
@@ -35,7 +36,7 @@ class ModelError(Exception):
     """A model service failed in a way that is not a refusal."""
 
 
-def load_env(path: Path = ENV_FILE) -> None:
+def load_env(path: Path) -> None:
     """KEY=value lines into os.environ, never overriding what is set; logs nothing."""
     if not path.exists():
         return
@@ -48,7 +49,7 @@ def load_env(path: Path = ENV_FILE) -> None:
 
 def require(name: str) -> str:
     if not os.environ.get(name):
-        raise RuntimeError(f"{name} is not set; put it in {ENV_FILE}")
+        raise RuntimeError(f"{name} is not set; put it in {env_file()}")
     return os.environ[name]
 
 
@@ -75,7 +76,7 @@ def require_key(model: str) -> None:
 
         if default_credentials() is None:
             raise RuntimeError(
-                f"ANTHROPIC_API_KEY is not set; put it in {ENV_FILE} or run `ant auth login`"
+                f"ANTHROPIC_API_KEY is not set; put it in {env_file()} or run `ant auth login`"
             )
 
 

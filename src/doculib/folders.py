@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from doculib.config import PAPERS, editions_for
+from doculib.config import editions_for
 from doculib.jats import Block
 
 _ABBR = {
@@ -61,7 +61,7 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
-def paper_dir(pid: str, root: Path = PAPERS) -> Path:
+def paper_dir(pid: str, root: Path) -> Path:
     """The one place that knows the folder layout: an upload (UP...) beside the corpus, under
     uploads/. Refuses anything that is not a paper id."""
     if not _ID.fullmatch(pid):
@@ -164,7 +164,7 @@ def build_paper(
     record: dict[str, Any],
     pmc_meta: dict[str, Any] | None,
     blocks: list[Block] | None,
-    root: Path = PAPERS,
+    root: Path,
 ) -> str:
     """Write the paper's corpus folder (meta.json last) and return its id."""
     pid: str
@@ -200,7 +200,7 @@ def build_paper(
 
 
 def build_upload(
-    record: dict[str, Any], blocks: list[Block], extra: dict[str, Any], root: Path = PAPERS
+    record: dict[str, Any], blocks: list[Block], extra: dict[str, Any], root: Path
 ) -> str:
     """The folder uploads/<copy id> for a paper read from a user's PDF, and its id: full text,
     personal only, the title and abstract from the PubMed record, then `blocks`. `extra` (owners,
@@ -232,28 +232,28 @@ def copy_id(record: dict[str, Any], blocks: list[Block]) -> str:
     return upload_id(record["pmid"], _layout(_with_front(record, blocks))[0])
 
 
-def update_meta(pid: str, root: Path = PAPERS, **fields: Any) -> dict[str, Any]:
+def update_meta(pid: str, root: Path, **fields: Any) -> dict[str, Any]:
     """meta.json with `fields` set, replaced whole (never half written); returns it."""
     meta = read_meta(pid, root) | fields
     _put_meta(paper_dir(pid, root), meta)
     return meta
 
 
-def read_meta(pid: str, root: Path = PAPERS) -> dict[str, Any]:
+def read_meta(pid: str, root: Path) -> dict[str, Any]:
     meta: dict[str, Any] = json.loads(
         (paper_dir(pid, root) / "meta.json").read_text(encoding="utf-8")
     )
     return meta
 
 
-def read_blocks(pid: str, root: Path = PAPERS) -> list[dict[str, Any]]:
+def read_blocks(pid: str, root: Path) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = json.loads(
         (paper_dir(pid, root) / "sections.json").read_text(encoding="utf-8")
     )
     return blocks
 
 
-def read_lines(pid: str, first: int, last: int, root: Path = PAPERS) -> list[str]:
+def read_lines(pid: str, first: int, last: int, root: Path) -> list[str]:
     """Lines first to last, 1-based and inclusive."""
     text = (paper_dir(pid, root) / "content.lines").read_text(encoding="utf-8")
     return text.split("\n")[first - 1 : last]

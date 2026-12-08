@@ -10,7 +10,7 @@ from typing import Any
 
 from qdrant_client import QdrantClient, models
 
-from doculib.config import COLLECTION, DENSE_DATATYPE, EMBED_DIM, EMBED_MODEL, PAPERS, SPARSE_MODEL
+from doculib.config import COLLECTION, EMBED_DIM, EMBED_MODEL, SPARSE_MODEL
 from doculib.db import Db
 from doculib.folders import read_lines
 
@@ -44,7 +44,7 @@ def load_models(device: str | None = None) -> tuple[Dense, Sparse]:
 
 
 def ensure_collection(
-    client: QdrantClient, name: str = COLLECTION, datatype: str = DENSE_DATATYPE
+    client: QdrantClient, name: str = COLLECTION, datatype: str = "float32"
 ) -> None:
     """The collection and its keyword indexes; an existing collection gains the owners index."""
     if not client.collection_exists(name):
@@ -95,7 +95,7 @@ def index_passages(
     db: Db,
     dense: Dense,
     sparse: Sparse,
-    root: Path = PAPERS,
+    root: Path,
     batch: int = 64,
     paper_id: str | None = None,
 ) -> int:

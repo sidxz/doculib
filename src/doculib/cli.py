@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 
 from doculib.logs import configure
+from doculib.settings import get_settings
 
 DEFAULT_URL = "http://127.0.0.1:8100"
 DROPPED = "the connection dropped before the answer was complete"
@@ -324,9 +325,14 @@ def paper(a: argparse.Namespace, client: httpx.Client) -> None:
 def serve(a: argparse.Namespace, client: None) -> None:
     import uvicorn  # only here: every other command must start without loading the server
 
-    uvicorn.run(
-        "doculib.web.app:app", host=a.host, port=a.port, log_config=None, access_log=False
-    )  # its line quotes the query string
+    uvicorn.run(  # the app is built, on the settings, as the server starts
+        "doculib.web.app:create_app",
+        factory=True,
+        host=a.host,
+        port=a.port,
+        log_config=None,
+        access_log=False,  # its line quotes the query string
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -378,7 +384,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> int:
-    configure()
+    configure(get_settings().log_level)
     a = parser().parse_args(argv)
     url = a.url or os.environ.get("DOCULIB_URL") or DEFAULT_URL
     try:

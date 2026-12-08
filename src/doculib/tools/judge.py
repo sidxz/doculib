@@ -5,33 +5,37 @@ import json
 
 import httpx
 
-from doculib.config import JUDGE_MODEL
 from doculib.db import connect
 from doculib.judge import judge
 from doculib.llm import load_env, make_call
 from doculib.logs import configure
 from doculib.retrieve import real_search
+from doculib.settings import env_file, get_settings
 
 
 def main(argv: list[str] | None = None) -> None:
-    configure()
+    s = get_settings()
+    configure(s.log_level)
     ap = argparse.ArgumentParser(prog="python -m doculib.tools.judge")
     ap.add_argument("claim")
     ap.add_argument("--edition", choices=("personal", "public"), default="personal")
-    ap.add_argument("--model", default=JUDGE_MODEL)
+    ap.add_argument("--model", default=s.judge_model)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    load_env()
-    db = connect()
+    load_env(env_file())
+    db = connect(s.mongo, s.mongo_db)
     with httpx.Client(timeout=30) as http:
         j = judge(
             a.claim,
             a.edition,
             db=db,
-            search_fn=real_search(db),
+            search_fn=real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key),
             http=http,
             call=make_call(),
             model=a.model,
+            claim_model=s.claim_model,
+            root=s.papers,
+            reference_run=s.experiment / "run.json",
         )
     if a.json:
         print(json.dumps(j.to_json(), indent=1))

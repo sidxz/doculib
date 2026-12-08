@@ -13,36 +13,48 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-
-# the one line the suite takes from the real env file: Mongo's password, read as config.setting
-# reads it, before DOCULIB_ENV is pointed away
-_env = Path(os.environ.get("DOCULIB_ENV", Path.home() / ".config" / "doculib" / "env"))
-for _line in _env.read_text().splitlines() if _env.exists() else []:
-    _k, _eq, _v = _line.strip().removeprefix("export ").partition("=")
-    if _eq and _k.strip() == "DOCULIB_MONGO_PASSWORD":
-        os.environ.setdefault("DOCULIB_MONGO_PASSWORD", _v.strip().strip("'\""))
-# before any doculib import, as config reads the model settings at import: the suite runs on the
-# default models whatever the real env file or the shell names, and never reads that file
-os.environ["DOCULIB_ENV"] = str(Path(tempfile.gettempdir()) / f"doculib-no-env-{uuid.uuid4().hex}")
-os.environ["DOCULIB_MONGO_DB"] = "doculib_test_default"  # never the live database by default
-os.environ.pop("DOCULIB_CLAIM_MODEL", None)
-os.environ.pop("DOCULIB_JUDGE_MODEL", None)
-os.environ.pop("DOCULIB_SUMMARY_MODEL", None)
-os.environ.pop("DOCULIB_USER", None)  # the viewer is "local"
-# fake keys: a judge's key check passes, and no real key can reach a model from a test
-os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
-
+from pydantic import SecretStr
 from pymongo.errors import PyMongoError
 
 from doculib.claims import Claim, Entity
-from doculib.config import MONGO_DB
 from doculib.db import Db, client, connect, rebuild
 from doculib.folders import build_paper
 from doculib.jats import parse_jats
 from doculib.judge import judge_events
 from doculib.logs import configure
+from doculib.settings import Settings, env_file
 from doculib.verdict import claude_iter
 from doculib.web.app import create_app
+
+
+def _real_mongo_password() -> str:
+    """The one setting the suite takes from the shell or the real env file."""
+    if v := os.environ.get("DOCULIB_MONGO_PASSWORD"):
+        return v
+    for line in env_file().read_text().splitlines() if env_file().exists() else []:
+        k, eq, v = line.strip().removeprefix("export ").partition("=")
+        if eq and k.strip() == "DOCULIB_MONGO_PASSWORD":
+            return v.strip().strip("'\"")
+    return ""
+
+
+# The suite's settings: the defaults, the test database, Mongo's password and a data folder of
+# its own. No DOCULIB_* variable of the shell reaches a test, and a stray get_settings() reads no
+# env file and names the test database.
+_password = _real_mongo_password()
+for _name in [k for k in os.environ if k.startswith("DOCULIB_")]:
+    del os.environ[_name]
+os.environ["DOCULIB_ENV"] = str(Path(tempfile.gettempdir()) / f"doculib-no-env-{uuid.uuid4().hex}")
+os.environ["DOCULIB_MONGO_DB"] = "doculib_test_default"
+TEST = Settings(
+    _env_file=None,
+    mongo_password=SecretStr(_password),
+    mongo_db="doculib_test_default",
+    data=Path(tempfile.gettempdir()) / f"doculib-test-data-{uuid.uuid4().hex}",  # never data/
+)
+QDRANT = {"qdrant_url": TEST.qdrant_url, "qdrant_key": None}  # for real_search, real_indexer
+# fake keys: a judge's key check passes, and no real key can reach a model from a test
+os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
 REC = {
     "pmid": 111,
@@ -76,14 +88,14 @@ _made: set[str] = set()  # the running test's databases
 def _mongo_answers():
     """Mongo answering, or the run stops at once; the default test database dropped at the end."""
     try:
-        client().admin.command("ping")
+        client(TEST.mongo).admin.command("ping")
     except PyMongoError:
         pytest.exit(
             "doculib-mongo is not reachable at 127.0.0.1:27027; start it with"
             " scripts/compose.sh up -d doculib-mongo"
         )
     yield
-    client().drop_database(MONGO_DB)
+    client(TEST.mongo).drop_database(TEST.mongo_db)
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +110,7 @@ def _drop_test_databases():
     is killed leaves at most one behind."""
     yield
     while _made:
-        client().drop_database(_made.pop())
+        client(TEST.mongo).drop_database(_made.pop())
 
 
 def no_sleep(monkeypatch, *modules: str) -> None:
@@ -115,7 +127,7 @@ def mongo_db(tmp_path) -> Db:
         + hashlib.sha1(str(tmp_path).encode(), usedforsecurity=False).hexdigest()[:12]
     )
     _made.add(name)
-    return connect(name=name)
+    return connect(TEST.mongo, name)
 
 
 def corpus(tmp_path, *recs):
@@ -253,6 +265,7 @@ def claims_app(tiny_corpus, monkeypatch):
                 "root": papers,
                 "call": FakeClaude(answer),
                 "http": keeping_jev(),
+                "settings": TEST,
             }
             | kw
         )

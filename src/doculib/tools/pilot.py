@@ -22,16 +22,10 @@ import structlog
 
 from doculib.config import (
     COLLECTION,
-    DENSE_DATATYPE,
     DISK_BUDGET_GB,
     EFETCH_BATCH,
     OA_FILTER,
-    PAPERS,
     PMC_FILTER,
-    QDRANT_KEY,
-    QDRANT_URL,
-    RAW,
-    ROOT,
     S3_WORKERS,
     TB_QUERY,
 )
@@ -41,8 +35,8 @@ from doculib.jats import parse_jats
 from doculib.logs import configure
 from doculib.pmc import fetch_article, load_article, retrying_get, write_gz
 from doculib.pubmed import efetch, enumerate_pmids, parse_records
+from doculib.settings import Settings, get_settings
 
-PILOT = ROOT / "pilot"
 QUERIES = [
     "griselimycin DnaN sliding clamp",
     "isocitrate lyase persistence",
@@ -93,7 +87,7 @@ def _records(raw: Path) -> dict[int, dict[str, Any]]:
     }
 
 
-def _roster(raw: Path = RAW) -> dict[str, Any]:
+def _roster(raw: Path) -> dict[str, Any]:
     full = raw / "roster-full.json.gz"
     path = full if full.exists() else raw / "roster.json.gz"
     roster: dict[str, Any] = json.loads(gzip.decompress(path.read_bytes()))
@@ -138,7 +132,7 @@ def _alloc(p: Path) -> int:
 
 def harvest(
     client: httpx.Client,
-    raw: Path = RAW,
+    raw: Path,
     n_oa: int = 1400,
     n_pmc: int = 200,
     n_abs: int = 400,
@@ -235,16 +229,16 @@ def build(raw: Path, root: Path, db: Db) -> dict[str, Any]:
     }
 
 
-def index(db: Db, root: Path = PAPERS) -> dict[str, Any]:
+def index(db: Db, s: Settings) -> dict[str, Any]:
     from qdrant_client import QdrantClient
 
     from doculib.index import ensure_collection, index_passages, load_models, prune
 
     dense, sparse = load_models()
-    client = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300)
-    ensure_collection(client)
+    client = QdrantClient(s.qdrant_url, api_key=s.qdrant_api_key, timeout=300)
+    ensure_collection(client, datatype=s.dense_datatype)
     t = time.perf_counter()
-    added = index_passages(client, db, dense, sparse, root, batch=256)
+    added = index_passages(client, db, dense, sparse, s.papers, batch=256)
     seconds = time.perf_counter() - t
     out = {
         "added": added,
@@ -253,8 +247,8 @@ def index(db: Db, root: Path = PAPERS) -> dict[str, Any]:
         "pruned": prune(client, db),
     }
     if added:  # the report reads the speed of the last run that embedded anything
-        PILOT.mkdir(parents=True, exist_ok=True)
-        (PILOT / "index.json").write_text(json.dumps(out))
+        (s.data / "pilot").mkdir(parents=True, exist_ok=True)
+        (s.data / "pilot" / "index.json").write_text(json.dumps(out))
     return out
 
 
@@ -297,12 +291,12 @@ def _table(head: list[Any], rows: list[Any]) -> str:
     return "\n".join(out + ["| " + " | ".join(map(str, r)) + " |" for r in rows])
 
 
-def report(db: Db, out: Path = PILOT / "report.md") -> str:
+def report(db: Db, settings: Settings, out: Path) -> str:
     from qdrant_client import QdrantClient
 
     from doculib.index import load_models, search
 
-    roster, records = _roster(), _records(RAW)
+    roster, records = _roster(settings.raw), _records(settings.raw)
     sample, counts = roster["sample"], roster["counts"]
     docs = list(db.papers.find())
     passages = sorted(
@@ -333,7 +327,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
         + f"; {len(docs):,} papers in the database."
     )
 
-    hits = _hit_rates(RAW, sample, records)
+    hits = _hit_rates(settings.raw, sample, records)
     built = {
         k: sum(1 for i in sample[k] if i in records and records[i]["pmcid"] in ids) for k in STRATA
     }
@@ -367,7 +361,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
         " of passages."
     )
 
-    batch_files = list((RAW / "pubmed").glob("*.xml.gz"))
+    batch_files = list((settings.raw / "pubmed").glob("*.xml.gz"))
     raw_pubmed = sum(map(_alloc, batch_files)) / max(len(records), 1)
     per_kind: defaultdict[str, defaultdict[str, list[float]]] = defaultdict(
         lambda: defaultdict(list)
@@ -376,19 +370,19 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     examples: list[str] = []
     for d in docs:
         kind = "fulltext" if d["source"] == "pmc" else "abstract_only"
-        lines = read_lines(d["id"], 1, d["n_lines"], PAPERS)
+        lines = read_lines(d["id"], 1, d["n_lines"], settings.papers)
         raw_b = raw_pubmed + (
-            sum(_alloc(RAW / "pmc" / f"{d['pmcid']}.{x}") for x in ("xml.gz", "json.gz"))
+            sum(_alloc(settings.raw / "pmc" / f"{d['pmcid']}.{x}") for x in ("xml.gz", "json.gz"))
             if kind == "fulltext"
             else 0
         )
         k = per_kind[kind]
         k["raw"].append(raw_b)
-        k["folder"].append(_alloc(PAPERS / d["id"]))
+        k["folder"].append(_alloc(settings.papers / d["id"]))
         k["lines"].append(d["n_lines"])
         k["passages"].append(by_paper[d["id"]])
         k["words"].append(sum(len(x.split()) for x in lines))
-        for b in read_blocks(d["id"], PAPERS):
+        for b in read_blocks(d["id"], settings.papers):
             if b["kind"] == "table":
                 continue
             for line in lines[b["first"] - 1 : b["last"]]:
@@ -435,7 +429,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     with_xml = {
         r["pmcid"]
         for r in records.values()
-        if r["pmcid"] and (RAW / "pmc" / f"{r['pmcid']}.json.gz").exists()
+        if r["pmcid"] and (settings.raw / "pmc" / f"{r['pmcid']}.json.gz").exists()
     }
     failures = sorted(with_xml - ids)
     s.append(
@@ -447,9 +441,11 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
     # measurements that need the models and Qdrant
     speed = (
-        json.loads((PILOT / "index.json").read_text()) if (PILOT / "index.json").exists() else {}
+        json.loads(kept.read_text())
+        if (kept := settings.data / "pilot" / "index.json").exists()
+        else {}
     )
-    client = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300)
+    client = QdrantClient(settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=300)
     points = client.count(COLLECTION).count
     du = subprocess.run(
         ["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],  # noqa: S607 - docker from PATH
@@ -509,7 +505,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     s.append(
         f"## Index size\n\nQdrant storage {qdrant_bytes / 1e6:,.1f} MB for {points:,} points "
         f"({per['qdrant_per_passage']:,.0f} bytes a passage, dense vectors stored as "
-        f"{DENSE_DATATYPE}; fixed overheads are spread over few points at pilot scale, so "
+        f"{settings.dense_datatype}; fixed overheads are spread over few points at pilot scale, so "
         f"this overestimates). MongoDB's papers {mongo_bytes / 1e6:,.1f} MB "
         f"({per['mongo_per_passage']:,.0f} bytes a passage)."
     )
@@ -555,7 +551,9 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
         "## Ten random passages\n\n"
         + "\n\n".join(
             f"### {r['id']} ({r['kind']}, {r['section'] or 'no section'})\n\n"
-            + "\n".join(f"> {x}" for x in read_lines(r["paper_id"], r["first"], r["last"], PAPERS))
+            + "\n".join(
+                f"> {x}" for x in read_lines(r["paper_id"], r["first"], r["last"], settings.papers)
+            )
             for r in shown
         )
     )
@@ -567,7 +565,8 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    configure()
+    s = get_settings()
+    configure(s.log_level)
     ap = argparse.ArgumentParser(prog="python -m doculib.tools.pilot")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("harvest").add_argument("--everything", action="store_true")
@@ -577,22 +576,23 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     if a.cmd == "harvest":
         with httpx.Client(timeout=60) as client:
-            res = harvest(client, everything=a.everything)
+            res = harvest(client, s.raw, everything=a.everything)
     elif a.cmd == "build":
-        res = build(RAW, PAPERS, connect())
+        res = build(s.raw, s.papers, connect(s.mongo, s.mongo_db))
     elif a.cmd == "index":
-        res = index(connect())
+        res = index(connect(s.mongo, s.mongo_db), s)
         if a.sync_editions:
             from qdrant_client import QdrantClient
 
             from doculib.index import sync_editions
 
-            sync_editions(QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300), connect())
+            qdrant = QdrantClient(s.qdrant_url, api_key=s.qdrant_api_key, timeout=300)
+            sync_editions(qdrant, connect(s.mongo, s.mongo_db))
             res["editions_synced"] = True
     else:  # the full slice's report does not overwrite the pilot's
-        full = (RAW / "roster-full.json.gz").exists()
-        path = PILOT / ("report-full.md" if full else "report.md")
-        report(connect(), path)
+        full = (s.raw / "roster-full.json.gz").exists()
+        path = s.data / "pilot" / ("report-full.md" if full else "report.md")
+        report(connect(s.mongo, s.mongo_db), s, path)
         res = {"report": str(path)}
     print(json.dumps(res, indent=1))
 

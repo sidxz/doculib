@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from doculib.config import CLAIM_MODEL, EFFORT
+from doculib.config import DEFAULT_MODELS, EFFORT
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
@@ -87,13 +87,13 @@ def claim_sha(claim: Claim) -> str:
     return sha(claim.model_dump_json())
 
 
-def claim_key(text: str, model: str = CLAIM_MODEL) -> Key:
+def claim_key(text: str, model: str = DEFAULT_MODELS["claim"]) -> Key:
     """The one place the claim-typing cache key is built: on the text, whitespace normalised."""
     return Key("claim", model, claim_prompt_sha(model), sha(" ".join(text.split())))
 
 
 def parse_claim(
-    db: Db, call: Call, text: str, model: str = CLAIM_MODEL, fresh: bool = False
+    db: Db, call: Call, text: str, model: str = DEFAULT_MODELS["claim"], fresh: bool = False
 ) -> Claim:
     """The typed claim, from the cache unless `fresh`, which asks again and stores the answer in
     place of the old one."""

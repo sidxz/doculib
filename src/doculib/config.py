@@ -1,14 +1,8 @@
-"""Paths, constants and the editions rule."""
+"""Constants, the models doculib can run, and the editions rule. Settings are in settings.py."""
 
-import os
 import re
-from pathlib import Path
 from typing import Literal
-from urllib.parse import quote_plus
 
-ROOT = Path(os.environ.get("DOCULIB_DATA", "data"))
-RAW, PAPERS = ROOT / "raw", ROOT / "papers"
-INBOX = ROOT / "inbox"  # the user's PDFs and their PubMed records, kept apart from the folders
 TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
 PMC_FILTER = "pubmed pmc[sb]"  # has full text in PMC
 OA_FILTER = "pubmed pmc open access[filter]"  # PMC open-access subset
@@ -20,39 +14,10 @@ S3_WORKERS = 16
 MIN_WORDS, MAX_WORDS = 150, 350
 EMBED_MODEL, EMBED_DIM = "ibm-granite/granite-embedding-english-r2", 768
 SPARSE_MODEL = "Qdrant/bm25"
-QDRANT_URL = os.environ.get("DOCULIB_QDRANT_URL", "http://localhost:6343")
 COLLECTION = "passages"
-DENSE_DATATYPE = os.environ.get("DOCULIB_DENSE_DATATYPE", "float32")  # or "float16"
 DISK_BUDGET_GB = 100
 PUBLIC_LICENSES = {"CC0", "CC BY", "CC BY-SA", "CC BY-ND"}
 CANDIDATES = 120
-EXPERIMENT = ROOT / "experiment"
-# credentials live outside the repository: no grep of the project prints them, no rsync removes them
-ENV_FILE = Path(os.environ.get("DOCULIB_ENV", Path.home() / ".config" / "doculib" / "env"))
-
-
-def setting(name: str, default: str) -> str:
-    """The environment's value, else the env file's DOCULIB_* line, else default; sets nothing."""
-    if name in os.environ:
-        return os.environ[name]
-    path = Path(os.environ.get("DOCULIB_ENV", ENV_FILE))
-    if name.startswith("DOCULIB_") and path.exists():
-        for line in path.read_text().splitlines():  # read as llm.load_env reads it
-            k, eq, v = line.strip().removeprefix("export ").partition("=")
-            if eq and k.strip() == name:
-                return v.strip().strip("'\"")
-    return default
-
-
-MONGO_URL = setting(
-    "DOCULIB_MONGO_URL",
-    "mongodb://doculib:"
-    + quote_plus(setting("DOCULIB_MONGO_PASSWORD", ""))
-    + "@127.0.0.1:27027/?authSource=admin",
-)
-MONGO_DB = setting("DOCULIB_MONGO_DB", "doculib")
-QDRANT_KEY = setting("DOCULIB_QDRANT_KEY", "") or None  # None: a keyless Qdrant, and no key is sent
-LOG_LEVEL = setting("DOCULIB_LOG_LEVEL", "INFO")
 _VIEWER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -63,12 +28,6 @@ def check_viewer(v: str) -> str:
     return v
 
 
-try:  # checked at start, as the model settings are
-    USER = check_viewer(setting("DOCULIB_USER", "local"))  # the one viewer until there are logins
-except ValueError as e:
-    raise ValueError(f"DOCULIB_USER: {e}") from None
-
-
 def provider(model: str) -> Literal["anthropic", "openai"]:
     if model.startswith("claude-"):
         return "anthropic"
@@ -77,10 +36,14 @@ def provider(model: str) -> Literal["anthropic", "openai"]:
     raise ValueError(f"no provider runs {model}: a model name starts with claude- or gpt-")
 
 
-CLAIM_MODEL = setting("DOCULIB_CLAIM_MODEL", "claude-opus-5-5")
-JUDGE_MODEL = setting("DOCULIB_JUDGE_MODEL", "gpt-6-luna")
-SUMMARY_MODEL, SUMMARY_EFFORT = setting("DOCULIB_SUMMARY_MODEL", "claude-opus-5-5"), "medium"
-REVIEW_MODEL = setting("DOCULIB_REVIEW_MODEL", "gpt-6.2-sol")
+# each step's model when the settings name none
+DEFAULT_MODELS = {
+    "claim": "claude-opus-5-5",
+    "judge": "gpt-6-luna",
+    "summary": "claude-opus-5-5",
+    "review": "gpt-6.2-sol",
+}
+SUMMARY_EFFORT = "medium"
 REFERENCE_MODEL = "claude-opus-5-5"
 CANDIDATE_MODEL = "claude-haiku-5-5"
 EFFORT = {
@@ -136,16 +99,6 @@ def runnable(model: str, step: str | None = None) -> str:
     return model
 
 
-for _name, _model, _step in (
-    ("DOCULIB_CLAIM_MODEL", CLAIM_MODEL, "claim"),
-    ("DOCULIB_JUDGE_MODEL", JUDGE_MODEL, "judge"),
-    ("DOCULIB_SUMMARY_MODEL", SUMMARY_MODEL, "summary"),
-    ("DOCULIB_REVIEW_MODEL", REVIEW_MODEL, "review"),
-):
-    try:
-        runnable(_model, _step)
-    except ValueError as e:
-        raise ValueError(f"{_name}={_model}: {e}") from None
 CLAUDE_WORKERS = 16
 JEV_URL, JEV_MODEL = "https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"
 JEV_WORKERS = 32

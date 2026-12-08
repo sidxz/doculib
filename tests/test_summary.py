@@ -8,10 +8,12 @@ from conftest import mongo_db
 from fastapi.testclient import TestClient
 
 from doculib import summary
-from doculib.config import SUMMARY_MODEL
+from doculib.config import DEFAULT_MODELS
 from doculib.folders import read_lines
 from doculib.llm import FALLBACK_BETA, stream_claude
 from doculib.summary import MAX_SOURCES, SummaryRequest, author_line, from_run, summarize, user_text
+
+SUMMARY_MODEL = DEFAULT_MODELS["summary"]
 
 INFO = {
     "input_tokens": 1000,

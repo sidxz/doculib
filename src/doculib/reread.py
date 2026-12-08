@@ -10,7 +10,7 @@ from typing import Any, TypeGuard
 from pydantic import ValidationError
 
 from doculib.claims import Claim
-from doculib.config import EFFORT, PAPERS
+from doculib.config import EFFORT
 from doculib.decisions import Key, sha
 from doculib.folders import read_blocks, read_lines, read_meta
 from doculib.llm import params, schema_of
@@ -71,7 +71,7 @@ class Paper:
     sha: str
 
 
-def read_paper(pid: str, root: Path = PAPERS) -> Paper:
+def read_paper(pid: str, root: Path) -> Paper:
     lines = read_lines(pid, 1, read_meta(pid, root)["n_lines"], root)
     return Paper(lines, read_blocks(pid, root), sha("\n".join(lines)))
 

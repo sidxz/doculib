@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
-from doculib.config import SUMMARY_EFFORT, SUMMARY_MODEL, runnable
+from doculib.config import DEFAULT_MODELS, SUMMARY_EFFORT, runnable
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.folders import read_lines
@@ -209,7 +209,7 @@ def user_text(req: SummaryRequest) -> str:
 
 def summary_params(req: SummaryRequest) -> dict[str, Any]:
     return {
-        "model": req.model or SUMMARY_MODEL,
+        "model": req.model or DEFAULT_MODELS["summary"],
         "max_tokens": 16000,
         "system": SUMMARY_SYSTEM,
         "messages": [{"role": "user", "content": user_text(req)}],
@@ -240,7 +240,7 @@ PROBE = SummaryRequest(
 )
 
 
-def prompt_sha(model: str = SUMMARY_MODEL, effort: str | None = None) -> str:
+def prompt_sha(model: str = DEFAULT_MODELS["summary"], effort: str | None = None) -> str:
     """Over everything a request sends except the request's own content."""
     return sha(
         json.dumps(
@@ -278,7 +278,7 @@ def summarize(
 ) -> Generator[tuple[str, object], None, None]:
     """("label", answer) when the summary begins with one, ("delta", text) as the model writes,
     then ("done", cost) or ("error", why); cached on req."""
-    model = req.model or SUMMARY_MODEL
+    model = req.model or DEFAULT_MODELS["summary"]
     key = Key("summary", model, prompt_sha(model, req.effort), sha(req.model_dump_json()))
     if not req.fresh and (hit := get(db, key)) is not None:
         label, text = hit["response"].get("label"), hit["response"]["text"]

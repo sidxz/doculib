@@ -5,7 +5,7 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
-from conftest import REC, VERDICT, mongo_db
+from conftest import QDRANT, REC, TEST, VERDICT, mongo_db
 from qdrant_client import QdrantClient
 from test_api_inbox import PDF, web
 from test_index import dense, sparse
@@ -380,13 +380,13 @@ def migrate_all(old, client):
     assert migrate.copy(old.con, old.db)
     assert migrate.uploads(old.con, old.db, "local", old.data)
     assert migrate.papers(old.con, old.db, old.data)
-    assert migrate.qdrant(old.db, old.data, client, real_indexer())
+    assert migrate.qdrant(old.db, old.data, client, real_indexer(**QDRANT))
 
 
 def test_every_step_then_check_passes(old, qdrant):
     before = old.sqlite.read_bytes()
     migrate_all(old, qdrant)
-    assert migrate.check(old.con, old.db, "local", old.data, real_search(old.db))
+    assert migrate.check(old.con, old.db, "local", old.data, real_search(old.db, **QDRANT))
     ids = id_map(old)
     points = {
         p.payload["passage_id"]: p.payload.get("owners")
@@ -398,13 +398,13 @@ def test_every_step_then_check_passes(old, qdrant):
     assert {k.partition(":")[0] for k in points if k.startswith("UP")} == set(ids.values())
     assert old.sqlite.read_bytes() == before  # SQLite was only read
     set_owners(qdrant, ids["PMID111"], [])  # points that lost their tag: the search check sees it
-    assert not migrate.check(old.con, old.db, "local", old.data, real_search(old.db))
+    assert not migrate.check(old.con, old.db, "local", old.data, real_search(old.db, **QDRANT))
 
 
 def test_check_fails_on_a_missing_row(old, qdrant, monkeypatch):
     migrate_all(old, qdrant)
-    monkeypatch.setattr("doculib.tools.migrate.ROOT", old.data)
-    monkeypatch.setattr("doculib.tools.migrate.MONGO_DB", old.db.name)
+    on_old = TEST.model_copy(update={"data": old.data, "mongo_db": old.db.name})
+    monkeypatch.setattr("doculib.tools.migrate.get_settings", lambda: on_old)
     argv = ["check", "--sqlite", str(old.sqlite), "--user", "local"]
     migrate.main(argv)
     old.db.decisions.delete_one({"stage": "claim"})

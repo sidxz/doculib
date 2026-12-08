@@ -8,7 +8,6 @@ from typing import Any
 from pymongo import MongoClient
 from pymongo.database import Database
 
-from doculib.config import MONGO_DB, MONGO_URL, PAPERS
 from doculib.folders import paper_dir, read_blocks, read_lines, read_meta
 from doculib.passages import make_passages
 
@@ -34,7 +33,7 @@ _ensured: set[tuple[str, str]] = set()
 _lock = threading.Lock()
 
 
-def client(url: str = MONGO_URL) -> MongoClient[dict[str, Any]]:
+def client(url: str) -> MongoClient[dict[str, Any]]:
     """One client per url per process; a server that does not answer fails a query in 3 s."""
     with _lock:
         if url not in _clients:
@@ -42,7 +41,7 @@ def client(url: str = MONGO_URL) -> MongoClient[dict[str, Any]]:
         return _clients[url]
 
 
-def connect(url: str = MONGO_URL, name: str = MONGO_DB) -> Db:
+def connect(url: str, name: str) -> Db:
     """The database `name`, its indexes ensured once per process. A server that does not answer
     raises PyMongoError within 3 s: nothing runs without the unique decisions key, on which
     put_many's "the first answer stands" depends."""
@@ -91,7 +90,7 @@ def record_of(pid: str, root: Path) -> dict[str, Any]:
     }
 
 
-def put_paper(db: Db, pid: str, root: Path = PAPERS) -> int:
+def put_paper(db: Db, pid: str, root: Path) -> int:
     """Replace one paper's record (in uploads for an upload, else in papers) with its folder's,
     in one write; a paper whose folder is gone loses its record. Returns how many passages it
     now has."""
@@ -104,7 +103,7 @@ def put_paper(db: Db, pid: str, root: Path = PAPERS) -> int:
     return len(rec["passages"])
 
 
-def rebuild(db: Db, root: Path = PAPERS, batch: int = 1000) -> tuple[int, int]:
+def rebuild(db: Db, root: Path, batch: int = 1000) -> tuple[int, int]:
     """Every complete folder under `root` into papers_next, then renamed over papers, so papers
     is never half written. A papers_next left by a crashed rebuild is dropped first. No other
     collection is touched."""

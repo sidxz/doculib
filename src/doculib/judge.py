@@ -14,15 +14,7 @@ import httpx
 import structlog
 
 from doculib.claims import Claim, claim_key, claim_sha, parse_claim, search_query
-from doculib.config import (
-    CANDIDATES,
-    CLAIM_MODEL,
-    DROP,
-    DROP_VALIDATED,
-    EXPERIMENT,
-    JUDGE_MODEL,
-    PAPERS,
-)
+from doculib.config import CANDIDATES, DEFAULT_MODELS, DROP, DROP_VALIDATED
 from doculib.db import Db
 from doculib.decisions import costs, get
 from doculib.jev import JEV_PROMPT_SHA, JevDecision, jev_all, jev_key
@@ -194,7 +186,8 @@ class ReferenceClaim(Exception):
     """A fresh ask of one of the experiment's claims, whose stored answers are its yardstick."""
 
 
-def reference_shas(path: Path = EXPERIMENT / "run.json") -> set[str]:
+def reference_shas(path: Path) -> set[str]:
+    """The claim shas of the experiment's run at `path`, whose stored answers are its yardstick."""
     if not path.exists():
         return set()
     return {c.get("claim_sha") for c in json.loads(path.read_text())["claims"]}
@@ -211,25 +204,26 @@ def judge_events(
     search_fn: Search,
     http: httpx.Client,
     call: Call,
-    model: str = JUDGE_MODEL,
-    claim_model: str = CLAIM_MODEL,
+    model: str = DEFAULT_MODELS["judge"],
+    claim_model: str = DEFAULT_MODELS["claim"],
     fresh: bool = False,
     reread: bool = False,
     drop: tuple[float, str, str] | None = DROP,
     limit: int = CANDIDATES,
-    root: Path = PAPERS,
+    root: Path,
     viewer: str | None = None,
+    reference_run: Path | None = None,
 ) -> Events:
     """("claim", Claim); ("provisional", dict); ("verdict", Item) per kept candidate as its
     verdict lands; with `reread`, when the judge flagged any, ("rereading", dict) and ("reread",
     Item) per flagged passage as its re-read with the whole paper lands (the first item when it
     failed); ("done", Judgement). `fresh` reads nothing from the cache: every step is asked again
-    and its answers stored in place of the old ones. Searches as `viewer` (None: the corpus
-    only)."""
+    and its answers stored in place of the old ones, except for a claim of the experiment's run
+    at `reference_run`. Searches as `viewer` (None: the corpus only)."""
     since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
     claim = parse_claim(db, call, text, claim_model, fresh)
-    if fresh and claim_sha(claim) in reference_shas():
+    if fresh and reference_run and claim_sha(claim) in reference_shas(reference_run):
         raise ReferenceClaim(
             "This claim is one of the experiment's, whose stored answers are its "
             "yardstick; reword it to ask it afresh"
@@ -406,14 +400,15 @@ def judge(
     search_fn: Search,
     http: httpx.Client,
     call: Call,
-    model: str = JUDGE_MODEL,
-    claim_model: str = CLAIM_MODEL,
+    model: str = DEFAULT_MODELS["judge"],
+    claim_model: str = DEFAULT_MODELS["claim"],
     fresh: bool = False,
     reread: bool = False,
     drop: tuple[float, str, str] | None = DROP,
     limit: int = CANDIDATES,
-    root: Path = PAPERS,
+    root: Path,
     viewer: str | None = None,
+    reference_run: Path | None = None,
 ) -> Judgement:
     """The Judgement that ends judge_events."""
     *_, (_, judgement) = judge_events(
@@ -431,6 +426,7 @@ def judge(
         limit=limit,
         root=root,
         viewer=viewer,
+        reference_run=reference_run,
     )
     assert isinstance(judgement, Judgement)  # judge_events ends on it
     return judgement

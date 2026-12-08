@@ -20,7 +20,7 @@ from pymongo.collection import Collection
 from pymongo.errors import BulkWriteError
 from qdrant_client import QdrantClient
 
-from doculib.config import MONGO_DB, QDRANT_KEY, QDRANT_URL, ROOT, USER, check_viewer
+from doculib.config import check_viewer
 from doculib.db import Db, connect, put_paper, rebuild, record_of
 from doculib.folders import (
     _content_sha,
@@ -35,6 +35,7 @@ from doculib.index import ensure_collection
 from doculib.logs import configure
 from doculib.reread import read_paper
 from doculib.retrieve import Indexer, Search, real_indexer, real_search, visible
+from doculib.settings import get_settings
 
 STEPS = ("copy", "uploads", "papers", "qdrant", "check")
 _KEY = ("stage", "model", "prompt_sha", "claim_sha", "passage_id", "passage_sha")
@@ -256,10 +257,12 @@ def _id_map(data: Path) -> dict[str, str]:
     return id_map
 
 
-def qdrant(db: Db, data: Path, client: QdrantClient, index_one: Indexer) -> bool:
+def qdrant(
+    db: Db, data: Path, client: QdrantClient, index_one: Indexer, datatype: str = "float32"
+) -> bool:
     """The owners index, then the moved papers' abstracts and copies indexed (their old points
     pruned, the copies' points tagged with their owners); no other point is touched."""
-    ensure_collection(client)
+    ensure_collection(client, datatype=datatype)
     for old, new in _id_map(data).items():
         print(
             f"{old}: {index_one(db, old, data / 'papers')} points written; "
@@ -302,7 +305,8 @@ def check(con: sqlite3.Connection, db: Db, user: str, data: Path, search_fn: Sea
 
 
 def main(argv: list[str] | None = None) -> None:
-    configure()
+    s = get_settings()
+    configure(s.log_level)
     ap = argparse.ArgumentParser(
         prog="python -m doculib.tools.migrate",
         description=__doc__,
@@ -310,26 +314,27 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument("step", choices=(*STEPS, "all"))
     ap.add_argument("--sqlite", type=Path, required=True)
-    ap.add_argument("--user", type=check_viewer, default=USER, help="the uploads' owner")
+    ap.add_argument("--user", type=check_viewer, default=s.user, help="the uploads' owner")
     a = ap.parse_args(argv)
     if not a.sqlite.is_file():
         ap.error(f"no SQLite file at {a.sqlite}")
     con = sqlite3.connect(f"{a.sqlite.resolve().as_uri()}?mode=ro", uri=True)  # never written
-    db = connect(name=MONGO_DB)
+    db = connect(s.mongo, s.mongo_db)
     for step in STEPS if a.step == "all" else (a.step,):
         print(f"== {step}", flush=True)
         if step == "copy":
             ok = copy(con, db)
         elif step == "uploads":
-            ok = uploads(con, db, a.user, ROOT)
+            ok = uploads(con, db, a.user, s.data)
         elif step == "papers":
-            ok = papers(con, db, ROOT)
+            ok = papers(con, db, s.data)
         elif step == "qdrant":
-            ok = qdrant(
-                db, ROOT, QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300), real_indexer()
-            )
+            client = QdrantClient(s.qdrant_url, api_key=s.qdrant_api_key, timeout=300)
+            indexer = real_indexer(qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)
+            ok = qdrant(db, s.data, client, indexer, s.dense_datatype)
         else:
-            ok = check(con, db, a.user, ROOT, real_search(db))
+            search_fn = real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)
+            ok = check(con, db, a.user, s.data, search_fn)
         if not ok:
             sys.exit(1)
 

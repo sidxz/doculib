@@ -27,9 +27,7 @@ from doculib.config import (
     CANDIDATE_MODEL,
     CANDIDATES,
     EFFORT,
-    EXPERIMENT,
     MAX_SPEND_USD,
-    PAPERS,
     REFERENCE_MODEL,
 )
 from doculib.db import Db, connect
@@ -46,6 +44,7 @@ from doculib.llm import (
 )
 from doculib.logs import configure
 from doculib.retrieve import Candidate, Search, candidates, real_search
+from doculib.settings import env_file, get_settings
 from doculib.verdict import (
     Checked,
     Refusal,
@@ -61,10 +60,6 @@ from doculib.verdict import (
     verdict_params,
 )
 
-RUN = EXPERIMENT / "run.json"
-HANDCHECK, LATENCY, REPORT = (
-    EXPERIMENT / f for f in ("handcheck.csv", "latency.json", "report.md")
-)
 KEPT = ("supports", "refutes", "near_misses")
 MODELS = (REFERENCE_MODEL, CANDIDATE_MODEL)
 # research §8, verbatim from the TPQ (2C5); preflight's smoke claim, never an expected result
@@ -79,11 +74,11 @@ class ExperimentError(Exception):
     pass
 
 
-def load_run(path: Path = RUN) -> dict[str, Any]:
+def load_run(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.exists() else {"claims": [], "batches": {}}
 
 
-def save_run(run: dict[str, Any], path: Path = RUN) -> None:
+def save_run(run: dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(run, indent=1))
@@ -102,7 +97,7 @@ def _claim_indices(run: dict[str, Any], claim_ids: list[str] | None = None) -> l
     ]
 
 
-def frozen(run: dict[str, Any], i: int, db: Db, root: Path = PAPERS) -> list[Candidate]:
+def frozen(run: dict[str, Any], i: int, db: Db, root: Path) -> list[Candidate]:
     """Claim i's frozen hits, through the guard, keeping only passages whose text is unchanged."""
     hits = run["claims"][i].get("hits", [])
     want = {h["passage_id"]: h["sha"] for h in hits}
@@ -115,7 +110,7 @@ def custom_id(claim_sha_: str, cand: Candidate) -> str:
 
 
 def requests_for(
-    run: dict[str, Any], model: str, db: Db, claim_ids: list[str] | None = None, root: Path = PAPERS
+    run: dict[str, Any], model: str, db: Db, claim_ids: list[str] | None = None, *, root: Path
 ) -> list[tuple[str, dict[str, Any]]]:
     """(custom_id, params) for every frozen passage with no stored verdict or refusal."""
     out = []
@@ -170,11 +165,12 @@ def submit(
     batches: Any,
     claim_ids: list[str] | None = None,
     dry_run: bool = False,
-    root: Path = PAPERS,
+    *,
+    root: Path,
 ) -> dict[str, Any]:
     if any(not b["collected"] for b in run["batches"].get(model, [])):
         raise ExperimentError(f"a {model} batch is uncollected; collect it first")
-    reqs = requests_for(run, model, db, claim_ids, root)
+    reqs = requests_for(run, model, db, claim_ids, root=root)
     est, done = estimate(db, model, len(reqs)), spent(db, run)
     summary = {
         "model": model,
@@ -215,7 +211,8 @@ def collect(
     batches: Any,
     wait: bool = False,
     poll_s: int = 60,
-    root: Path = PAPERS,
+    *,
+    root: Path,
 ) -> dict[str, Any]:
     """Store each ended batch's answers and refusals under the live path's keys."""
     counts = Counter(answered=0, refused=0, failed=0, changed=0, pending=0)
@@ -270,9 +267,7 @@ def collect(
     return dict(counts)
 
 
-def reask(
-    run: dict[str, Any], model: str, db: Db, call: Call, root: Path = PAPERS
-) -> dict[str, Any]:
+def reask(run: dict[str, Any], model: str, db: Db, call: Call, root: Path) -> dict[str, Any]:
     """Ask every stored refusal again in real time (Opus with the fallback)."""
     asked = answered = 0
     for i in _claim_indices(run):
@@ -296,7 +291,8 @@ def judge_model(
     call: Call,
     claims: list[str] | None = None,
     max_usd: float = 10.0,
-    root: Path = PAPERS,
+    *,
+    root: Path,
 ) -> dict[str, Any]:
     """Real-time verdicts from `model` on every frozen passage it has none for, claim by claim,
     stopping before the next claim once its calls since the start have cost `max_usd`."""
@@ -358,7 +354,8 @@ def preflight(
     search_fn: Search,
     models_client: Any,
     n: int = 50,
-    root: Path = PAPERS,
+    *,
+    root: Path,
 ) -> dict[str, Any]:
     """Credentials, then the real paths on 50 candidates of the DnaN question, both models."""
     import anthropic
@@ -397,7 +394,7 @@ def prepare(
     http: httpx.Client,
     call: Call,
     search_fn: Search,
-    root: Path = PAPERS,
+    root: Path,
 ) -> list[dict[str, Any]]:
     """Type, search and freeze each claim, then ask Jev about every candidate."""
     if any(run["batches"].values()):
@@ -480,7 +477,7 @@ def _bucket(
 def rows_from(
     run: dict[str, Any],
     db: Db,
-    root: Path = PAPERS,
+    root: Path,
     candidate: str = CANDIDATE_MODEL,
     current_routing: bool = False,
 ) -> list[Row]:
@@ -704,8 +701,8 @@ def write_handcheck(
     sample: list[tuple[Row, str]],
     run: dict[str, Any],
     db: Db,
-    path: Path = HANDCHECK,
-    root: Path = PAPERS,
+    path: Path,
+    root: Path,
 ) -> int:
     """`agree` is y when the bucket is right; correct_bucket and comment where it is not."""
     by_id = {c["id"]: i for i, c in enumerate(run["claims"])}
@@ -822,7 +819,7 @@ def _pct(xs: list[float], q: float) -> float | None:
 
 
 def latency(
-    run: dict[str, Any], db: Db, rows: list[Row], call: Call, claims: int = 3, root: Path = PAPERS
+    run: dict[str, Any], db: Db, rows: list[Row], call: Call, claims: int = 3, *, root: Path
 ) -> dict[str, Any]:
     """Live, uncached verdicts on the passages that survive the chosen threshold."""
     ex = excluded(rows)
@@ -1218,7 +1215,7 @@ FIGURES = [
 
 
 def compare(
-    run: dict[str, Any], db: Db, model: str, lat: dict[str, Any] | None = None, root: Path = PAPERS
+    run: dict[str, Any], db: Db, model: str, lat: dict[str, Any] | None = None, *, root: Path
 ) -> str:
     """`model` and Haiku as judges against the stored reference on the experiment's scored
     claims, under today's routing; reads only what is stored."""
@@ -1315,14 +1312,18 @@ def _span(xs: list[float]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    configure()
+    s = get_settings()
+    configure(s.log_level)
+    exp, root = s.experiment, s.papers
+    run_file, handcheck_file = exp / "run.json", exp / "handcheck.csv"
+    latency_file, report_file = exp / "latency.json", exp / "report.md"
     ap = argparse.ArgumentParser(prog="python -m doculib.tools.experiment")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("preflight")
     sub.add_parser("prepare").add_argument("--claims", type=Path, required=True)
     sub.add_parser("handcheck").add_argument("--n", type=int, default=40)
     sub.add_parser("latency").add_argument("--claims", type=int, default=3)
-    sub.add_parser("report").add_argument("--handcheck", type=Path, default=HANDCHECK)
+    sub.add_parser("report").add_argument("--handcheck", type=Path, default=handcheck_file)
     for name in ("submit", "collect", "reask"):
         p = sub.add_parser(name)
         p.add_argument("--model", choices=MODELS, required=True)
@@ -1339,60 +1340,72 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--claims", help="comma-separated claim ids")
             p.add_argument("--max-usd", type=float, default=10.0)
     a = ap.parse_args(argv)
-    load_env()
+    load_env(env_file())
     if getattr(a, "effort", None):
         EFFORT[a.model] = a.effort  # before anything is asked: the effort is in every verdict key
-    db, run = connect(), load_run()
+    db, run = connect(s.mongo, s.mongo_db), load_run(run_file)
     if a.cmd == "judge":
         judge_model(
-            run, a.model, db, make_call(), a.claims.split(",") if a.claims else None, a.max_usd
+            run,
+            a.model,
+            db,
+            make_call(),
+            a.claims.split(",") if a.claims else None,
+            a.max_usd,
+            root=root,
         )
         return
     if a.cmd == "compare":
-        lat = json.loads(LATENCY.read_text()) if LATENCY.exists() else None
-        md = compare(run, db, a.model, lat)
-        path = EXPERIMENT / f"compare-{a.model}-{EFFORT[a.model]}.md"
+        lat = json.loads(latency_file.read_text()) if latency_file.exists() else None
+        md = compare(run, db, a.model, lat, root=root)
+        path = exp / f"compare-{a.model}-{EFFORT[a.model]}.md"
         path.write_text(md)
         print(md + f"\n\n(written to {path})")
         return
     if a.cmd in ("handcheck", "report"):
-        rows = rows_from(run, db)
+        rows = rows_from(run, db, root)
         ex = excluded(rows)
         if a.cmd == "handcheck":
             n = write_handcheck(
-                handcheck_sample([r for r in rows if r.claim_id not in ex], a.n), run, db
+                handcheck_sample([r for r in rows if r.claim_id not in ex], a.n),
+                run,
+                db,
+                handcheck_file,
+                root,
             )
-            print(f"{n} rows in {HANDCHECK}")
+            print(f"{n} rows in {handcheck_file}")
         else:
-            lat = json.loads(LATENCY.read_text()) if LATENCY.exists() else None
+            lat = json.loads(latency_file.read_text()) if latency_file.exists() else None
             md = report_md(
                 rows, run, db, handcheck_result(a.handcheck, prompt_sha(REFERENCE_MODEL)), lat
             )
-            REPORT.write_text(md)
-            print(md.splitlines()[0] + f"\n(written to {REPORT})")
+            report_file.write_text(md)
+            print(md.splitlines()[0] + f"\n(written to {report_file})")
         return
     client = anthropic_client()
     call = partial(call_claude, client)
     out: Any  # each command's own result
     if a.cmd == "latency":
-        out = latency(run, db, rows_from(run, db), call, a.claims)
-        LATENCY.write_text(json.dumps(out, indent=1))
+        out = latency(run, db, rows_from(run, db, root), call, a.claims, root=root)
+        latency_file.write_text(json.dumps(out, indent=1))
         print(json.dumps(out, indent=1))
         return
+    search_fn = real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)
     with httpx.Client(timeout=60) as http:
         if a.cmd == "preflight":
-            out = preflight(db, http, call, real_search(db), client.models)
+            out = preflight(db, http, call, search_fn, client.models, root=root)
         elif a.cmd == "prepare":
-            out = prepare(json.loads(a.claims.read_text()), run, db, http, call, real_search(db))
+            claims = json.loads(a.claims.read_text())
+            out = prepare(claims, run, db, http, call, search_fn, root=root)
         elif a.cmd == "submit":
             ids = a.claims.split(",") if a.claims else None
-            out = submit(run, a.model, db, batches_client(client), ids, a.dry_run)
+            out = submit(run, a.model, db, batches_client(client), ids, a.dry_run, root=root)
         elif a.cmd == "collect":
-            out = collect(run, a.model, db, client.messages.batches, a.wait)
+            out = collect(run, a.model, db, client.messages.batches, a.wait, root=root)
         else:
-            out = reask(run, a.model, db, call)
+            out = reask(run, a.model, db, call, root)
     if a.cmd != "preflight":
-        save_run(run)
+        save_run(run, run_file)
     print(json.dumps(out, indent=1))
 
 

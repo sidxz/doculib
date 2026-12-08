@@ -10,13 +10,13 @@ from typing import Any, NoReturn
 import httpx
 
 from doculib.claims import Claim, claim_key, claim_prompt_sha, claim_sha
-from doculib.config import JUDGE_MODEL, MONGO_DB, MONGO_URL, PAPERS, USER
 from doculib.db import Db, connect
 from doculib.decisions import get
 from doculib.judge import judge
 from doculib.llm import load_env
 from doculib.logs import configure
 from doculib.retrieve import Search, real_search
+from doculib.settings import Settings, env_file, get_settings
 from doculib.web.app import SupportRequest, support_body
 
 VOLATILE = ("id", "timing_ms", "cost", "gate")
@@ -71,10 +71,10 @@ def normalize(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def capture(
-    texts: list[tuple[str, str]], *, db: Db, search_fn: Search, root: Path, out: Path
+    texts: list[tuple[str, str]], *, db: Db, search_fn: Search, s: Settings, out: Path
 ) -> int:
     """Write (truncating `out`) one JSON line per (text, claim model, judge model, reread) of
-    `texts`, a list of (text, claim model); returns the lines."""
+    `texts`, a list of (text, claim model), asked as the server on `s` asks; returns the lines."""
     n = 0
     with out.open("w") as f:
         for text, cm in texts:
@@ -89,7 +89,7 @@ def capture(
                 if claim
                 else []
             )
-            for jm in judges or [JUDGE_MODEL]:
+            for jm in judges or [s.judge_model]:
                 for rr in (False, True) if claim else (False,):
                     line = {"text": text, "claim_model": cm, "judge_model": jm, "reread": rr}
                     try:
@@ -106,13 +106,13 @@ def capture(
                                 model=jm,
                                 claim_model=cm,
                                 reread=rr,
-                                root=root,
-                                viewer=USER,
+                                root=s.papers,
+                                viewer=s.user,
                             )  # as the server asks
                         req = SupportRequest(
                             claim=text, claim_model=cm, judge_model=jm, reread_flagged=rr
                         )
-                        line["answer"] = normalize(support_body(j, req, root))
+                        line["answer"] = normalize(support_body(j, req, s.papers, s))
                     except Exception as e:  # noqa: BLE001 - one claim's failure must not stop the run
                         line["error"] = (
                             str(e) if isinstance(e, LookupError) else f"{type(e).__name__}: {e}"
@@ -192,11 +192,12 @@ def diff(before: Path, after: Path, id_map: dict[str, str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    configure()
+    s = get_settings()
+    configure(s.log_level)
     ap = argparse.ArgumentParser(prog="python -m doculib.tools.replay")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
-    c.add_argument("--mongo-db", default=MONGO_DB)
+    c.add_argument("--mongo-db", default=s.mongo_db)
     c.add_argument("--out", type=Path, required=True)
     d = sub.add_parser("diff")
     d.add_argument("before", type=Path)
@@ -204,10 +205,11 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--id-map", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "capture":
-        load_env()  # judge checks its keys are set; no call is ever made
+        load_env(env_file())  # judge checks its keys are set; no call is ever made
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        db = connect(MONGO_URL, a.mongo_db)
-        n = capture(stored_texts(db), db=db, search_fn=real_search(db), root=PAPERS, out=a.out)
+        db = connect(s.mongo, a.mongo_db)
+        search_fn = real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)
+        n = capture(stored_texts(db), db=db, search_fn=search_fn, s=s, out=a.out)
         print(f"{n} lines written to {a.out}")
     else:
         print(diff(a.before, a.after, json.loads(a.id_map.read_text()) if a.id_map else {}))

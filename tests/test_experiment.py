@@ -3,7 +3,7 @@ from collections import Counter
 from types import SimpleNamespace as NS
 
 import pytest
-from conftest import CLAIM, REC, mongo_db
+from conftest import CLAIM, REC, TEST, mongo_db
 
 from doculib.claims import claim_sha
 from doculib.db import rebuild
@@ -779,7 +779,7 @@ def test_compare_reports_both_candidates_side_by_side(corpus):
 def test_the_judge_command_builds_no_anthropic_client(corpus, monkeypatch):
     from doculib.config import EFFORT
 
-    run, db, _ = corpus
+    run, db, papers = corpus
 
     def never():
         raise AssertionError("an Anthropic client was built")
@@ -787,8 +787,10 @@ def test_the_judge_command_builds_no_anthropic_client(corpus, monkeypatch):
     monkeypatch.setattr(experiment, "anthropic_client", never)
     monkeypatch.setattr("doculib.llm.anthropic_client", never)
     monkeypatch.setattr("doculib.llm.openai_client", lambda: NS(responses=NS(create=never)))
-    monkeypatch.setattr(experiment, "load_run", lambda: run)  # never the real run or database
-    monkeypatch.setattr(experiment, "connect", lambda: db)
+    on_test = TEST.model_copy(update={"data": papers.parent})  # never the real run or database
+    monkeypatch.setattr(experiment, "get_settings", lambda: on_test)
+    monkeypatch.setattr(experiment, "load_run", lambda path: run)
+    monkeypatch.setattr(experiment, "connect", lambda url, name: db)
     monkeypatch.setitem(EFFORT, LUNA, "medium")
     experiment.main(["judge", "--model", LUNA, "--effort", "high", "--max-usd", "0"])
     assert EFFORT[LUNA] == "high"  # in every verdict key from here on

@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 import structlog
 
-from doculib.config import INBOX, PAPERS, check_viewer
+from doculib.config import check_viewer
 from doculib.db import Db, copy_for, corpus_by_pmid, put_paper
 from doculib.folders import build_upload, copy_id, paper_dir, read_meta, update_meta
 from doculib.jats import Block
@@ -409,8 +409,8 @@ def add_pdf(
     http: httpx.Client,
     indexer: Indexer,
     read: Callable[[Path], list[Item]],
-    root: Path = PAPERS,
-    inbox: Path = INBOX,
+    root: Path,
+    inbox: Path,
     step: Callable[[str], None] = lambda name: None,
 ) -> dict[str, Any]:
     """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only its owners see, or say
@@ -527,7 +527,7 @@ def add_pdf(
 
 
 def remove_pdf(
-    pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS, inbox: Path = INBOX
+    pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path, inbox: Path
 ) -> dict[str, Any]:
     """Take `viewer` out of the owners of their upload of paper `pmid`, and the copy itself out
     when no owner is left. The record is how a repeated remove finds the copy, so it is written

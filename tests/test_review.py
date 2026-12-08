@@ -4,9 +4,11 @@ from types import SimpleNamespace as NS
 from conftest import CLAIM, mongo_db
 from fastapi.testclient import TestClient
 
-from doculib.config import PRICE, REVIEW_MODEL, WEB_SEARCH_USD
+from doculib.config import DEFAULT_MODELS, PRICE, WEB_SEARCH_USD
 from doculib.llm import make_call
 from doculib.review import ReviewRequest, review, user_text
+
+REVIEW_MODEL = DEFAULT_MODELS["review"]
 
 REVIEWED = {
     "verdict": "Caution",

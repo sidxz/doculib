@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from pymongo import UpdateOne
 
-from doculib.config import ICITE, ICITE_BATCH, JEV_MODEL, JEV_URL, JEV_WORKERS, PAPERS
+from doculib.config import ICITE, ICITE_BATCH, JEV_MODEL, JEV_URL, JEV_WORKERS
 from doculib.db import Db
 from doculib.folders import read_blocks, read_lines
 from doculib.jev import post_json
@@ -150,7 +150,7 @@ def classify_designs(
     db: Db,
     http: httpx.Client,
     *,
-    root: Path = PAPERS,
+    root: Path,
     max_usd: float,
     limit: int | None = None,
     workers: int = JEV_WORKERS,

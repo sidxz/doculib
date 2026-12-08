@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from doculib.claims import Claim, search_query
-from doculib.config import REVIEW_MODEL, provider
+from doculib.config import DEFAULT_MODELS, provider
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
@@ -221,7 +221,7 @@ def prompt_sha(model: str, web: bool) -> str:
 def review(db: Db, call: Call, req: ReviewRequest) -> dict[str, Any]:
     """The review (verdict, answer, reason, model, searches) with what it cost; cached on req.
     ReviewError when the model declines or gives no usable answer."""
-    model = req.model or REVIEW_MODEL
+    model = req.model or DEFAULT_MODELS["review"]
     key = Key("review", model, prompt_sha(model, req.web), sha(req.model_dump_json()))
     if not req.fresh and (hit := get(db, key)) is not None:
         cached: dict[str, Any] = hit["response"]
