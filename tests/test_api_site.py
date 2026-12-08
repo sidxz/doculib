@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from test_summary import INFO, REQ, FakeStream
 
 from doculib.config import CLAIM_MODEL, JUDGE_MODEL, SUMMARY_EFFORT, SUMMARY_MODEL
-from doculib.site import Site
+from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 OFF = Site(settings=False, add_paper=False, review=False)

@@ -1,4 +1,4 @@
-"""The pilot: python -m doculib.pilot {harvest,build,index,report}."""
+"""The pilot: python -m doculib.tools.pilot {harvest,build,index,report}."""
 
 import argparse
 import gzip
@@ -557,7 +557,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
 def main(argv: list[str] | None = None) -> None:
     configure()
-    ap = argparse.ArgumentParser(prog="python -m doculib.pilot")
+    ap = argparse.ArgumentParser(prog="python -m doculib.tools.pilot")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("harvest").add_argument("--everything", action="store_true")
     sub.add_parser("build")

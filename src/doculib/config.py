@@ -152,7 +152,7 @@ JEV_WORKERS = 32
 ICITE, ICITE_BATCH = "https://icite.od.nih.gov/api/pubs", 200
 # (threshold, Jev prompt sha, served model) set by the experiment; None drops nothing
 DROP: tuple[float, str, str] | None = (0.67, "89931cf0afba5063", "typesafe/jev-1.13-20260917")
-# set it to True only when `python -m doculib.experiment report` prints PASS on the filled
+# set it to True only when `python -m doculib.tools.experiment report` prints PASS on the filled
 # hand-check
 DROP_VALIDATED = False
 MAX_SPEND_USD = 60.0  # the experiment's outside spend; submit refuses past it

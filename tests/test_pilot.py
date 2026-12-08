@@ -4,7 +4,7 @@ from pathlib import Path
 
 from conftest import mongo_db
 
-from doculib.pilot import build, project, sample_roster
+from doculib.tools.pilot import build, project, sample_roster
 
 FIX = Path(__file__).parent / "fixtures"
 

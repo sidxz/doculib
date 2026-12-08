@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from doculib.site import ORCID_ID, SignIn
+from doculib.web.site import ORCID_ID, SignIn
 
 SESSION_COOKIE, STATE_COOKIE = "doculib_session", "doculib_oauth_state"
 SESSION_SECONDS, STATE_SECONDS = 30 * 86400.0, 600.0

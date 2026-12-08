@@ -20,10 +20,10 @@ from conftest import (
 from fastapi.testclient import TestClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
-from doculib import api
 from doculib.claims import claim_sha, parse_claim
 from doculib.llm import ModelError, make_call
-from doculib.site import Site
+from doculib.web import app as api
+from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
@@ -184,9 +184,9 @@ def test_the_models_a_page_may_choose_are_listed(claims_app):
 
 def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
     luna, asked = "gpt-6-luna", []
-    monkeypatch.setattr("doculib.api.JUDGE_MODEL", luna)
-    monkeypatch.setattr("doculib.api.CLAIM_MODEL", luna)
-    monkeypatch.setattr("doculib.api.SUMMARY_MODEL", luna)
+    monkeypatch.setattr("doculib.web.app.JUDGE_MODEL", luna)
+    monkeypatch.setattr("doculib.web.app.CLAIM_MODEL", luna)
+    monkeypatch.setattr("doculib.web.app.SUMMARY_MODEL", luna)
 
     def create(**kw):  # OpenAI's Responses API: the claim typed, every passage supporting
         asked.append(kw["model"])
@@ -284,7 +284,7 @@ def test_a_missing_key_is_a_503(claims_app, monkeypatch):
 def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(
     claims_app, monkeypatch, model, key
 ):
-    monkeypatch.setattr("doculib.api.JUDGE_MODEL", model)
+    monkeypatch.setattr("doculib.web.app.JUDGE_MODEL", model)
     monkeypatch.delenv(key)
     monkeypatch.setattr(
         "anthropic.lib.credentials.default_credentials", lambda **kw: None

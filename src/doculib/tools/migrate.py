@@ -2,7 +2,7 @@
 step can be run again: one stopped partway is finished by the next run, and nothing is written
 twice. The SQLite file is only read.
 
-    python -m doculib.migrate STEP --sqlite PATH [--user ID]
+    python -m doculib.tools.migrate STEP --sqlite PATH [--user ID]
 
 STEP, in order: copy, uploads, papers, qdrant, check; or all of them."""
 
@@ -299,7 +299,7 @@ def check(con: sqlite3.Connection, db: Db, user: str, data: Path, search_fn: Sea
 def main(argv: list[str] | None = None) -> None:
     configure()
     ap = argparse.ArgumentParser(
-        prog="python -m doculib.migrate",
+        prog="python -m doculib.tools.migrate",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

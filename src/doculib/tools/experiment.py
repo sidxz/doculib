@@ -1,6 +1,6 @@
 """The experiment that decides whether Jev's drop holds, and at what threshold.
 
-python -m doculib.experiment preflight | prepare --claims PATH | submit --model M [--dry-run]
+python -m doculib.tools.experiment preflight | prepare --claims PATH | submit --model M [--dry-run]
     | collect --model M [--wait] | reask --model M | handcheck | latency | report --handcheck PATH
     | judge --model M [--effort E] [--claims IDS] [--max-usd 10] | compare --model M [--effort E]
 """
@@ -1296,7 +1296,7 @@ def _span(xs: list[float]) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     configure()
-    ap = argparse.ArgumentParser(prog="python -m doculib.experiment")
+    ap = argparse.ArgumentParser(prog="python -m doculib.tools.experiment")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("preflight")
     sub.add_parser("prepare").add_argument("--claims", type=Path, required=True)

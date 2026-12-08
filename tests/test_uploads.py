@@ -18,14 +18,14 @@ from qdrant_client import QdrantClient
 from test_api_inbox import PDF, by_doi, put, reader, web
 from test_index import dense, sparse
 
-from doculib.api import create_app, current_viewer
 from doculib.config import check_viewer
 from doculib.db import rebuild
 from doculib.folders import read_meta
 from doculib.inbox import add_pdf
 from doculib.index import ensure_collection, index_passages, prune, set_owners
-from doculib.pilot import build
 from doculib.retrieve import candidates, real_indexer, real_search
+from doculib.tools.pilot import build
+from doculib.web.app import create_app, current_viewer
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -173,7 +173,7 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
     )
     assert r.returncode == 1 and "ValueError: DOCULIB_USER" in r.stderr
     # by the dependency
-    monkeypatch.setattr("doculib.api.USER", "../x")
+    monkeypatch.setattr("doculib.web.app.USER", "../x")
     c = world.app(viewer=None)
     assert c.get("/search", params={"q": "three"}).status_code == 403
     assert c.get("/papers/PMID111").status_code == 403

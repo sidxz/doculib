@@ -4,8 +4,8 @@ import pytest
 from conftest import HIT, REC, FakeClaude, answer, corpus
 from fastapi.testclient import TestClient
 
-from doculib.api import create_app
 from doculib.db import connect
+from doculib.web.app import create_app
 
 
 @pytest.fixture
@@ -82,7 +82,7 @@ def test_database_down_is_a_503(tiny_corpus, monkeypatch):
     """With the server down, each request that needs the database ends on the 503 within one
     3 s server-selection timeout, connecting as the real app does."""
     papers, _ = tiny_corpus
-    monkeypatch.setattr("doculib.api.connect", lambda: connect("mongodb://127.0.0.1:1", "x"))
+    monkeypatch.setattr("doculib.web.app.connect", lambda: connect("mongodb://127.0.0.1:1", "x"))
     c = TestClient(create_app(lambda q, e, n, v: [HIT], None, papers, call=FakeClaude(answer)))
     took = {}
     for method, path, body in (

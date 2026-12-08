@@ -5,12 +5,12 @@ from dataclasses import replace
 
 from conftest import CLAIM, FakeClaude, answer, hits_on, keeping_jev, mongo_db
 
-from doculib.api import SupportRequest, support_body
 from doculib.claims import claim_key, parse_claim
 from doculib.config import CLAIM_MODEL, JUDGE_MODEL
 from doculib.decisions import put
 from doculib.judge import judge
-from doculib.replay import capture, diff, normalize, stored_texts
+from doculib.tools.replay import capture, diff, normalize, stored_texts
+from doculib.web.app import SupportRequest, support_body
 
 
 def test_stored_texts_from_claim_decisions(tmp_path):

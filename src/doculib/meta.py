@@ -1,7 +1,5 @@
 """Ranking metadata filled offline: iCite citation counts and Jev's study design."""
 
-import argparse
-import json
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,11 +9,10 @@ import httpx
 from pymongo import UpdateOne
 
 from doculib.config import ICITE, ICITE_BATCH, JEV_MODEL, JEV_URL, JEV_WORKERS, PAPERS
-from doculib.db import Db, connect
+from doculib.db import Db
 from doculib.folders import read_blocks, read_lines
 from doculib.jev import post_json
-from doculib.llm import load_env, require
-from doculib.logs import configure
+from doculib.llm import require
 from doculib.pmc import retrying_get
 from doculib.rank import DESIGNS, design_from_types
 
@@ -217,30 +214,3 @@ def status(db: Db) -> dict:
             "pubmed" if design_from_types(d["pub_types"]) else "jev" if m.get("design") else "none"
         ] += 1
     return {"documents": n, "with_citations": cited, "design_by_source": by_source}
-
-
-def main(argv: list[str] | None = None) -> None:
-    configure()
-    load_env()
-    ap = argparse.ArgumentParser(prog="python -m doculib.meta")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("citations").add_argument("--refresh", action="store_true")
-    d = sub.add_parser("design")
-    d.add_argument("--max-usd", type=float, required=True)
-    d.add_argument("--limit", type=int)
-    sub.add_parser("status")
-    a = ap.parse_args(argv)
-    db = connect()
-    if a.cmd == "status":
-        res = status(db)
-    else:
-        with httpx.Client(timeout=60, headers={"User-Agent": "doculib"}) as http:
-            if a.cmd == "citations":
-                res = {"stored": fetch_citations(db, http, refresh=a.refresh)}
-            else:
-                res = classify_designs(db, http, max_usd=a.max_usd, limit=a.limit)
-    print(json.dumps(res, indent=1))
-
-
-if __name__ == "__main__":
-    main()

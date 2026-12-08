@@ -13,17 +13,17 @@ deploy`); it needs `~/.config/doculib/env`:
 
 ```bash
 scripts/compose.sh up -d --build doculib-api     # build and (re)start; brings up Qdrant and MongoDB
-scripts/compose.sh run --rm doculib-api python -m doculib.meta status   # a job
+scripts/compose.sh run --rm doculib-api python -m doculib.tools.meta status   # a job
 docker logs doculib-api
 ```
 
 The pilot, in order (each step can be rerun and continues where it stopped):
 
 ```bash
-uv run python -m doculib.pilot harvest    # --everything for the full slice
-uv run python -m doculib.pilot build
-uv run python -m doculib.pilot index      # --sync-editions after the editions rule changes
-uv run python -m doculib.pilot report
+uv run python -m doculib.tools.pilot harvest    # --everything for the full slice
+uv run python -m doculib.tools.pilot build
+uv run python -m doculib.tools.pilot index      # --sync-editions after the editions rule changes
+uv run python -m doculib.tools.pilot report
 ```
 
 The search endpoint is the `doculib-api` container (port 8100); rebuild it with the first
@@ -33,7 +33,7 @@ The judge, from the command line (`--json` for the whole result, `--edition publ
 `--model claude-haiku-5-5` or `--model gpt-6-luna`):
 
 ```bash
-uv run python -m doculib.judge "Has an inhibitor of DnaN shown activity against non-replicating M. tuberculosis?"
+uv run python -m doculib.tools.judge "Has an inhibitor of DnaN shown activity against non-replicating M. tuberculosis?"
 ```
 
 It reads `OPENROUTER_API_KEY` (for Jev) and `ANTHROPIC_API_KEY` from `~/.config/doculib/env`

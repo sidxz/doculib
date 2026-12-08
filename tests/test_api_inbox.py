@@ -10,13 +10,13 @@ from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
 from test_index import PMC, dense, sparse
 
-from doculib.api import create_app
 from doculib.db import rebuild
 from doculib.folders import build_paper, read_meta
 from doculib.inbox import STEPS, Unreadable
 from doculib.index import ensure_collection, index_passages
 from doculib.jats import parse_jats
 from doculib.retrieve import real_indexer
+from doculib.web.app import create_app
 
 PDF = b"%PDF-1.7\n" + b"0" * 100
 BODY = "the cells grew slowly in the medium and " * 45  # 360 words of prose

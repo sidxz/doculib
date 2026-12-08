@@ -10,7 +10,6 @@ from qdrant_client import QdrantClient
 from test_api_inbox import PDF, web
 from test_index import dense, sparse
 
-from doculib import migrate
 from doculib.db import rebuild, record_of
 from doculib.folders import _layout, _record_meta, _with_front, _write, build_paper, read_meta
 from doculib.inbox import Unreadable, add_pdf
@@ -18,6 +17,7 @@ from doculib.index import ensure_collection, index_passages, set_owners
 from doculib.jats import Block
 from doculib.reread import read_paper
 from doculib.retrieve import real_indexer, real_search
+from doculib.tools import migrate
 
 # today's tables, as main (7666abf) creates them in src/doculib/db.py and decisions.py
 SCHEMA = [
@@ -347,7 +347,7 @@ def test_uploads_finishes_once_after_a_stop(old, monkeypatch, stop):
         raise RuntimeError("stopped")
 
     with monkeypatch.context() as m:
-        m.setattr(f"doculib.migrate.{stop}", boom)
+        m.setattr(f"doculib.tools.migrate.{stop}", boom)
         with pytest.raises(RuntimeError):
             migrate.uploads(old.con, old.db, "local", old.data)
     for _ in range(2):
@@ -403,8 +403,8 @@ def test_every_step_then_check_passes(old, qdrant):
 
 def test_check_fails_on_a_missing_row(old, qdrant, monkeypatch):
     migrate_all(old, qdrant)
-    monkeypatch.setattr("doculib.migrate.ROOT", old.data)
-    monkeypatch.setattr("doculib.migrate.MONGO_DB", old.db.name)
+    monkeypatch.setattr("doculib.tools.migrate.ROOT", old.data)
+    monkeypatch.setattr("doculib.tools.migrate.MONGO_DB", old.db.name)
     argv = ["check", "--sqlite", str(old.sqlite), "--user", "local"]
     migrate.main(argv)
     old.db.decisions.delete_one({"stage": "claim"})

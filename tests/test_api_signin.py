@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 from pymongo.errors import ServerSelectionTimeoutError
 from test_summary import INFO, FakeStream
 
-from doculib import orcid
-from doculib.site import SignIn, Site
+from doculib.web import orcid
+from doculib.web.site import SignIn, Site
 
 IRIS = "0000-0002-1825-0097"
 OTHER = "0000-0001-5109-3700"
@@ -231,7 +231,7 @@ def test_a_count_that_fails_refuses_the_question(signing, tiny_corpus, monkeypat
     def down(*a, **kw):
         raise ServerSelectionTimeoutError("down")
 
-    monkeypatch.setattr("doculib.api.allowance", down)
+    monkeypatch.setattr("doculib.web.app.allowance", down)
     assert signed_in(signing()).post("/claims/support/stream", json=ASK).status_code == 503
     assert tiny_corpus[1].runs.count_documents({}) == 0
 

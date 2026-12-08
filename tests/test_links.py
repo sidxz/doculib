@@ -5,8 +5,8 @@ import pytest
 from conftest import REC, corpus, no_sleep
 from fastapi.testclient import TestClient
 
-from doculib.api import create_app
 from doculib.links import pdf_link
+from doculib.web.app import create_app
 
 DOI = "10.1016/S0140-6736(20)31183-1"
 PII = "S0140673620311831"

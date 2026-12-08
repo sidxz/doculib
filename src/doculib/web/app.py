@@ -38,7 +38,7 @@ from pymongo.errors import PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from doculib import inbox as pdf_inbox
-from doculib import links, orcid, runs
+from doculib import links, runs
 from doculib.claims import ClaimError, search_query
 from doculib.config import (
     CLAIM_MODEL,
@@ -70,8 +70,9 @@ from doculib.retrieve import (
     visible,
 )
 from doculib.review import ReviewError, ReviewRequest, review
-from doculib.site import SignIn, Site, allowance, per_day, wait_text
 from doculib.summary import SummaryRequest, from_run, step_model, summarize
+from doculib.web import orcid
+from doculib.web.site import SignIn, Site, allowance, per_day, wait_text
 
 Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
@@ -88,7 +89,7 @@ FAILURES = (
     PyMongoError,
 )
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
-PAGE = Path(__file__).parent / "static" / "index.html"
+PAGE = Path(__file__).parent.parent / "static" / "index.html"
 
 
 def page_policy(html: str, analytics: dict | None) -> str:

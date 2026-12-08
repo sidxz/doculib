@@ -1,0 +1,73 @@
+# doculib's package split. A new top-level module under src/doculib/ is library: add it to the
+# source_modules of both contracts (tests/test_import_rules.py fails until it is).
+
+[importlinter]
+root_package = doculib
+include_external_packages = True
+
+[importlinter:contract:tools-stand-alone]
+name = Nothing outside doculib.tools imports it
+type = forbidden
+source_modules =
+    doculib.web
+    doculib.claims
+    doculib.cli
+    doculib.config
+    doculib.db
+    doculib.decisions
+    doculib.folders
+    doculib.inbox
+    doculib.index
+    doculib.jats
+    doculib.jev
+    doculib.judge
+    doculib.links
+    doculib.llm
+    doculib.logs
+    doculib.meta
+    doculib.passages
+    doculib.pmc
+    doculib.pubmed
+    doculib.rank
+    doculib.reread
+    doculib.retrieve
+    doculib.review
+    doculib.runs
+    doculib.summary
+    doculib.verdict
+forbidden_modules =
+    doculib.tools
+
+[importlinter:contract:library-has-no-web]
+name = The library imports neither doculib.web nor FastAPI
+type = forbidden
+source_modules =
+    doculib.claims
+    doculib.cli
+    doculib.config
+    doculib.db
+    doculib.decisions
+    doculib.folders
+    doculib.inbox
+    doculib.index
+    doculib.jats
+    doculib.jev
+    doculib.judge
+    doculib.links
+    doculib.llm
+    doculib.logs
+    doculib.meta
+    doculib.passages
+    doculib.pmc
+    doculib.pubmed
+    doculib.rank
+    doculib.reread
+    doculib.retrieve
+    doculib.review
+    doculib.runs
+    doculib.summary
+    doculib.verdict
+forbidden_modules =
+    doculib.web
+    fastapi
+    starlette

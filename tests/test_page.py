@@ -6,8 +6,8 @@ from pathlib import Path
 from conftest import mongo_db
 from fastapi.testclient import TestClient
 
-from doculib.api import create_app
-from doculib.site import Site
+from doculib.web.app import create_app
+from doculib.web.site import Site
 
 PAGE = Path(__file__).parent.parent / "src" / "doculib" / "static" / "index.html"
 

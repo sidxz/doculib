@@ -5,11 +5,13 @@ from types import SimpleNamespace as NS
 import pytest
 from conftest import CLAIM, REC, mongo_db
 
-from doculib import experiment
 from doculib.claims import claim_sha
 from doculib.db import rebuild
 from doculib.decisions import Key, put, record
-from doculib.experiment import (
+from doculib.folders import build_paper
+from doculib.jev import JEV_PROMPT_SHA
+from doculib.tools import experiment
+from doculib.tools.experiment import (
     ExperimentError,
     Row,
     at,
@@ -27,8 +29,6 @@ from doculib.experiment import (
     submit,
     thresholds,
 )
-from doculib.folders import build_paper
-from doculib.jev import JEV_PROMPT_SHA
 from doculib.verdict import prompt_sha, verdict_key
 
 OPUS = "claude-opus-5-5"
@@ -349,8 +349,8 @@ def test_rows_from_and_the_handcheck_csv_read_the_stored_decisions(corpus, tmp_p
     from conftest import FakeClaude
 
     from doculib.config import JEV_MODEL
-    from doculib.experiment import rows_from, write_handcheck
     from doculib.jev import JEV_PROMPT_SHA
+    from doculib.tools.experiment import rows_from, write_handcheck
     from doculib.verdict import claude_all
 
     run, db, papers = corpus
@@ -389,7 +389,7 @@ def test_a_rescued_verdict_is_attributed_to_the_model_that_served_it(corpus):
     """A batch refusal that `reask` rescues is answered by the fallback, not the asked model."""
     from conftest import FakeClaude
 
-    from doculib.experiment import rows_from
+    from doculib.tools.experiment import rows_from
     from doculib.verdict import claude_all
 
     run, db, papers = corpus
@@ -426,14 +426,14 @@ def test_the_report_counts_each_claim_reference_verdicts_by_serving_model(tmp_pa
 
 def test_a_batch_collected_after_the_prompt_changed_is_refused(corpus, monkeypatch):
     """First-answer-stands would make an old prompt's verdicts permanent under the new hash."""
-    from doculib.experiment import collect as collect_
+    from doculib.tools.experiment import collect as collect_
 
     run, db, papers = corpus
     a = custom_id(claim_sha(CLAIM), frozen(run, 0, db, papers)[0])
     batches = FakeBatches([NS(custom_id=a, result=NS(type="succeeded", message=message()))])
     submit(run, OPUS, db, batches, root=papers)
     assert run["batches"][OPUS][0]["prompt_sha"] == prompt_sha(OPUS)
-    monkeypatch.setattr("doculib.experiment.prompt_sha", lambda m: "a-new-prompt")
+    monkeypatch.setattr("doculib.tools.experiment.prompt_sha", lambda m: "a-new-prompt")
     with pytest.raises(ExperimentError, match="prompt"):
         collect_(run, OPUS, db, batches, root=papers)
     assert stored(db) == {}
@@ -465,7 +465,7 @@ def test_a_collected_verdict_is_a_live_cache_hit(corpus):
 
 
 def test_the_batch_client_does_not_retry_a_create():
-    from doculib.experiment import batches_client
+    from doculib.tools.experiment import batches_client
 
     seen = {}
 
@@ -482,7 +482,7 @@ def test_the_batch_client_does_not_retry_a_create():
 def test_a_reask_replaces_a_refusal_with_an_answer(corpus):
     from conftest import FakeClaude
 
-    from doculib.experiment import reask
+    from doculib.tools.experiment import reask
 
     run, db, papers = corpus
     c = frozen(run, 0, db, papers)[0]

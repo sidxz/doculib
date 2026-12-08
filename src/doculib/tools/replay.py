@@ -8,7 +8,6 @@ from pathlib import Path
 
 import httpx
 
-from doculib.api import SupportRequest, support_body
 from doculib.claims import Claim, claim_key, claim_prompt_sha, claim_sha
 from doculib.config import JUDGE_MODEL, MONGO_DB, MONGO_URL, PAPERS, USER
 from doculib.db import Db, connect
@@ -17,6 +16,7 @@ from doculib.judge import judge
 from doculib.llm import load_env
 from doculib.logs import configure
 from doculib.retrieve import Search, real_search
+from doculib.web.app import SupportRequest, support_body
 
 VOLATILE = ("id", "timing_ms", "cost", "gate")
 ITEM_KEYS = (
@@ -192,7 +192,7 @@ def diff(before: Path, after: Path, id_map: dict[str, str]) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     configure()
-    ap = argparse.ArgumentParser(prog="python -m doculib.replay")
+    ap = argparse.ArgumentParser(prog="python -m doculib.tools.replay")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
     c.add_argument("--mongo-db", default=MONGO_DB)

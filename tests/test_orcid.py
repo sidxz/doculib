@@ -3,8 +3,8 @@
 import httpx
 import pytest
 
-from doculib import orcid
-from doculib.site import SignIn
+from doculib.web import orcid
+from doculib.web.site import SignIn
 
 IRIS = "0000-0002-1825-0097"  # ORCID's own documentation iD
 T0 = 1_800_000_000.0

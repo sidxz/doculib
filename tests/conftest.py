@@ -34,7 +34,6 @@ os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
 from pymongo.errors import PyMongoError
 
-from doculib.api import create_app
 from doculib.claims import Claim, Entity
 from doculib.config import MONGO_DB
 from doculib.db import Db, client, connect, rebuild
@@ -43,6 +42,7 @@ from doculib.jats import parse_jats
 from doculib.judge import judge_events
 from doculib.logs import configure
 from doculib.verdict import claude_iter
+from doculib.web.app import create_app
 
 REC = {
     "pmid": 111,

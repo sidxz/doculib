@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from conftest import mongo_db
 
-from doculib.site import SignIn, Site, allowance, per_day, wait_text
+from doculib.web.site import SignIn, Site, allowance, per_day, wait_text
 
 SIGNIN = {
     "DOCULIB_SECRET": "s",
