@@ -1,0 +1,3625 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "doculib",
+    "version": "0.2.2"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/search": {
+      "get": {
+        "summary": "Search Endpoint",
+        "operationId": "search_endpoint_v1_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Q"
+            }
+          },
+          {
+            "name": "edition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "personal",
+                "public"
+              ],
+              "type": "string",
+              "default": "personal",
+              "title": "Edition"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchAnswer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/papers/{paper_id}": {
+      "get": {
+        "summary": "Paper Endpoint",
+        "operationId": "paper_endpoint_v1_papers__paper_id__get",
+        "parameters": [
+          {
+            "name": "paper_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Paper Id"
+            }
+          },
+          {
+            "name": "edition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "personal",
+                "public"
+              ],
+              "type": "string",
+              "default": "personal",
+              "title": "Edition"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperText"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/claims/support": {
+      "post": {
+        "summary": "Support Endpoint",
+        "operationId": "support_endpoint_v1_claims_support_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportAnswer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/claims/support/stream": {
+      "post": {
+        "summary": "Support Stream",
+        "operationId": "support_stream_v1_claims_support_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportEvent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/claims/summarize": {
+      "post": {
+        "summary": "Summarize Endpoint",
+        "operationId": "summarize_endpoint_v1_claims_summarize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummaryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummaryEvent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/claims/review": {
+      "post": {
+        "summary": "Review Endpoint",
+        "operationId": "review_endpoint_v1_claims_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAnswer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/papers/{pmid}/pdf": {
+      "get": {
+        "summary": "Check Pdf Endpoint",
+        "description": "What we hold for paper `pmid`, before a PDF is chosen; not held up by an add.",
+        "operationId": "check_pdf_endpoint_v1_papers__pmid__pdf_get",
+        "parameters": [
+          {
+            "name": "pmid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Pmid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfCheck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Add Pdf Endpoint",
+        "description": "The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the\nuser ticked \"Add anyway\" for.",
+        "operationId": "add_pdf_endpoint_v1_papers__pmid__pdf_put",
+        "parameters": [
+          {
+            "name": "pmid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Pmid"
+            }
+          },
+          {
+            "name": "anyway",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "not_tb",
+                  "mismatch"
+                ],
+                "type": "string"
+              },
+              "default": [],
+              "title": "Anyway"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAdded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove Pdf Endpoint",
+        "operationId": "remove_pdf_endpoint_v1_papers__pmid__pdf_delete",
+        "parameters": [
+          {
+            "name": "pmid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Pmid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfRemoved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/papers/{pmid}/pdf/stream": {
+      "put": {
+        "summary": "Add Pdf Stream",
+        "description": "As PUT /v1/papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),\nthen `done` with the answer, or `error` with a status and a detail. The add runs to the\nend even if the reader leaves.",
+        "operationId": "add_pdf_stream_v1_papers__pmid__pdf_stream_put",
+        "parameters": [
+          {
+            "name": "pmid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Pmid"
+            }
+          },
+          {
+            "name": "anyway",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "not_tb",
+                  "mismatch"
+                ],
+                "type": "string"
+              },
+              "default": [],
+              "title": "Anyway"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddPdfEvent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/papers/{pmid}/pdf-link": {
+      "get": {
+        "summary": "Pdf Link Endpoint",
+        "description": "Where paper `pmid`'s PDF can be found, for the reader's browser to open with their own\naccess; doculib downloads nothing.",
+        "operationId": "pdf_link_endpoint_v1_papers__pmid__pdf_link_get",
+        "parameters": [
+          {
+            "name": "pmid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Pmid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfLink"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "summary": "Models Endpoint",
+        "description": "The models a request may choose, their price, and the server's settings.",
+        "operationId": "models_endpoint_v1_models_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelsAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "summary": "Me",
+        "description": "What this site lets the page offer, and who is signed in.",
+        "operationId": "me_v1_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Analytics": {
+        "properties": {
+          "src": {
+            "type": "string",
+            "title": "Src"
+          },
+          "website_id": {
+            "type": "string",
+            "title": "Website Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "src",
+          "website_id"
+        ],
+        "title": "Analytics"
+      },
+      "Block": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "section": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Section"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "first": {
+            "type": "integer",
+            "title": "First"
+          },
+          "last": {
+            "type": "integer",
+            "title": "Last"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "section",
+          "label",
+          "first",
+          "last"
+        ],
+        "title": "Block"
+      },
+      "ByStage": {
+        "properties": {
+          "claim": {
+            "$ref": "#/components/schemas/StageCost"
+          },
+          "jev": {
+            "$ref": "#/components/schemas/StageCost"
+          },
+          "judge": {
+            "$ref": "#/components/schemas/StageCost"
+          },
+          "reread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StageCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim",
+          "jev",
+          "judge"
+        ],
+        "title": "ByStage"
+      },
+      "Claim": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "title": "Claim"
+          },
+          "is_question": {
+            "type": "boolean",
+            "title": "Is Question"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/Entity"
+            },
+            "type": "array",
+            "title": "Entities"
+          },
+          "organism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organism"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "exclusions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Exclusions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "claim",
+          "is_question",
+          "entities",
+          "organism",
+          "conditions",
+          "exclusions"
+        ],
+        "title": "Claim"
+      },
+      "Cost": {
+        "properties": {
+          "usd": {
+            "type": "number",
+            "title": "Usd"
+          },
+          "usd_if_uncached": {
+            "type": "number",
+            "title": "Usd If Uncached"
+          },
+          "by_stage": {
+            "$ref": "#/components/schemas/ByStage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usd",
+          "usd_if_uncached",
+          "by_stage"
+        ],
+        "title": "Cost"
+      },
+      "Counts": {
+        "properties": {
+          "retrieved": {
+            "type": "integer",
+            "title": "Retrieved"
+          },
+          "dropped": {
+            "type": "integer",
+            "title": "Dropped"
+          },
+          "jev_failed": {
+            "type": "integer",
+            "title": "Jev Failed"
+          },
+          "claude_failed": {
+            "type": "integer",
+            "title": "Claude Failed"
+          },
+          "refused": {
+            "type": "integer",
+            "title": "Refused"
+          },
+          "supports": {
+            "type": "integer",
+            "title": "Supports"
+          },
+          "refutes": {
+            "type": "integer",
+            "title": "Refutes"
+          },
+          "near_misses": {
+            "type": "integer",
+            "title": "Near Misses"
+          },
+          "neutral": {
+            "type": "integer",
+            "title": "Neutral"
+          },
+          "provisional": {
+            "type": "integer",
+            "title": "Provisional"
+          },
+          "supports_retracted": {
+            "type": "integer",
+            "title": "Supports Retracted"
+          },
+          "refutes_retracted": {
+            "type": "integer",
+            "title": "Refutes Retracted"
+          },
+          "reread": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reread"
+          }
+        },
+        "type": "object",
+        "required": [
+          "retrieved",
+          "dropped",
+          "jev_failed",
+          "claude_failed",
+          "refused",
+          "supports",
+          "refutes",
+          "near_misses",
+          "neutral",
+          "provisional",
+          "supports_retracted",
+          "refutes_retracted"
+        ],
+        "title": "Counts"
+      },
+      "Defaults": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "title": "Claim"
+          },
+          "judge": {
+            "type": "string",
+            "title": "Judge"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "review": {
+            "type": "string",
+            "title": "Review"
+          },
+          "jev_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jev Threshold"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim",
+          "judge",
+          "summary",
+          "review",
+          "jev_threshold"
+        ],
+        "title": "Defaults"
+      },
+      "Entity": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "synonyms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Synonyms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "synonyms"
+        ],
+        "title": "Entity"
+      },
+      "EvidenceItem": {
+        "properties": {
+          "passage_id": {
+            "type": "string",
+            "title": "Passage Id"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "evidence_lines": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Evidence Lines"
+          },
+          "lines": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "bucket": {
+            "type": "string",
+            "title": "Bucket"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "flagged": {
+            "type": "boolean",
+            "title": "Flagged"
+          },
+          "provisional": {
+            "type": "boolean",
+            "title": "Provisional"
+          },
+          "decided_by": {
+            "type": "string",
+            "title": "Decided By"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength"
+          },
+          "evidence_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Kind"
+          },
+          "entity_match": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Match"
+          },
+          "organism_match": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organism Match"
+          },
+          "condition_match": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition Match"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "weight": {
+            "type": "number",
+            "title": "Weight"
+          },
+          "reread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reread"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paper": {
+            "$ref": "#/components/schemas/EvidencePaper"
+          }
+        },
+        "type": "object",
+        "required": [
+          "passage_id",
+          "evidence",
+          "evidence_lines",
+          "lines",
+          "context",
+          "section",
+          "kind",
+          "bucket",
+          "reason",
+          "flagged",
+          "provisional",
+          "decided_by",
+          "strength",
+          "evidence_kind",
+          "entity_match",
+          "organism_match",
+          "condition_match",
+          "note",
+          "weight",
+          "reread",
+          "paper"
+        ],
+        "title": "EvidenceItem"
+      },
+      "EvidencePaper": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "journal": {
+            "type": "string",
+            "title": "Journal"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "pmid": {
+            "type": "integer",
+            "title": "Pmid"
+          },
+          "pmcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmcid"
+          },
+          "license_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License Code"
+          },
+          "has_fulltext": {
+            "type": "boolean",
+            "title": "Has Fulltext"
+          },
+          "is_retracted": {
+            "type": "boolean",
+            "title": "Is Retracted"
+          },
+          "pub_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pub Types"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "design": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Design"
+          },
+          "design_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pubmed",
+                  "jev"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Design Source"
+          },
+          "citations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citations"
+          },
+          "authors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Authors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "journal",
+          "year",
+          "date",
+          "doi",
+          "pmid",
+          "pmcid",
+          "license_code",
+          "has_fulltext",
+          "is_retracted",
+          "pub_types",
+          "source",
+          "design",
+          "design_source",
+          "citations",
+          "authors"
+        ],
+        "title": "EvidencePaper"
+      },
+      "FooterLink": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "title": "FooterLink"
+      },
+      "Gate": {
+        "properties": {
+          "threshold": {
+            "type": "number",
+            "title": "Threshold"
+          },
+          "validated": {
+            "type": "boolean",
+            "title": "Validated"
+          },
+          "dropped": {
+            "type": "integer",
+            "title": "Dropped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "threshold",
+          "validated",
+          "dropped"
+        ],
+        "title": "Gate"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "Health"
+      },
+      "Me": {
+        "properties": {
+          "signin": {
+            "type": "boolean",
+            "title": "Signin"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "per_day": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Day"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "settings": {
+            "type": "boolean",
+            "title": "Settings"
+          },
+          "add_paper": {
+            "type": "boolean",
+            "title": "Add Paper"
+          },
+          "review": {
+            "type": "boolean",
+            "title": "Review"
+          },
+          "footer_links": {
+            "items": {
+              "$ref": "#/components/schemas/FooterLink"
+            },
+            "type": "array",
+            "title": "Footer Links"
+          },
+          "analytics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Analytics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "signin",
+          "orcid",
+          "name",
+          "per_day",
+          "left",
+          "settings",
+          "add_paper",
+          "review",
+          "footer_links",
+          "analytics"
+        ],
+        "title": "Me"
+      },
+      "ModelChoice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "usd_per_million": {
+            "$ref": "#/components/schemas/Price"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "usd_per_million"
+        ],
+        "title": "ModelChoice"
+      },
+      "ModelsAnswer": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelChoice"
+            },
+            "type": "array",
+            "title": "Models"
+          },
+          "steps": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Steps"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/Defaults"
+          }
+        },
+        "type": "object",
+        "required": [
+          "models",
+          "steps",
+          "defaults"
+        ],
+        "title": "ModelsAnswer"
+      },
+      "Paper": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "journal": {
+            "type": "string",
+            "title": "Journal"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "pmid": {
+            "type": "integer",
+            "title": "Pmid"
+          },
+          "pmcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmcid"
+          },
+          "license_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License Code"
+          },
+          "has_fulltext": {
+            "type": "boolean",
+            "title": "Has Fulltext"
+          },
+          "is_retracted": {
+            "type": "boolean",
+            "title": "Is Retracted"
+          },
+          "pub_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pub Types"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "design": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Design"
+          },
+          "design_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pubmed",
+                  "jev"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Design Source"
+          },
+          "citations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "journal",
+          "year",
+          "date",
+          "doi",
+          "pmid",
+          "pmcid",
+          "license_code",
+          "has_fulltext",
+          "is_retracted",
+          "pub_types",
+          "source",
+          "design",
+          "design_source",
+          "citations"
+        ],
+        "title": "Paper"
+      },
+      "PaperText": {
+        "properties": {
+          "meta": {
+            "$ref": "#/components/schemas/Paper"
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/Block"
+            },
+            "type": "array",
+            "title": "Blocks"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "meta",
+          "blocks",
+          "lines"
+        ],
+        "title": "PaperText"
+      },
+      "Passage": {
+        "properties": {
+          "passage_id": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Passage Id"
+          },
+          "bucket": {
+            "type": "string",
+            "enum": [
+              "supports",
+              "refutes",
+              "near_misses",
+              "neutral",
+              "unjudged"
+            ],
+            "title": "Bucket"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "flagged": {
+            "type": "boolean",
+            "title": "Flagged",
+            "default": false
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength"
+          },
+          "evidence_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Kind"
+          },
+          "entity_match": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Match"
+          },
+          "organism_match": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organism Match"
+          },
+          "condition_match": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition Match"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 8000,
+            "title": "Text"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "authors": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authors"
+          },
+          "journal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Journal"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "design": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Design"
+          },
+          "retracted": {
+            "type": "boolean",
+            "title": "Retracted",
+            "default": false
+          },
+          "reread_was": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reread Was"
+          },
+          "reread_context": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reread Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "passage_id",
+          "bucket",
+          "text"
+        ],
+        "title": "Passage"
+      },
+      "PdfAdded": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "added",
+              "already_full_text",
+              "unknown_pmid",
+              "not_tb",
+              "unreadable",
+              "no_text",
+              "mismatch"
+            ],
+            "title": "Outcome"
+          },
+          "pmid": {
+            "type": "integer",
+            "title": "Pmid"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "removable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removable"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "first_lines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Lines"
+          },
+          "was_abstract": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Was Abstract"
+          },
+          "lines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lines"
+          },
+          "passages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passages"
+          },
+          "ranking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ranking"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "pmid"
+        ],
+        "title": "PdfAdded"
+      },
+      "PdfCheck": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "already_full_text",
+              "abstract_only",
+              "unknown_pmid",
+              "new",
+              "not_tb"
+            ],
+            "title": "Outcome"
+          },
+          "pmid": {
+            "type": "integer",
+            "title": "Pmid"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "removable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removable"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "pmid"
+        ],
+        "title": "PdfCheck"
+      },
+      "PdfLink": {
+        "properties": {
+          "pmid": {
+            "type": "integer",
+            "title": "Pmid"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pmid",
+          "url",
+          "source"
+        ],
+        "title": "PdfLink"
+      },
+      "PdfRemoved": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "const": "removed",
+            "title": "Outcome"
+          },
+          "pmid": {
+            "type": "integer",
+            "title": "Pmid"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "now": {
+            "type": "string",
+            "enum": [
+              "abstract",
+              "gone"
+            ],
+            "title": "Now"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "pmid",
+          "id",
+          "now"
+        ],
+        "title": "PdfRemoved"
+      },
+      "Price": {
+        "properties": {
+          "input": {
+            "type": "number",
+            "title": "Input"
+          },
+          "output": {
+            "type": "number",
+            "title": "Output"
+          }
+        },
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "title": "Price"
+      },
+      "Ranking": {
+        "properties": {
+          "citations": {
+            "type": "boolean",
+            "title": "Citations"
+          },
+          "design": {
+            "type": "boolean",
+            "title": "Design"
+          }
+        },
+        "type": "object",
+        "required": [
+          "citations",
+          "design"
+        ],
+        "title": "Ranking",
+        "description": "Whether the added paper has what the ranking uses."
+      },
+      "Reread": {
+        "properties": {
+          "was": {
+            "$ref": "#/components/schemas/RereadWas"
+          },
+          "context_lines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Lines"
+          },
+          "context_text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Context Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "was",
+          "context_lines",
+          "context_text"
+        ],
+        "title": "Reread"
+      },
+      "RereadWas": {
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "title": "Bucket"
+          },
+          "flagged": {
+            "type": "boolean",
+            "title": "Flagged"
+          },
+          "entity_match": {
+            "type": "string",
+            "title": "Entity Match"
+          },
+          "organism_match": {
+            "type": "string",
+            "title": "Organism Match"
+          },
+          "condition_match": {
+            "type": "string",
+            "title": "Condition Match"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bucket",
+          "flagged",
+          "entity_match",
+          "organism_match",
+          "condition_match",
+          "note"
+        ],
+        "title": "RereadWas",
+        "description": "The first verdict's routing, before the whole paper was read."
+      },
+      "ReviewAnswer": {
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "Agree",
+              "Caution",
+              "Disagree"
+            ],
+            "title": "Verdict"
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "Yes",
+              "Probably Yes",
+              "No",
+              "Probably No",
+              "Insufficient Data"
+            ],
+            "title": "Answer"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "searches": {
+            "type": "integer",
+            "title": "Searches"
+          },
+          "cost_usd": {
+            "type": "number",
+            "title": "Cost Usd"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verdict",
+          "answer",
+          "reason",
+          "model",
+          "searches",
+          "cost_usd",
+          "cached"
+        ],
+        "title": "ReviewAnswer"
+      },
+      "ReviewRequest": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "maxLength": 590,
+            "minLength": 3,
+            "title": "Claim"
+          },
+          "typed_claim": {
+            "$ref": "#/components/schemas/Claim"
+          },
+          "counts": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
+                }
+              ]
+            },
+            "type": "object",
+            "maxProperties": 30,
+            "title": "Counts"
+          },
+          "passages": {
+            "items": {
+              "$ref": "#/components/schemas/Passage"
+            },
+            "type": "array",
+            "maxItems": 300,
+            "title": "Passages"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Yes",
+                  "Probably Yes",
+                  "No",
+                  "Probably No",
+                  "Insufficient Data"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Summary"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "web": {
+            "type": "boolean",
+            "title": "Web",
+            "default": true
+          },
+          "fresh": {
+            "type": "boolean",
+            "title": "Fresh",
+            "default": false
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim",
+          "typed_claim",
+          "counts",
+          "passages",
+          "summary"
+        ],
+        "title": "ReviewRequest"
+      },
+      "SearchAnswer": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "edition": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "public"
+            ],
+            "title": "Edition"
+          },
+          "timing_ms": {
+            "$ref": "#/components/schemas/SearchTiming"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query",
+          "edition",
+          "timing_ms",
+          "results"
+        ],
+        "title": "SearchAnswer"
+      },
+      "SearchHit": {
+        "properties": {
+          "passage_id": {
+            "type": "string",
+            "title": "Passage Id"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "lines": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Text"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/Paper"
+          }
+        },
+        "type": "object",
+        "required": [
+          "passage_id",
+          "score",
+          "section",
+          "kind",
+          "lines",
+          "text",
+          "paper"
+        ],
+        "title": "SearchHit"
+      },
+      "SearchTiming": {
+        "properties": {
+          "search": {
+            "type": "integer",
+            "title": "Search"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "search",
+          "total"
+        ],
+        "title": "SearchTiming"
+      },
+      "Served": {
+        "properties": {
+          "usd": {
+            "type": "number",
+            "title": "Usd"
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usd",
+          "calls"
+        ],
+        "title": "Served"
+      },
+      "Source": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "N"
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "supports",
+              "refutes",
+              "near_misses"
+            ],
+            "title": "Side"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "authors": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authors"
+          },
+          "journal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Journal"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "design": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Design"
+          },
+          "evidence_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Kind"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "retracted": {
+            "type": "boolean",
+            "title": "Retracted",
+            "default": false
+          },
+          "passage_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passage Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n",
+          "side",
+          "text"
+        ],
+        "title": "Source"
+      },
+      "StageCost": {
+        "properties": {
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "usd": {
+            "type": "number",
+            "title": "Usd"
+          },
+          "usd_if_uncached": {
+            "type": "number",
+            "title": "Usd If Uncached"
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls"
+          },
+          "cached": {
+            "type": "integer",
+            "title": "Cached"
+          },
+          "cached_at": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached At"
+          },
+          "served": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Served"
+            },
+            "type": "object",
+            "title": "Served"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "usd",
+          "usd_if_uncached",
+          "calls",
+          "cached",
+          "cached_at",
+          "served"
+        ],
+        "title": "StageCost"
+      },
+      "SummaryRequest": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "maxLength": 590,
+            "minLength": 3,
+            "title": "Claim"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "type": "array",
+            "maxItems": 120,
+            "minItems": 1,
+            "title": "Sources"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "fresh": {
+            "type": "boolean",
+            "title": "Fresh",
+            "default": false
+          },
+          "found": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "supports",
+                    "refutes",
+                    "near_misses"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Found"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim",
+          "sources"
+        ],
+        "title": "SummaryRequest"
+      },
+      "SupportAnswer": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "object": {
+            "type": "string",
+            "const": "claim_evidence",
+            "title": "Object"
+          },
+          "claim": {
+            "type": "string",
+            "title": "Claim"
+          },
+          "typed_claim": {
+            "$ref": "#/components/schemas/Claim"
+          },
+          "edition": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "public"
+            ],
+            "title": "Edition"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "models": {
+            "$ref": "#/components/schemas/SupportModels"
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Gate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "supports": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Supports"
+          },
+          "refutes": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Refutes"
+          },
+          "near_misses": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Near Misses"
+          },
+          "neutral": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Neutral"
+          },
+          "provisional": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Provisional"
+          },
+          "timing_ms": {
+            "$ref": "#/components/schemas/Timing"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Cost"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "claim",
+          "typed_claim",
+          "edition",
+          "model_version",
+          "models",
+          "gate",
+          "counts",
+          "supports",
+          "refutes",
+          "near_misses",
+          "neutral",
+          "provisional",
+          "timing_ms",
+          "cost"
+        ],
+        "title": "SupportAnswer"
+      },
+      "SupportModels": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "title": "Claim"
+          },
+          "judge": {
+            "type": "string",
+            "title": "Judge"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim",
+          "judge",
+          "summary"
+        ],
+        "title": "SupportModels"
+      },
+      "SupportRequest": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "maxLength": 590,
+            "minLength": 3,
+            "title": "Claim"
+          },
+          "edition": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "public"
+            ],
+            "title": "Edition",
+            "default": "personal"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 25
+          },
+          "include_context": {
+            "type": "boolean",
+            "title": "Include Context",
+            "default": false
+          },
+          "claim_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Model"
+          },
+          "judge_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Model"
+          },
+          "fresh": {
+            "type": "boolean",
+            "title": "Fresh",
+            "default": false
+          },
+          "reread_flagged": {
+            "type": "boolean",
+            "title": "Reread Flagged",
+            "default": false
+          },
+          "jev_threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jev Threshold"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim"
+        ],
+        "title": "SupportRequest"
+      },
+      "Timing": {
+        "properties": {
+          "claim": {
+            "type": "integer",
+            "title": "Claim"
+          },
+          "search": {
+            "type": "integer",
+            "title": "Search"
+          },
+          "jev": {
+            "type": "integer",
+            "title": "Jev"
+          },
+          "judge": {
+            "type": "integer",
+            "title": "Judge"
+          },
+          "reread": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reread"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim",
+          "search",
+          "jev",
+          "judge",
+          "total"
+        ],
+        "title": "Timing"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "ClaimEvent": {
+        "properties": {
+          "event": {
+            "const": "claim",
+            "title": "Event",
+            "type": "string"
+          },
+          "typed_claim": {
+            "$ref": "#/components/schemas/Claim"
+          }
+        },
+        "required": [
+          "event",
+          "typed_claim"
+        ],
+        "title": "ClaimEvent",
+        "type": "object"
+      },
+      "ItemEvent": {
+        "properties": {
+          "event": {
+            "enum": [
+              "verdict",
+              "reread"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "bucket": {
+            "title": "Bucket",
+            "type": "string"
+          },
+          "passage_id": {
+            "title": "Passage Id",
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/EvidenceItem"
+          }
+        },
+        "required": [
+          "event",
+          "bucket",
+          "passage_id",
+          "item"
+        ],
+        "title": "ItemEvent",
+        "type": "object"
+      },
+      "ProvisionalEvent": {
+        "properties": {
+          "event": {
+            "const": "provisional",
+            "title": "Event",
+            "type": "string"
+          },
+          "retrieved": {
+            "title": "Retrieved",
+            "type": "integer"
+          },
+          "dropped": {
+            "title": "Dropped",
+            "type": "integer"
+          },
+          "to_judge": {
+            "title": "To Judge",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "event",
+          "retrieved",
+          "dropped",
+          "to_judge",
+          "items"
+        ],
+        "title": "ProvisionalEvent",
+        "type": "object"
+      },
+      "RereadingEvent": {
+        "properties": {
+          "event": {
+            "const": "rereading",
+            "title": "Event",
+            "type": "string"
+          },
+          "papers": {
+            "title": "Papers",
+            "type": "integer"
+          },
+          "passages": {
+            "title": "Passages",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event",
+          "papers",
+          "passages"
+        ],
+        "title": "RereadingEvent",
+        "type": "object"
+      },
+      "RunEvent": {
+        "properties": {
+          "event": {
+            "const": "run",
+            "title": "Event",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "id"
+        ],
+        "title": "RunEvent",
+        "type": "object"
+      },
+      "StreamError": {
+        "description": "Every stream's last line when it fails.",
+        "properties": {
+          "event": {
+            "const": "error",
+            "title": "Event",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "status",
+          "detail"
+        ],
+        "title": "StreamError",
+        "type": "object"
+      },
+      "SupportDone": {
+        "properties": {
+          "event": {
+            "const": "done",
+            "title": "Event",
+            "type": "string"
+          },
+          "response": {
+            "$ref": "#/components/schemas/SupportAnswer"
+          }
+        },
+        "required": [
+          "event",
+          "response"
+        ],
+        "title": "SupportDone",
+        "type": "object"
+      },
+      "SupportEvent": {
+        "discriminator": {
+          "mapping": {
+            "claim": "#/components/schemas/ClaimEvent",
+            "done": "#/components/schemas/SupportDone",
+            "error": "#/components/schemas/StreamError",
+            "provisional": "#/components/schemas/ProvisionalEvent",
+            "reread": "#/components/schemas/ItemEvent",
+            "rereading": "#/components/schemas/RereadingEvent",
+            "run": "#/components/schemas/RunEvent",
+            "verdict": "#/components/schemas/ItemEvent"
+          },
+          "propertyName": "event"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RunEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ClaimEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ProvisionalEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ItemEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RereadingEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SupportDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      },
+      "DeltaEvent": {
+        "properties": {
+          "event": {
+            "const": "delta",
+            "title": "Event",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "text"
+        ],
+        "title": "DeltaEvent",
+        "type": "object"
+      },
+      "LabelEvent": {
+        "properties": {
+          "event": {
+            "const": "label",
+            "title": "Event",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "label"
+        ],
+        "title": "LabelEvent",
+        "type": "object"
+      },
+      "SummaryDone": {
+        "properties": {
+          "event": {
+            "const": "done",
+            "title": "Event",
+            "type": "string"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "cached": {
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "cost_usd",
+          "cached",
+          "model"
+        ],
+        "title": "SummaryDone",
+        "type": "object"
+      },
+      "SummaryEvent": {
+        "discriminator": {
+          "mapping": {
+            "delta": "#/components/schemas/DeltaEvent",
+            "done": "#/components/schemas/SummaryDone",
+            "error": "#/components/schemas/StreamError",
+            "label": "#/components/schemas/LabelEvent"
+          },
+          "propertyName": "event"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DeltaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/LabelEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SummaryDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      },
+      "AddDone": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "added",
+              "already_full_text",
+              "unknown_pmid",
+              "not_tb",
+              "unreadable",
+              "no_text",
+              "mismatch"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pmid": {
+            "title": "Pmid",
+            "type": "integer"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "removable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removable"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "first_lines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "First Lines"
+          },
+          "was_abstract": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Was Abstract"
+          },
+          "lines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lines"
+          },
+          "passages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Passages"
+          },
+          "ranking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ranking"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "event": {
+            "const": "done",
+            "title": "Event",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "pmid",
+          "event"
+        ],
+        "title": "AddDone",
+        "type": "object"
+      },
+      "StepEvent": {
+        "properties": {
+          "event": {
+            "const": "step",
+            "title": "Event",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "step"
+        ],
+        "title": "StepEvent",
+        "type": "object"
+      },
+      "AddPdfEvent": {
+        "discriminator": {
+          "mapping": {
+            "done": "#/components/schemas/AddDone",
+            "error": "#/components/schemas/StreamError",
+            "step": "#/components/schemas/StepEvent"
+          },
+          "propertyName": "event"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/StepEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AddDone"
+          },
+          {
+            "$ref": "#/components/schemas/StreamError"
+          }
+        ]
+      }
+    }
+  }
+}

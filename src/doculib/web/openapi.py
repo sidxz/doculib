@@ -1,12 +1,15 @@
 """The API's schema: FastAPI's, with the events of each NDJSON stream, which FastAPI cannot see
-in a StreamingResponse."""
+in a StreamingResponse. `python -m doculib.web.openapi` prints the contract (openapi.json)."""
 
+import json
 from typing import Any
 
 from fastapi import FastAPI
 from pydantic import TypeAdapter
 
+from doculib.settings import Settings
 from doculib.web.schemas import EVENTS
+from doculib.web.site import Site
 
 
 def openapi_with_events(app: FastAPI) -> dict[str, Any]:
@@ -24,3 +27,19 @@ def openapi_with_events(app: FastAPI) -> dict[str, Any]:
             components.setdefault(model, model_schema)
         components[name] = events
     return schema
+
+
+def contract() -> dict[str, Any]:
+    """The whole API's schema: every flag on and sign-in off. A deployment's flags may leave
+    parts of it unserved; GET /v1/me says which."""
+    from doculib.web.app import create_app  # the app imports this module
+
+    return create_app(Settings(_env_file=None), Site()).openapi()
+
+
+def main() -> None:
+    print(json.dumps(contract(), indent=2))
+
+
+if __name__ == "__main__":
+    main()

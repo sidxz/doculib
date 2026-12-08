@@ -134,7 +134,7 @@ async def add_pdf_stream(
     inbox: InboxDep,
     anyway: Anyway = [],  # noqa: B006 - FastAPI copies it
 ) -> StreamingResponse:
-    """As PUT /papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),
+    """As PUT /v1/papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),
     then `done` with the answer, or `error` with a status and a detail. The add runs to the
     end even if the reader leaves."""
     events: queue.Queue[str | None] = queue.Queue()

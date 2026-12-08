@@ -2,6 +2,7 @@
 The API is under /v1; the page, /health and ORCID sign-in are at the root, as ORCID redirects to
 the callback it has registered. Run it with uvicorn's factory: doculib.web.app:create_app."""
 
+import importlib.metadata
 import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -43,7 +44,12 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
     site = site if site is not None else Site.from_settings(settings)
     # a public site does not describe its API
     no_docs: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    app = FastAPI(title="doculib", lifespan=lifespan, **(no_docs if site.signin else {}))
+    app = FastAPI(
+        title="doculib",
+        version=importlib.metadata.version("doculib"),
+        lifespan=lifespan,
+        **(no_docs if site.signin else {}),
+    )
     # FastAPI's documented way to extend its schema: replace the method on the app
     app.openapi = partial(openapi_with_events, app)  # type: ignore[method-assign]
     app.state.settings = settings
