@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import QDRANT, REC, FakeClaude, answer, mongo_db, no_sleep
+from conftest import QDRANT, REC, FakeClaude, answer, make_app, mongo_db, no_sleep
 from fastapi.testclient import TestClient
 from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
@@ -16,7 +16,6 @@ from doculib.inbox import STEPS, Unreadable
 from doculib.index import ensure_collection, index_passages
 from doculib.jats import parse_jats
 from doculib.retrieve import real_indexer
-from doculib.web.app import create_app
 
 PDF = b"%PDF-1.7\n" + b"0" * 100
 BODY = "the cells grew slowly in the medium and " * 45  # 360 words of prose
@@ -126,10 +125,10 @@ def world(tmp_path, monkeypatch):
 
     def make(read=by_doi, http=None, index=indexer):
         return TestClient(
-            create_app(
-                lambda q, e, n, v: [],
-                db,
-                papers,
+            make_app(
+                search_fn=lambda q, e, n, v: [],
+                db=db,
+                root=papers,
                 call=FakeClaude(answer),
                 http=http or web(),
                 indexer=index,

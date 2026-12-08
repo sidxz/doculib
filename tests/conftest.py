@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from pydantic import SecretStr
 from pymongo.errors import PyMongoError
 
@@ -25,6 +26,18 @@ from doculib.logs import configure
 from doculib.settings import Settings, env_file
 from doculib.verdict import claude_iter
 from doculib.web.app import create_app
+from doculib.web.deps import (
+    get_call,
+    get_db,
+    get_http,
+    get_inbox,
+    get_indexer,
+    get_read_pdf,
+    get_root,
+    get_search,
+    get_stream_call,
+)
+from doculib.web.site import SignIn, Site
 
 
 def _real_mongo_password() -> str:
@@ -52,7 +65,10 @@ TEST = Settings(
     mongo_db="doculib_test_default",
     data=Path(tempfile.gettempdir()) / f"doculib-test-data-{uuid.uuid4().hex}",  # never data/
 )
-QDRANT = {"qdrant_url": TEST.qdrant_url, "qdrant_key": None}  # for real_search, real_indexer
+QDRANT = {"qdrant_url": TEST.qdrant_url, "qdrant_key": None}
+SIGNIN_SITE = Site(
+    review=False, signin=SignIn("s", "id", "secret", "https://doculib.example")
+)  # for real_search, real_indexer
 # fake keys: a judge's key check passes, and no real key can reach a model from a test
 os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
@@ -251,6 +267,32 @@ def keeping_jev() -> httpx.Client:
     )
 
 
+PROVIDERS = {
+    "search_fn": get_search,
+    "db": get_db,
+    "root": get_root,
+    "call": get_call,
+    "http": get_http,
+    "stream_call": get_stream_call,
+    "indexer": get_indexer,
+    "read_pdf": get_read_pdf,
+    "inbox": get_inbox,
+}
+
+
+def _given(value):
+    return lambda: value
+
+
+def make_app(*, settings: Settings = TEST, site: Site | None = None, **overrides) -> FastAPI:
+    """create_app(settings, site), each of `overrides` (named as PROVIDERS) given in place of the
+    real one."""
+    app = create_app(settings, site)
+    for name, value in overrides.items():
+        app.dependency_overrides[PROVIDERS[name]] = _given(value)
+    return app
+
+
 @pytest.fixture
 def claims_app(tiny_corpus, monkeypatch):
     """make(**kw): create_app over tiny_corpus, hits [HIT], FakeClaude(answer) and keeping_jev()."""
@@ -258,14 +300,13 @@ def claims_app(tiny_corpus, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     def make(**kw):
-        return create_app(
+        return make_app(
             **{
                 "search_fn": lambda q, e, n, v: [HIT],
                 "db": db,
                 "root": papers,
                 "call": FakeClaude(answer),
                 "http": keeping_jev(),
-                "settings": TEST,
             }
             | kw
         )

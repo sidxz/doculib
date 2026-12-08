@@ -1,0 +1,29 @@
+"""GET /models, for the page's settings panel."""
+
+from typing import Any
+
+from fastapi import APIRouter
+
+from doculib.config import DROP, EFFORT, PRICE, STEP_MODELS
+from doculib.web.deps import SettingsDep
+
+router = APIRouter()
+
+
+@router.get("/models")
+def models_endpoint(settings: SettingsDep) -> dict[str, Any]:
+    """The models a request may choose, their price, and the server's settings."""
+    return {
+        "models": [
+            {"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m], strict=True))}
+            for m in EFFORT
+        ],
+        "steps": STEP_MODELS,
+        "defaults": {
+            "claim": settings.claim_model,
+            "judge": settings.judge_model,
+            "summary": settings.summary_model,
+            "review": settings.review_model,
+            "jev_threshold": DROP and DROP[0],
+        },
+    }

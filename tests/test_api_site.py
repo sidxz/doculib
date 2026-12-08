@@ -21,7 +21,8 @@ PDF = {
 
 
 def routes(app) -> set[tuple[str, str]]:
-    return {(m, r.path) for r in app.routes for m in getattr(r, "methods", ())}
+    """The (method, path) pairs the app describes (app.routes holds each included router whole)."""
+    return {(m.upper(), path) for path, ops in app.openapi()["paths"].items() for m in ops}
 
 
 def test_todays_site_serves_every_route(claims_app):

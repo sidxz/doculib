@@ -231,7 +231,7 @@ def test_a_count_that_fails_refuses_the_question(signing, tiny_corpus, monkeypat
     def down(*a, **kw):
         raise ServerSelectionTimeoutError("down")
 
-    monkeypatch.setattr("doculib.web.app.allowance", down)
+    monkeypatch.setattr("doculib.web.routes.claims.allowance", down)
     assert signed_in(signing()).post("/claims/support/stream", json=ASK).status_code == 503
     assert tiny_corpus[1].runs.count_documents({}) == 0
 

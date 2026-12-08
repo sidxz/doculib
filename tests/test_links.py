@@ -2,11 +2,10 @@ import json
 
 import httpx
 import pytest
-from conftest import REC, corpus, no_sleep
+from conftest import REC, corpus, make_app, no_sleep
 from fastapi.testclient import TestClient
 
 from doculib.links import pdf_link
-from doculib.web.app import create_app
 
 DOI = "10.1016/S0140-6736(20)31183-1"
 PII = "S0140673620311831"
@@ -152,10 +151,10 @@ def test_a_pmid_outside_the_corpus_has_no_link(tiny_corpus):
 def test_the_endpoint_answers_with_the_link_or_404(tmp_path):
     papers, db = corpus(tmp_path, REC | {"pmcid": "PMC123"})
     c = TestClient(
-        create_app(
-            lambda q, e, n, v: [],
-            db,
-            papers,
+        make_app(
+            search_fn=lambda q, e, n, v: [],
+            db=db,
+            root=papers,
             http=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
         )
     )

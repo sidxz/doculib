@@ -17,7 +17,7 @@ from doculib.llm import load_env
 from doculib.logs import configure
 from doculib.retrieve import Search, real_search
 from doculib.settings import Settings, env_file, get_settings
-from doculib.web.app import SupportRequest, support_body
+from doculib.web.answers import SupportRequest, support_body
 
 VOLATILE = ("id", "timing_ms", "cost", "gate")
 ITEM_KEYS = (

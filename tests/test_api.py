@@ -1,11 +1,8 @@
 import time
 
 import pytest
-from conftest import HIT, REC, FakeClaude, answer, corpus
+from conftest import HIT, REC, TEST, FakeClaude, answer, corpus, make_app
 from fastapi.testclient import TestClient
-
-from doculib.db import connect
-from doculib.web.app import create_app
 
 
 @pytest.fixture
@@ -17,7 +14,7 @@ def client(tmp_path):
         asked.append((q, edition, limit, viewer))
         return [HIT]
 
-    c = TestClient(create_app(stub, db, papers))
+    c = TestClient(make_app(search_fn=stub, db=db, root=papers))
     c.asked = asked
     return c
 
@@ -71,7 +68,9 @@ def test_paper_lookup_respects_the_edition_and_rejects_odd_ids(client):
 def test_search_serves_no_hit_that_the_database_does_not_back(tmp_path):
     papers, db = corpus(tmp_path, REC)
     ghost = HIT | {"passage_id": "PMID111:9-9", "first": 9, "last": 9}
-    c = TestClient(create_app(lambda q, edition, limit, viewer: [HIT, ghost], db, papers))
+    c = TestClient(
+        make_app(search_fn=lambda q, edition, limit, viewer: [HIT, ghost], db=db, root=papers)
+    )
     assert c.get("/search", params={"q": "x", "edition": "public"}).json()["results"] == []
     assert [h["passage_id"] for h in c.get("/search", params={"q": "x"}).json()["results"]] == [
         "PMID111:2-4"
@@ -82,10 +81,12 @@ def test_database_down_is_a_503(tiny_corpus, monkeypatch):
     """With the server down, each request that needs the database ends on the 503 within one
     3 s server-selection timeout, connecting as the real app does."""
     papers, _ = tiny_corpus
-    monkeypatch.setattr(
-        "doculib.web.app.connect", lambda url, name: connect("mongodb://127.0.0.1:1", "x")
+    down = TEST.model_copy(update={"mongo_url": "mongodb://127.0.0.1:1", "mongo_db": "x"})
+    c = TestClient(
+        make_app(
+            settings=down, search_fn=lambda q, e, n, v: [HIT], root=papers, call=FakeClaude(answer)
+        )
     )
-    c = TestClient(create_app(lambda q, e, n, v: [HIT], None, papers, call=FakeClaude(answer)))
     took = {}
     for method, path, body in (
         ("GET", "/papers/PMID111", None),

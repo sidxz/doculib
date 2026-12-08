@@ -23,7 +23,8 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from doculib.claims import claim_sha, parse_claim
 from doculib.llm import ModelError, make_call
-from doculib.web import app as api
+from doculib.web import streams
+from doculib.web.answers import SupportRequest
 from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
@@ -343,12 +344,12 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
         return answer(p)
 
     fake = FakeClaude(held)
-    out = api.support_lines(run(fake), api.SupportRequest(**ASK), papers, TEST)
+    out = streams.support_lines(run(fake), SupportRequest(**ASK), papers, TEST)
     assert next(x for x in map(json.loads, out) if x["event"] == "verdict")
     assert in_flight.wait(5)
     out.close()
     assert not finished.is_set()  # close() did not wait for the call
-    [cleanup] = [t for t in threading.enumerate() if t.name == api.CLEANUP]
+    [cleanup] = [t for t in threading.enumerate() if t.name == streams.CLEANUP]
     assert not cleanup.daemon  # what was paid for outlives a shutdown
     release.set()
     cleanup.join(5)

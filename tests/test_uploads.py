@@ -7,7 +7,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import HIT, QDRANT, REC, TEST, FakeClaude, answer, corpus, keeping_jev, no_sleep
+from conftest import (
+    HIT,
+    QDRANT,
+    REC,
+    TEST,
+    FakeClaude,
+    answer,
+    corpus,
+    keeping_jev,
+    make_app,
+    no_sleep,
+)
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from pymongo.collection import Collection
@@ -24,7 +35,7 @@ from doculib.index import ensure_collection, index_passages, prune, set_owners
 from doculib.retrieve import candidates, real_indexer, real_search
 from doculib.settings import Settings
 from doculib.tools.pilot import build
-from doculib.web.app import create_app, current_viewer
+from doculib.web.deps import current_viewer
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -47,7 +58,7 @@ def world(tmp_path, monkeypatch):
     )
 
     def app(viewer="local", **kw):
-        a = create_app(
+        a = make_app(
             **{
                 "search_fn": real_search(db, **QDRANT),
                 "db": db,
@@ -57,7 +68,6 @@ def world(tmp_path, monkeypatch):
                 "indexer": real_indexer(**QDRANT),
                 "read_pdf": by_doi,
                 "inbox": w.inbox,
-                "settings": TEST,
             }
             | kw
         )

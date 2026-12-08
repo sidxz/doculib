@@ -10,7 +10,7 @@ from doculib.config import DEFAULT_MODELS
 from doculib.decisions import put
 from doculib.judge import judge
 from doculib.tools.replay import capture, diff, normalize, stored_texts
-from doculib.web.app import SupportRequest, support_body
+from doculib.web.answers import SupportRequest, support_body
 
 CLAIM_MODEL, JUDGE_MODEL = DEFAULT_MODELS["claim"], DEFAULT_MODELS["judge"]
 

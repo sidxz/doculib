@@ -85,7 +85,7 @@ def test_serve_turns_the_access_log_off(monkeypatch):
 
 
 def test_a_5xx_logs_type_and_frames_but_not_the_message(capsys):
-    from doculib.web.app import failure
+    from doculib.web.errors import failure
 
     configure()
     try:
