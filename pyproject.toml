@@ -59,9 +59,22 @@ allowed-confusables = ["–", "−", "γ"]
 # the environment is set before doculib is imported, as config reads it at import
 "tests/conftest.py" = ["E402"]
 
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["doculib"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# no stubs and no py.typed: the one call into it is wrapped by its own error handling
+module = ["pypdfium2"]
+ignore_missing_imports = true
+
 [dependency-groups]
 dev = [
     "import-linter>=2.17",
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]

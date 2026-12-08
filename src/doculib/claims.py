@@ -2,6 +2,7 @@
 
 import json
 import time
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -105,7 +106,7 @@ def parse_claim(
     out, info = call(params(model, CLAIM_SYSTEM, norm, schema_of(Claim)))
     latency, usd = time.perf_counter() - t0, cost(model, info)
 
-    def keep(outcome: str, response: dict | None = None) -> None:
+    def keep(outcome: str, response: dict[str, Any] | None = None) -> None:
         record(db, [(key, info, usd, latency, outcome)])  # whatever its outcome, then the answer
         if response is not None:
             put(db, key, response, latency, usd, replace=fresh)

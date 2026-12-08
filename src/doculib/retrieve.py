@@ -5,13 +5,16 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from doculib.config import PAPERS, QDRANT_KEY, QDRANT_URL
 from doculib.db import Db, uploads_of
 from doculib.folders import paper_dir, read_lines, read_meta
 from doculib.rank import design_from_types
 
-Search = Callable[[str, str, int, str | None], list[dict]]  # (query, edition, limit, viewer)
+Search = Callable[
+    [str, str, int, str | None], list[dict[str, Any]]
+]  # (query, edition, limit, viewer)
 
 
 @dataclass(frozen=True)
@@ -25,10 +28,10 @@ class Candidate:
     score: float
     sha: str
     lines: list[str]
-    paper: dict
+    paper: dict[str, Any]
 
 
-def paper_dict(doc: dict, meta: dict | None) -> dict:
+def paper_dict(doc: dict[str, Any], meta: dict[str, Any] | None) -> dict[str, Any]:
     """A paper's public fields, from its record and its paper_meta (None when it has none)."""
     pubmed = design_from_types(doc["pub_types"])
     jev = (meta or {}).get("design")
@@ -52,7 +55,7 @@ def paper_dict(doc: dict, meta: dict | None) -> dict:
     }
 
 
-def _visible(db: Db, pids: list[str], viewer: str | None) -> dict[str, dict]:
+def _visible(db: Db, pids: list[str], viewer: str | None) -> dict[str, dict[str, Any]]:
     """The records of the papers in `pids` that `viewer` may see: a corpus paper always, an
     upload only when `viewer` is one of its owners. With no viewer, the corpus only."""
     ups = [p for p in pids if p.startswith("UP")]
@@ -62,14 +65,14 @@ def _visible(db: Db, pids: list[str], viewer: str | None) -> dict[str, dict]:
     return {d["_id"]: d for d in docs}
 
 
-def visible(db: Db, pid: str, viewer: str | None) -> dict | None:
+def visible(db: Db, pid: str, viewer: str | None) -> dict[str, Any] | None:
     """Paper `pid`'s record if `viewer` may see it, else None: the one rule every route that
     reads a paper follows."""
     return _visible(db, [pid], viewer).get(pid)
 
 
 def candidates(
-    hits: list[dict], edition: str, db: Db, root: Path = PAPERS, viewer: str | None = None
+    hits: list[dict[str, Any]], edition: str, db: Db, root: Path = PAPERS, viewer: str | None = None
 ) -> list[Candidate]:
     """Hits on papers `viewer` may see, the database backs, in the edition, whose folder is
     still there and whose text still matches its sha; in hit order. What the index says about
@@ -81,9 +84,10 @@ def candidates(
     passages = {p["id"]: (p, d) for d in docs for p in d["passages"]}
     out = []
     for h in hits:
-        p, d = passages.get(h["passage_id"], (None, None))
-        if p is None or edition not in d["editions"]:
+        found = passages.get(h["passage_id"])
+        if found is None or edition not in found[1]["editions"]:
             continue  # the vector index is ahead of or behind the database: never serve it
+        p, d = found
         try:
             lines = read_lines(h["paper_id"], h["first"], h["last"], root)
         except FileNotFoundError:
@@ -110,12 +114,12 @@ def candidates(
     return out
 
 
-_real: dict = {}
+_real: dict[str, Any] = {}
 _lock = threading.Lock()
 Indexer = Callable[[Db, str, Path], int]  # (db, paper id, root) -> points written
 
 
-def _load() -> dict:
+def _load() -> dict[str, Any]:
     """The models and the Qdrant client, loaded once and shared by search and indexing."""
     with _lock:
         if "client" not in _real:
@@ -135,7 +139,7 @@ def real_search(db: Db) -> Search:
 
     r = _load()
 
-    def run(q: str, edition: str, limit: int, viewer: str | None) -> list[dict]:
+    def run(q: str, edition: str, limit: int, viewer: str | None) -> list[dict[str, Any]]:
         hidden = [] if viewer is None else [f"PMID{u['pmid']}" for u in uploads_of(db, viewer)]
         return search(r["client"], r["dense"], r["sparse"], q, edition, limit, viewer, hidden)
 

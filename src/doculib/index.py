@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from itertools import batched
 from pathlib import Path
+from typing import Any
 
 from qdrant_client import QdrantClient, models
 
@@ -30,7 +31,10 @@ def load_models(device: str | None = None) -> tuple[Dense, Sparse]:
     bm25 = SparseTextEmbedding(SPARSE_MODEL)
 
     def dense(texts: list[str]) -> list[list[float]]:
-        return st.encode(texts, batch_size=32, normalize_embeddings=True).tolist()
+        vectors: list[list[float]] = st.encode(
+            texts, batch_size=32, normalize_embeddings=True
+        ).tolist()
+        return vectors
 
     def sparse(texts: list[str], query: bool = False) -> list[tuple[list[int], list[float]]]:
         out = bm25.query_embed(texts) if query else bm25.embed(texts)
@@ -71,7 +75,7 @@ def _point_id(passage_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, passage_id))
 
 
-def _passages(db: Db, paper_id: str | None) -> Iterator[tuple[dict, dict]]:
+def _passages(db: Db, paper_id: str | None) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     """(paper, passage) for every corpus passage, or for one paper's (corpus or upload) when
     `paper_id` is given."""
     # a getMore every 100 papers, so the cursor never idles out while a batch is embedded
@@ -101,7 +105,7 @@ def index_passages(
     for chunk in batched(_passages(db, paper_id), batch):
         ids = [_point_id(p["id"]) for _, p in chunk]
         have = {
-            str(x.id): x.payload.get("sha")
+            str(x.id): (x.payload or {}).get("sha")
             for x in client.retrieve(COLLECTION, ids, with_payload=["sha"], with_vectors=False)
         }
         todo = [(i, d, p) for i, (d, p) in zip(ids, chunk, strict=True) if have.get(i) != p["sha"]]
@@ -164,7 +168,7 @@ def prune(client: QdrantClient, db: Db, paper_id: str | None = None) -> int:
             with_payload=["passage_id"],
             with_vectors=False,
         )
-        stale += [p.id for p in points if p.payload["passage_id"] not in keep]
+        stale += [p.id for p in points if (p.payload or {})["passage_id"] not in keep]
         if offset is None:
             break
     for i in range(0, len(stale), 1000):
@@ -213,7 +217,7 @@ def search(
     limit: int = 20,
     viewer: str | None = None,
     hidden: Sequence[str] = (),
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Dense and BM25 prefetches fused by reciprocal rank, each over the edition's corpus points
     but the papers in `hidden` and, given a viewer, the viewer's own upload points. The filter
     keeps others' uploads from taking places; the guard in retrieve.candidates protects them."""
@@ -259,6 +263,6 @@ def search(
     # points make the cut.
     # ponytail: holds while the ties at the cut end within SEARCH_MARGIN places past it; fetch
     # every point at the cut score if a larger tie ever shows
-    hits = sorted(res.points, key=lambda p: (-p.score, p.payload["passage_id"]))[:limit]
+    hits = sorted(res.points, key=lambda p: (-p.score, (p.payload or {})["passage_id"]))[:limit]
     keys = ("passage_id", "paper_id", "first", "last", "section", "kind")
-    return [{"score": p.score, **{k: p.payload[k] for k in keys}} for p in hits]
+    return [{"score": p.score, **{k: (p.payload or {})[k] for k in keys}} for p in hits]

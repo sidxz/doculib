@@ -3,6 +3,7 @@
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from xml.etree.ElementTree import Element
 
 
 @dataclass(frozen=True)
@@ -30,10 +31,10 @@ _CITE = "\x00"  # marks a removed citation until the brackets around it are clea
 _SEP = r"\s,;–\-"
 
 
-def text_of(el) -> str:
+def text_of(el: Element) -> str:
     """Text of an element, leaving out citations, formulas, figures and tables."""
 
-    def walk(e):
+    def walk(e: Element) -> str:
         parts = [e.text or ""]
         for c in e:
             if c.tag == "xref" and c.get("ref-type") == "bibr":
@@ -59,17 +60,17 @@ def text_of(el) -> str:
 _SCANNED = {"pmc-ocr-text", "pmc-pdf-text"}  # PMC's own text of a scanned or PDF-only article
 
 
-def _scanned_text(el) -> str:
+def _scanned_text(el: Element) -> str:
     """Whole-article text with hard line breaks: undo line-end hyphenation, collapse whitespace."""
     return " ".join(re.sub(r"(\w)-[ \t]*\r?\n\s*(?=[a-z])", r"\1", "".join(el.itertext())).split())
 
 
-def _title(el) -> str:
+def _title(el: Element) -> str:
     t = el.find("title")
     return text_of(t) if t is not None else ""
 
 
-def _abstract(el, heading: str, out: list[Block]) -> None:
+def _abstract(el: Element, heading: str, out: list[Block]) -> None:
     for c in el:
         if c.tag == "p" and (t := text_of(c)):
             out.append(Block("abstract", ("Abstract",), f"{heading}: {t}" if heading else t))
@@ -77,10 +78,10 @@ def _abstract(el, heading: str, out: list[Block]) -> None:
             _abstract(c, _title(c) or heading, out)
 
 
-def _float_blocks(el, path: tuple[str, ...]) -> list[Block]:
+def _float_blocks(el: Element, path: tuple[str, ...]) -> list[Block]:
     """A fig becomes a caption; a table-wrap becomes a caption and a table."""
-    label = text_of(el.find("label")) if el.find("label") is not None else ""
-    parts = [text_of(el.find("caption"))] if el.find("caption") is not None else []
+    label = text_of(lab) if (lab := el.find("label")) is not None else ""
+    parts = [text_of(caption)] if (caption := el.find("caption")) is not None else []
     if (foot := el.find("table-wrap-foot")) is not None:  # notes sit in <fn>, dropped elsewhere
         parts += [text_of(p) for p in foot.iter("p")] or [text_of(foot)]
     cap = " ".join(x for x in parts if x)
@@ -117,7 +118,7 @@ def parse_jats(xml: bytes) -> list[Block]:
 
     floats: list[Block] = []
 
-    def walk(el, path: tuple[str, ...]) -> None:
+    def walk(el: Element, path: tuple[str, ...]) -> None:
         for c in el:
             if c.tag == "sec":
                 title = _title(c)

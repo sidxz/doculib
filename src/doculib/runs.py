@@ -5,6 +5,7 @@ open a past run from the page (until there are logins)."""
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import structlog
 from pymongo.errors import PyMongoError
@@ -20,7 +21,7 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def start(db: Db, viewer: str, request: dict, streamed: bool) -> str:
+def start(db: Db, viewer: str, request: dict[str, Any], streamed: bool) -> str:
     """A new run's id, its record written as running."""
     run_id = str(uuid.uuid4())
     db.runs.insert_one(
@@ -40,7 +41,7 @@ def start(db: Db, viewer: str, request: dict, streamed: bool) -> str:
     return run_id
 
 
-def reserve_summary(db: Db, run_id: str, viewer: str, most: int = 2) -> dict | None:
+def reserve_summary(db: Db, run_id: str, viewer: str, most: int = 2) -> dict[str, Any] | None:
     """Run `run_id`, one more summary attempt counted on it, if it is `viewer`'s, done, and has
     had fewer than `most`; else None. One update, so two at once cannot both take the last."""
     return db.runs.find_one_and_update(
@@ -54,7 +55,7 @@ def give_back(db: Db, run_id: str) -> None:
     db.runs.update_one({"_id": run_id}, {"$inc": {"summary_attempts": -1}})
 
 
-def finish(db: Db, run_id: str, status: str, **fields) -> None:
+def finish(db: Db, run_id: str, status: str, **fields: Any) -> None:
     """The run's end: done, error or abandoned, with what it got to (typed_claim, query,
     retrieved, response, error). A failed write is logged: the record never costs the answer."""
     try:
@@ -65,7 +66,7 @@ def finish(db: Db, run_id: str, status: str, **fields) -> None:
         log.warning("run not recorded", run_id=run_id, **cause(e))
 
 
-def attach(db: Db, run_id: str | None, field: str, entry: dict) -> None:
+def attach(db: Db, run_id: str | None, field: str, entry: dict[str, Any]) -> None:
     """One summary or review added to run `run_id`'s `field`; None, a request naming no run."""
     if run_id is None:
         return

@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -18,7 +19,7 @@ def retrying_get(client: httpx.Client, tries: int = 3) -> Callable[..., httpx.Re
     Any other response, a 404 included, is returned as it is.
     """
 
-    def get(url: str, params: dict | None = None) -> httpx.Response:
+    def get(url: str, params: dict[str, Any] | None = None) -> httpx.Response:
         for i in range(tries):
             last = i == tries - 1
             try:
@@ -43,11 +44,14 @@ def write_gz(path: Path, data: bytes) -> None:
     tmp.replace(path)  # a crash never leaves a half-written file under the real name
 
 
-def fetch_article(get: Callable[[str], httpx.Response], pmcid: str, raw_dir: Path) -> dict | None:
+def fetch_article(
+    get: Callable[[str], httpx.Response], pmcid: str, raw_dir: Path
+) -> dict[str, Any] | None:
     """The bucket's metadata for `pmcid`, or None when the bucket does not hold it."""
     js, miss = raw_dir / f"{pmcid}.json.gz", raw_dir / f"{pmcid}.miss"
     if js.exists():
-        return json.loads(gzip.decompress(js.read_bytes()))
+        kept: dict[str, Any] = json.loads(gzip.decompress(js.read_bytes()))
+        return kept
     if miss.exists():
         return None
 
@@ -75,10 +79,11 @@ def fetch_article(get: Callable[[str], httpx.Response], pmcid: str, raw_dir: Pat
     raw_dir.mkdir(parents=True, exist_ok=True)
     write_gz(raw_dir / f"{pmcid}.xml.gz", x.content)
     write_gz(js, r.content)  # last: its presence means both files are complete
-    return json.loads(r.content)
+    fetched: dict[str, Any] = json.loads(r.content)
+    return fetched
 
 
-def load_article(pmcid: str, raw_dir: Path) -> tuple[dict, bytes] | None:
+def load_article(pmcid: str, raw_dir: Path) -> tuple[dict[str, Any], bytes] | None:
     """Metadata and XML from disk, or None. Never touches the network."""
     js = raw_dir / f"{pmcid}.json.gz"
     if not js.exists():

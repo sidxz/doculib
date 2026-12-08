@@ -2,6 +2,8 @@
 never downloads from a publisher: it only looks up the link."""
 
 import re
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -50,11 +52,12 @@ def provider_link(http: httpx.Client, pmid: int) -> str | None:
     for linkset in r.json().get("linksets", []):
         for ids in linkset.get("idurllist", []):
             for obj in ids.get("objurls", []):
-                return obj["url"]["value"]
+                url: str = obj["url"]["value"]
+                return url
     return None
 
 
-def pdf_link(db: Db, http: httpx.Client, pmid: int) -> dict | None:
+def pdf_link(db: Db, http: httpx.Client, pmid: int) -> dict[str, Any] | None:
     """{"pmid", "url", "source"} for a paper in the corpus, None for any other PMID: its PMC
     page, a PDF link from Crossref, ScienceDirect's PDF, PubMed's publisher page, its DOI, or
     the PubMed record, the first that answers."""
@@ -63,12 +66,12 @@ def pdf_link(db: Db, http: httpx.Client, pmid: int) -> dict | None:
         return None
     doi, pmcid = paper["doi"], paper["pmcid"]
 
-    def found(url: str, source: str) -> dict:
+    def found(url: str, source: str) -> dict[str, Any]:
         return {"pmid": pmid, "url": url, "source": source}
 
     if pmcid:
         return found(f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/", "pmc")
-    lookups = [
+    lookups: list[Callable[[], Any]] = [
         lambda: doi and crossref_link(http, doi),
         lambda: (url := provider_link(http, pmid)) and (url, "publisher"),
     ]

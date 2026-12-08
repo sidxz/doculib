@@ -6,6 +6,8 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import date, timedelta
+from typing import Any
+from xml.etree.ElementTree import Element
 
 import httpx
 
@@ -22,7 +24,7 @@ _MONTHS = {
 }
 
 
-def _eutil(client: httpx.Client, name: str, **params) -> httpx.Response:
+def _eutil(client: httpx.Client, name: str, **params: Any) -> httpx.Response:
     """Every E-utilities call: rate-limited, identified as doculib, retried."""
     global _last_call
     key = os.environ.get("NCBI_API_KEY")
@@ -63,7 +65,7 @@ def date_slices(
 
 def esearch(
     client: httpx.Client, term: str, start: date, end: date, retmax: int = 0, retstart: int = 0
-) -> dict:
+) -> dict[str, Any]:
     r = _eutil(
         client,
         "esearch",
@@ -94,11 +96,18 @@ def efetch(client: httpx.Client, pmids: list[int]) -> bytes:
     return _eutil(client, "efetch", id=",".join(map(str, pmids)), retmode="xml").content
 
 
-def _text(el) -> str:
+def _need(el: Element, path: str) -> Element:
+    """The child at `path`, which PubMed's DTD requires: a record without it is malformed."""
+    if (c := el.find(path)) is None:
+        raise ValueError(f"a PubMed record without {path}")
+    return c
+
+
+def _text(el: Element | None) -> str:
     return text_of(el) if el is not None else ""  # the JATS rules: 10<sup>6</sup> reads 10^6
 
 
-def _date(pubdate) -> tuple[str | None, int | None]:
+def _date(pubdate: Element | None) -> tuple[str | None, int | None]:
     if pubdate is None:
         return None, None
     year = re.search(r"\d{4}", pubdate.findtext("Year") or pubdate.findtext("MedlineDate") or "")
@@ -114,20 +123,20 @@ def _date(pubdate) -> tuple[str | None, int | None]:
     return f"{y:04d}-{m:02d}-{d:02d}", y
 
 
-def parse_records(xml: bytes) -> list[dict]:
+def parse_records(xml: bytes) -> list[dict[str, Any]]:
     """PubmedArticle and PubmedBookArticle records. Ids come from the record's own id list only."""
     out = []
     for rec in ET.fromstring(xml):  # noqa: S314 - NCBI's own XML; expat bounds entity expansion
         if rec.tag == "PubmedArticle":
-            cit = rec.find("MedlineCitation")
-            art = cit.find("Article")
-            pmid, ids = cit.findtext("PMID"), rec.find("PubmedData/ArticleIdList")
+            cit = _need(rec, "MedlineCitation")
+            art = _need(cit, "Article")
+            pmid, ids = cit.findtext("PMID", ""), rec.find("PubmedData/ArticleIdList")
             journal = art.findtext("Journal/ISOAbbreviation") or _text(art.find("Journal/Title"))
             pubdate = art.find("Journal/JournalIssue/PubDate")
             types = art.findall("PublicationTypeList/PublicationType")
         elif rec.tag == "PubmedBookArticle":
-            art = cit = rec.find("BookDocument")
-            pmid, ids = art.findtext("PMID"), rec.find("PubmedBookData/ArticleIdList")
+            art = cit = _need(rec, "BookDocument")
+            pmid, ids = art.findtext("PMID", ""), rec.find("PubmedBookData/ArticleIdList")
             journal = _text(art.find("Book/BookTitle"))
             pubdate = art.find("Book/PubDate")
             types = art.findall("PublicationType")

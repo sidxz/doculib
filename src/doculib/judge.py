@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import structlog
@@ -45,7 +46,7 @@ Events = Generator[tuple[str, object], None, None]  # closing one early keeps wh
 @dataclass
 class Item:
     passage_id: str
-    paper: dict
+    paper: dict[str, Any]
     section: str
     kind: str
     lines: list[int]
@@ -57,11 +58,11 @@ class Item:
     reason: str | None
     provisional: bool
     decided_by: str
-    jev: dict | None
-    verdict: dict | None
+    jev: dict[str, Any] | None
+    verdict: dict[str, Any] | None
     score: float
     weight: float
-    reread: dict | None = (
+    reread: dict[str, Any] | None = (
         None  # {"was": the first verdict's routing, "context_lines", "context_text"}
     )
 
@@ -74,14 +75,16 @@ class Judgement:
     near_misses: list[Item]
     neutral: list[Item]
     provisional: list[Item]
-    counts: dict
-    timing_ms: dict
+    counts: dict[str, Any]
+    timing_ms: dict[str, Any]
     model: str
-    cost: dict
-    gate: dict | None
-    retrieved: list[dict] = field(default_factory=list)  # every candidate, dropped or kept
+    cost: dict[str, Any]
+    gate: dict[str, Any] | None
+    retrieved: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # every candidate, dropped or kept
 
-    def to_json(self) -> dict:
+    def to_json(self) -> dict[str, Any]:
         return {
             "claim": self.claim.model_dump(),
             **{
@@ -118,7 +121,7 @@ def _item(
     c: Candidate, jd: JevDecision | None, result: Checked | Refusal | None, organism_named: bool
 ) -> Item:
     strength = result.verdict.strength if isinstance(result, Checked) else None
-    base = {
+    base: dict[str, Any] = {
         "passage_id": c.passage_id,
         "paper": c.paper,
         "section": c.section,
@@ -288,6 +291,7 @@ def judge_events(
         with closing(claude_iter(db, call, claim, ok, model, refresh=fresh, step=step)) as stream:
             for c, result in stream:
                 first = items[at[c.passage_id]]
+                assert first.verdict is not None  # needs_reread took Claude's verdicts only
                 if usable(result):
                     now = _item(c, jev[c.passage_id], result, named)
                     now.reread = {
@@ -305,7 +309,9 @@ def judge_events(
                             },
                         },
                         "context_lines": result.context,
-                        "context_text": [papers[c.paper_id].lines[n - 1] for n in result.context],
+                        "context_text": [
+                            papers[c.paper_id].lines[n - 1] for n in result.context or []
+                        ],
                     }
                     items[at[c.passage_id]] = now
                     tally[reread_outcome(first, now)] += 1
@@ -340,8 +346,8 @@ def judge_events(
         counts["reread"] = {"passages": len(flagged), "papers": len(papers), **tally}
     ms = [round((b - a) * 1000) for a, b in itertools.pairwise(t)]
     # with no re-read there is no last interval, and the zip stops short
-    stages = ("claim", "search", "jev", "judge", "reread")
-    timing = dict(zip(stages, ms, strict=False)) | {"total": round((t[-1] - t[0]) * 1000)}
+    steps = ("claim", "search", "jev", "judge", "reread")
+    timing = dict(zip(steps, ms, strict=False)) | {"total": round((t[-1] - t[0]) * 1000)}
     by_stage = {
         "claim": costs(db, [claim_key(text, claim_model)], since),
         "jev": costs(db, [jev_key(cs, c) for c in cands], since),
@@ -426,4 +432,5 @@ def judge(
         root=root,
         viewer=viewer,
     )
+    assert isinstance(judgement, Judgement)  # judge_events ends on it
     return judgement

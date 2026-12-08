@@ -4,6 +4,7 @@ import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import httpx
 from pymongo import UpdateOne
@@ -50,7 +51,9 @@ class ICiteError(Exception):
     pass
 
 
-def _papers(db: Db, pmids: list[int] | None, *fields: str) -> list[tuple[dict, dict]]:
+def _papers(
+    db: Db, pmids: list[int] | None, *fields: str
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """(paper, its paper_meta or {}) for every corpus paper, of the papers in `pmids` when
     given, where one upload stands in for a PMID the corpus lacks (ranking metadata is per
     PMID); each paper with `fields` only."""
@@ -66,7 +69,7 @@ def _papers(db: Db, pmids: list[int] | None, *fields: str) -> list[tuple[dict, d
     return [(d, meta.get(d["pmid"], {})) for d in docs]
 
 
-def _store(db: Db, rows: list[tuple[int, dict]]) -> None:
+def _store(db: Db, rows: list[tuple[int, dict[str, Any]]]) -> None:
     """Set each PMID's fields in paper_meta, leaving its other fields as they are."""
     if rows:
         db.paper_meta.bulk_write(
@@ -114,7 +117,7 @@ def fetch_citations(
     return stored
 
 
-def design_of(raw: dict) -> tuple[str, float]:
+def design_of(raw: dict[str, Any]) -> tuple[str, float]:
     """Jev's design and its probability; anything but a well-formed declared choice is
     ("other", 0.0), so a paid reply is never asked again."""
     a = raw["answers"].get("design")
@@ -125,11 +128,12 @@ def design_of(raw: dict) -> tuple[str, float]:
     return (a["choice"], float(p)) if isinstance(p, int | float) else ("other", 0.0)
 
 
-def cost_of(raw: dict) -> float:
+def cost_of(raw: dict[str, Any]) -> float:
     """The reply's `usage.cost`, or 0.0 when it carries no finite, non-negative number."""
     c = usage.get("cost") if isinstance(usage := raw.get("usage"), dict) else None
-    ok = isinstance(c, int | float) and not isinstance(c, bool) and math.isfinite(c) and c >= 0
-    return float(c) if ok else 0.0
+    if isinstance(c, int | float) and not isinstance(c, bool) and math.isfinite(c) and c >= 0:
+        return float(c)
+    return 0.0
 
 
 def state_of(pid: str, title: str, root: Path) -> str:
@@ -152,7 +156,7 @@ def classify_designs(
     workers: int = JEV_WORKERS,
     batch: int = 500,
     pmids: list[int] | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Jev's design for every paper PubMed's types leave silent, of the papers in `pmids` when
     given, newest full text first."""
     silent = [
@@ -166,7 +170,7 @@ def classify_designs(
     todo = [(d["_id"], d["pmid"], d["title"]) for d in silent]
     headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
 
-    def one(paper):
+    def one(paper: tuple[str, int, str]) -> tuple[tuple[int, str, float], float] | None:
         pid, pmid, title = paper
         try:  # a missing folder fails before anything is paid for
             body = {
@@ -205,7 +209,7 @@ def classify_designs(
     return {"done": done, "failed": failed, "spent_usd": spent, "remaining": len(todo) - done}
 
 
-def status(db: Db) -> dict:
+def status(db: Db) -> dict[str, Any]:
     by_source = {"pubmed": 0, "jev": 0, "none": 0}
     n = cited = 0
     for d, m in _papers(db, None, "pub_types"):

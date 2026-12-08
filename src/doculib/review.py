@@ -5,7 +5,7 @@ web search; it changes nothing that the page shows."""
 import json
 import re
 import time
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -15,7 +15,7 @@ from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
 from doculib.runs import RUN_ID
-from doculib.summary import step_model
+from doculib.summary import ReviewModel
 
 REVIEW_SYSTEM = """\
 You review, for a tuberculosis researcher, the answer doculib gave to a claim. doculib typed the
@@ -100,7 +100,7 @@ class ReviewRequest(BaseModel):
     label: Label | None = None  # the summary's answer; None when it gave none
     summary: str = Field(min_length=1, max_length=20000)
     # outside the request's sha: the model is in the key, the web in the prompt's sha
-    model: step_model("review") | None = Field(None, exclude=True)
+    model: ReviewModel | None = Field(None, exclude=True)
     web: bool = Field(True, exclude=True)
     fresh: bool = Field(False, exclude=True)  # skip the cache; the answer replaces the stored one
     run_id: str | None = Field(None, pattern=RUN_ID, exclude=True)  # the run this review is of
@@ -182,7 +182,7 @@ WEB = {
 }
 
 
-def review_params(req: ReviewRequest, model: str) -> dict:
+def review_params(req: ReviewRequest, model: str) -> dict[str, Any]:
     p = params(model, REVIEW_SYSTEM, user_text(req), schema_of(Review))
     return p | ({"tools": [WEB[provider(model)]]} if req.web else {})
 
@@ -218,13 +218,14 @@ def prompt_sha(model: str, web: bool) -> str:
     )
 
 
-def review(db: Db, call: Call, req: ReviewRequest) -> dict:
+def review(db: Db, call: Call, req: ReviewRequest) -> dict[str, Any]:
     """The review (verdict, answer, reason, model, searches) with what it cost; cached on req.
     ReviewError when the model declines or gives no usable answer."""
     model = req.model or REVIEW_MODEL
     key = Key("review", model, prompt_sha(model, req.web), sha(req.model_dump_json()))
     if not req.fresh and (hit := get(db, key)) is not None:
-        return hit["response"] | {"cost_usd": 0.0, "cached": True, "created_at": hit["created_at"]}
+        cached: dict[str, Any] = hit["response"]
+        return cached | {"cost_usd": 0.0, "cached": True, "created_at": hit["created_at"]}
     t0 = time.perf_counter()
     out, info = call(review_params(req, model))
     latency, usd = time.perf_counter() - t0, cost(model, info)
@@ -240,7 +241,7 @@ def review(db: Db, call: Call, req: ReviewRequest) -> dict:
         ),
         None,
     )
-    if outcome == "answer":
+    if outcome == "answer" and out is not None:
         try:
             got = Review.model_validate_json(out)
         except ValidationError:

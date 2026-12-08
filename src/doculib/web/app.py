@@ -14,10 +14,10 @@ import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import anthropic
@@ -70,7 +70,7 @@ from doculib.retrieve import (
     visible,
 )
 from doculib.review import ReviewError, ReviewRequest, review
-from doculib.summary import SummaryRequest, from_run, step_model, summarize
+from doculib.summary import ClaimModel, JudgeModel, SummaryRequest, from_run, summarize
 from doculib.web import orcid
 from doculib.web.site import SignIn, Site, allowance, per_day, wait_text
 
@@ -92,10 +92,12 @@ CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reade
 PAGE = Path(__file__).parent.parent / "static" / "index.html"
 
 
-def page_policy(html: str, analytics: dict | None) -> str:
+def page_policy(html: str, analytics: dict[str, Any] | None) -> str:
     """The page's Content-Security-Policy: its one inline script, by hash, Umami's host only where
     the site counts visits, and everything else from this site alone."""
-    script = re.search(r"<script>(.*?)</script>", html, re.DOTALL).group(1)
+    m = re.search(r"<script>(.*?)</script>", html, re.DOTALL)
+    assert m is not None, "the page has its one inline script"
+    script = m.group(1)
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     umami = ""
     if analytics:
@@ -145,14 +147,14 @@ class SupportRequest(BaseModel):
     edition: Edition = "personal"
     limit: int = Field(25, ge=1, le=200)
     include_context: bool = False
-    claim_model: step_model("claim") | None = None  # the server's setting when absent
-    judge_model: step_model("judge") | None = None
+    claim_model: ClaimModel | None = None  # the server's setting when absent
+    judge_model: JudgeModel | None = None
     fresh: bool = False  # skip the cache: ask every step again, store the answers in its place
     reread_flagged: bool = False  # experimental: judge each flagged passage again, whole paper
     # Jev drops a passage it finds less relevant than this; None is the server's, 0 drops nothing
     jev_threshold: float | None = Field(None, ge=0, le=1)
 
-    def models(self) -> dict:
+    def models(self) -> dict[str, Any]:
         """judge's keyword arguments for the models this request chose, the re-read, and Jev's
         drop: the server's, at this request's threshold when it chose one."""
         drop = (
@@ -165,7 +167,7 @@ class SupportRequest(BaseModel):
             "drop": drop,
         }
 
-    def as_run(self) -> dict:
+    def as_run(self) -> dict[str, Any]:
         """The request as its run's record keeps it, the server's models filled in."""
         m = self.models()
         return self.model_dump() | {"claim_model": m["claim_model"], "judge_model": m["model"]}
@@ -194,7 +196,7 @@ def pinned_summary(req: SummaryRequest, site: Site) -> SummaryRequest:
     return req.model_copy(update={"model": None, "effort": None, "fresh": False})
 
 
-def evidence(item: Item, include_context: bool, root: Path) -> dict:
+def evidence(item: Item, include_context: bool, root: Path) -> dict[str, Any]:
     """One item as the API shows it; what Claude did not decide comes from Jev's answers."""
     v, jev = item.verdict or {}, item.jev or {}
     return {
@@ -222,7 +224,9 @@ def evidence(item: Item, include_context: bool, root: Path) -> dict:
     }
 
 
-def support_body(j: Judgement, req: SupportRequest, root: Path, run_id: str | None = None) -> dict:
+def support_body(
+    j: Judgement, req: SupportRequest, root: Path, run_id: str | None = None
+) -> dict[str, Any]:
     """The answer to POST /claims/support: each list cut to the limit, the counts before the cut;
     its id is the run's."""
     return {
@@ -249,7 +253,7 @@ def support_body(j: Judgement, req: SupportRequest, root: Path, run_id: str | No
     }
 
 
-def kept(j: Judgement, body: dict) -> dict:
+def kept(j: Judgement, body: dict[str, Any]) -> dict[str, Any]:
     """What a finished run's record keeps: the answer without passage text (its id finds it)."""
     return {
         "typed_claim": body["typed_claim"],
@@ -259,7 +263,7 @@ def kept(j: Judgement, body: dict) -> dict:
     }
 
 
-def error_of(e: Exception, status: int, detail: str) -> dict:
+def error_of(e: Exception, status: int, detail: str) -> dict[str, Any]:
     return {"error": {"status": status, "detail": detail, "type": type(e).__name__}}
 
 
@@ -288,7 +292,7 @@ def _failure(e: Exception) -> tuple[int, str]:
     return 502, f"a model service failed ({type(e).__name__}: {e}); try again"
 
 
-def _line(**event) -> str:
+def _line(**event: Any) -> str:
     return json.dumps(event) + "\n"
 
 
@@ -309,8 +313,11 @@ def support_lines(
 ) -> Iterator[str]:
     """judge_events as NDJSON lines, after a `run` line with the run's id when there is one; a
     failure is the last line, an `error` event. `finish(status, **fields)` records how it ended."""
-    got: dict = {}  # what the run got to, kept if it ends early: its typed claim and query
+    got: dict[
+        str, Any
+    ] = {}  # what the run got to, kept if it ends early: its typed claim and query
     ended = False
+    x: Any  # an event's payload, whose type goes with its name (judge.Events)
     try:
         try:
             if run_id:
@@ -360,11 +367,14 @@ def support_lines(
     _release(events)
 
 
-def summary_lines(events: Events, note: Callable[[dict], None] = lambda got: None) -> Iterator[str]:
+def summary_lines(
+    events: Events, note: Callable[[dict[str, Any]], None] = lambda got: None
+) -> Iterator[str]:
     """summarize's events as NDJSON lines; it ends on `done` or on an `error` line. `note` gets
     how it went: outcome (answer, error or abandoned), label, text, cost or error, and time."""
     t0 = time.perf_counter()
-    got: dict = {"outcome": "abandoned", "label": None, "text": ""}
+    got: dict[str, Any] = {"outcome": "abandoned", "label": None, "text": ""}
+    x: Any  # an event's payload, whose type goes with its name (summary.summarize)
     try:
         for name, x in events:
             if name == "delta":
@@ -401,25 +411,25 @@ def create_app(
     http: httpx.Client | None = None,
     stream_call: StreamCall | None = None,
     indexer: Indexer | None = None,
-    read_pdf: Callable[[Path], list[dict]] | None = None,
+    read_pdf: Callable[[Path], list[dict[str, Any]]] | None = None,
     inbox: Path = INBOX,
     site: Site | None = None,
 ) -> FastAPI:
     site = site if site is not None else Site.from_settings()
     # a public site does not describe its API
-    app = FastAPI(
-        title="doculib",
-        **({"docs_url": None, "redoc_url": None, "openapi_url": None} if site.signin else {}),
-    )
+    no_docs: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="doculib", **(no_docs if site.signin else {}))
     app.state.site = site
 
     @app.middleware("http")
-    async def bind_request(request: Request, call_next):
+    async def bind_request(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex, path=request.url.path)
         return await call_next(request)
 
-    real: dict = {}
+    real: dict[str, Any] = {}
     lock = threading.Lock()
     # ponytail: one in-process lock, as the API is one process; a counter in MongoDB if it ever
     # runs more
@@ -445,9 +455,10 @@ def create_app(
                 if call is None:
                     load_env()
                 real["call"] = call or make_call()
-        return real["call"]
+        made: Call = real["call"]
+        return made
 
-    def judging() -> dict:
+    def judging() -> dict[str, Any]:
         """judge's keyword arguments; the real model and Jev clients are built once, if needed."""
         return {
             "search_fn": searcher(),
@@ -464,7 +475,8 @@ def create_app(
                 if stream_call is None:
                     load_env()
                 real["stream_call"] = stream_call or make_stream_call()
-        return real["stream_call"]
+        made: StreamCall = real["stream_call"]
+        return made
 
     def web() -> httpx.Client:
         """The client for PubMed, iCite and Jev; built once, if needed."""
@@ -473,9 +485,10 @@ def create_app(
                 if http is None:
                     load_env()  # Jev's key and NCBI's optional email
                 real["http"] = http or httpx.Client(timeout=30)
-        return real["http"]
+        made: httpx.Client = real["http"]
+        return made
 
-    def inboxing() -> dict:
+    def inboxing() -> dict[str, Any]:
         """add_pdf's and remove_pdf's keyword arguments; the real ones are built once, if needed."""
         web()
         with lock:
@@ -483,7 +496,7 @@ def create_app(
                 real["indexer"] = indexer or real_indexer()
         return {"indexer": real["indexer"], "root": root, "inbox": inbox}
 
-    def one_at_a_time(work: Callable[[Db], dict]) -> dict:
+    def one_at_a_time(work: Callable[[Db], dict[str, Any]]) -> dict[str, Any]:
         """`work` on the database, refused while another add or remove runs."""
         if not one_paper.acquire(blocking=False):
             raise HTTPException(409, BUSY)
@@ -510,7 +523,7 @@ def create_app(
         viewer: Viewer,
         edition: Edition = "personal",
         limit: Annotated[int, Query(ge=1, le=1000)] = 20,
-    ) -> dict:
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
         fn = searcher()
         t1 = time.perf_counter()
@@ -542,7 +555,9 @@ def create_app(
         }
 
     @app.get("/papers/{paper_id}")
-    def paper_endpoint(paper_id: str, viewer: Viewer, edition: Edition = "personal") -> dict:
+    def paper_endpoint(
+        paper_id: str, viewer: Viewer, edition: Edition = "personal"
+    ) -> dict[str, Any]:
         if not _ID.fullmatch(paper_id):
             raise HTTPException(404)
         d = store()
@@ -556,7 +571,7 @@ def create_app(
         }
 
     @app.get("/papers/{pmid}/pdf")
-    def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
+    def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict[str, Any]:
         """What we hold for paper `pmid`, before a PDF is chosen; not held up by an add."""
         try:
             return pdf_inbox.check_pmid(pmid, viewer=viewer, db=store(), http=web())
@@ -566,10 +581,10 @@ def create_app(
     async def adding(
         pmid: int,
         request: Request,
-        anyway: list[str],
+        anyway: Sequence[str],
         viewer: str,
         step: Callable[[str], None] = lambda name: None,
-    ) -> Callable[[], dict]:
+    ) -> Callable[[], dict[str, Any]]:
         """The add, ready to run: the body read here (at most MAX_PDF_BYTES), the work for
         one_at_a_time."""
         body = bytearray()
@@ -601,7 +616,7 @@ def create_app(
         request: Request,
         viewer: Viewer,
         anyway: Anyway = [],  # noqa: B006 - FastAPI copies it
-    ) -> dict:
+    ) -> dict[str, Any]:
         """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
         user ticked "Add anyway" for."""
         return await run_in_threadpool(await adding(pmid, request, anyway, viewer))
@@ -645,7 +660,7 @@ def create_app(
         return StreamingResponse(iter(events.get, None), media_type="application/x-ndjson")
 
     @app.get("/papers/{pmid}/pdf-link")
-    def pdf_link_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
+    def pdf_link_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict[str, Any]:
         """Where paper `pmid`'s PDF can be found, for the reader's browser to open with their own
         access; doculib downloads nothing."""
         found = links.pdf_link(store(), web(), pmid)
@@ -654,12 +669,14 @@ def create_app(
         return found
 
     @app.delete("/papers/{pmid}/pdf")
-    def remove_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
+    def remove_pdf_endpoint(
+        pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer
+    ) -> dict[str, Any]:
         kw = inboxing()
         return one_at_a_time(lambda d: pdf_inbox.remove_pdf(pmid, viewer=viewer, db=d, **kw))
 
     @app.get("/models")
-    def models_endpoint() -> dict:
+    def models_endpoint() -> dict[str, Any]:
         """The models a request may choose, their price, and the server's settings."""
         return {
             "models": [
@@ -697,11 +714,12 @@ def create_app(
             return start()
 
     @app.get("/me")
-    def me(request: Request) -> dict:
+    def me(request: Request) -> dict[str, Any]:
         """What this site lets the page offer, and who is signed in."""
         cookie = request.cookies.get(orcid.SESSION_COOKIE)
-        who = site.signin and orcid.read_session(site.signin.secret, cookie)
-        name = orcid.session_name(site.signin.secret, cookie) if who else None
+        signin = site.signin
+        who = signin and orcid.read_session(signin.secret, cookie)
+        name = orcid.session_name(signin.secret, cookie) if signin and who else None
         return {
             "signin": site.signin is not None,
             "orcid": who or None,
@@ -716,12 +734,12 @@ def create_app(
         }
 
     @app.get("/health")
-    def health() -> dict:
+    def health() -> dict[str, Any]:
         store().command("ping")  # a database that does not answer is the 503 above
         return {"status": "ok"}
 
     @app.post("/claims/support")
-    def support_endpoint(req: SupportRequest, viewer: Viewer) -> dict:
+    def support_endpoint(req: SupportRequest, viewer: Viewer) -> dict[str, Any]:
         req = pinned_support(req, site)
         kw = judging()
         run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=False)
@@ -775,9 +793,9 @@ def create_app(
             media_type="application/x-ndjson",
         )
 
-    def noted(d: Db, req: SummaryRequest, asked: dict, got: dict) -> None:
+    def noted(d: Db, req: SummaryRequest, asked: dict[str, Any], got: dict[str, Any]) -> None:
         runs.attach(d, req.run_id, "summaries", asked | got)
-        if site.signin and got.get("cached") is True:  # from the cache, it cost nothing
+        if site.signin and req.run_id and got.get("cached") is True:  # cached: it cost nothing
             runs.give_back(d, req.run_id)
 
     def own_run(d: Db, req: SummaryRequest, viewer: str) -> SummaryRequest:
@@ -800,10 +818,10 @@ def create_app(
             raise HTTPException(422, str(e)) from e
 
     @app.post("/claims/review")
-    def review_endpoint(req: ReviewRequest, viewer: Viewer) -> dict:
+    def review_endpoint(req: ReviewRequest, viewer: Viewer) -> dict[str, Any]:
         d, t0, at = store(), time.perf_counter(), runs.now()
 
-        def note(**got) -> None:
+        def note(**got: Any) -> None:
             runs.attach(
                 d,
                 req.run_id,
@@ -874,7 +892,7 @@ def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) ->
         state_ok = bool(saved and secrets.compare_digest(saved[0].encode(), state.encode()))
         got = orcid.exchange_code(signin, code, web()) if state_ok and code else None
         who, name = got or (None, "")
-        target = saved[1] if state_ok else "/"  # only a state that matches returns to its page
+        target = saved[1] if state_ok and saved else "/"  # a matching state returns to its page
         if who is None:
             target += ("&" if "?" in target else "?") + "signin=failed"
         response = RedirectResponse(signin.public_url + target, status_code=302)

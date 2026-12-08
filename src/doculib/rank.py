@@ -52,8 +52,8 @@ _RULES = [  # first match wins
     ),
     ({"Published Erratum", "Retraction Notice"}, "other"),
 ]
-_STRENGTH = {"strong": 1.0, "moderate": 0.7, "weak": 0.4}
-_DESIGN = {
+_STRENGTH: dict[str | None, float] = {"strong": 1.0, "moderate": 0.7, "weak": 0.4}
+_DESIGN: dict[str | None, float] = {
     "meta_analysis": 1.00,
     "rct": 0.96,
     "cohort": 0.92,

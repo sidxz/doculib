@@ -5,7 +5,7 @@ import re
 import time
 from collections.abc import Generator
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
@@ -65,8 +65,14 @@ FIELDS = {
 _TAG = re.compile(r"<(\s*/?\s*)(source|claim)", re.IGNORECASE)
 
 
-def step_model(step: str):  # a model doculib can run for the step; else a 422
-    return Annotated[str, AfterValidator(lambda m: runnable(m, step))]
+def _runnable(step: str) -> AfterValidator:  # a model doculib can run for the step; else a 422
+    return AfterValidator(lambda m: runnable(m, step))
+
+
+ClaimModel = Annotated[str, _runnable("claim")]
+JudgeModel = Annotated[str, _runnable("judge")]
+SummaryModel = Annotated[str, _runnable("summary")]
+ReviewModel = Annotated[str, _runnable("review")]
 
 
 Side = Literal["supports", "refutes", "near_misses"]
@@ -98,7 +104,7 @@ class SummaryRequest(BaseModel):
     sources: list[Source] = Field(min_length=1, max_length=120)
     # the model to write it, if not the server's; outside the request's sha, so a summary cached
     # before models could be chosen keeps its key
-    model: step_model("summary") | None = Field(None, exclude=True)
+    model: SummaryModel | None = Field(None, exclude=True)
     effort: Literal["medium", "high"] | None = Field(None, exclude=True)  # in the prompt's sha
     fresh: bool = Field(False, exclude=True)  # skip the cache; the answer replaces the stored one
     found: dict[Side, int] | None = None  # passages found on each side, of which `sources` are some
@@ -131,7 +137,7 @@ def _cut(value: str | None, most: int) -> str | None:
     return value[:most] if value else None
 
 
-def from_run(req: SummaryRequest, run: dict, root: Path) -> SummaryRequest:
+def from_run(req: SummaryRequest, run: dict[str, Any], root: Path) -> SummaryRequest:
     """`req` with every word the model reads taken from the stored run: the claim, the counts,
     and each source's text and paper as the page builds them. Of each source only its number,
     side and passage are the caller's. A ValueError for a passage the run did not return on that
@@ -146,8 +152,9 @@ def from_run(req: SummaryRequest, run: dict, root: Path) -> SummaryRequest:
             raise ValueError(f"source {s.n}: the answer has no such passage on {s.side}")
         paper, text = item["paper"], item.get("evidence")
         if not text:
-            pid, span = s.passage_id.rsplit(":", 1)
-            text = " ".join(read_lines(pid, *map(int, span.split("-")), root))
+            pid, span = item["passage_id"].rsplit(":", 1)  # s.passage_id, found
+            first, last = map(int, span.split("-"))
+            text = " ".join(read_lines(pid, first, last, root))
         sources.append(
             Source(
                 n=s.n,
@@ -200,7 +207,7 @@ def user_text(req: SummaryRequest) -> str:
     )
 
 
-def summary_params(req: SummaryRequest) -> dict:
+def summary_params(req: SummaryRequest) -> dict[str, Any]:
     return {
         "model": req.model or SUMMARY_MODEL,
         "max_tokens": 16000,
@@ -291,9 +298,11 @@ def summarize(
         )
         return
     t0 = time.perf_counter()
-    pieces, info, head = [], None, ""  # head: the first line, held while it may be a label
+    pieces: list[str] = []
+    info: dict[str, Any] | None = None
+    head: str | None = ""  # the first line, held while it may be a label
 
-    def first_line() -> Generator[tuple[str, object], None, None]:
+    def first_line(head: str) -> Generator[tuple[str, object], None, None]:
         label, rest = split_label(head)
         if label:
             yield "label", label
@@ -310,10 +319,11 @@ def summarize(
             continue
         head += x
         if "\n" in head or not may_be_label(head):
-            yield from first_line()
+            yield from first_line(head)
             head = None
     if head:  # the whole answer was one line that may be a label
-        yield from first_line()
+        yield from first_line(head)
+    assert info is not None, "a StreamCall ends with its info dict"
     label, text = split_label("".join(pieces))
     latency, usd = time.perf_counter() - t0, cost(model, info)
     finished = text and info["stop_reason"] == "end_turn"  # both providers' word for finished

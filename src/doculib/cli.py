@@ -5,7 +5,8 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -66,7 +67,7 @@ def detail(r: httpx.Response) -> str:
     return d if isinstance(d, str) else f"the server answered {r.status_code} {r.reason_phrase}"
 
 
-def get(client: httpx.Client, path: str, **params) -> dict:
+def get(client: httpx.Client, path: str, **params: Any) -> dict[str, Any]:
     r = client.get(path, params=params)
     if r.status_code != 200:
         raise Failed(detail(r))
@@ -79,7 +80,7 @@ def get(client: httpx.Client, path: str, **params) -> dict:
     return body
 
 
-def events(client: httpx.Client, path: str, body: dict) -> Iterator[dict]:
+def events(client: httpx.Client, path: str, body: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """The NDJSON events of POST path, up to `done`; an `error` event or a cut stream is Failed."""
     with client.stream("POST", path, json=body) as r:
         if r.status_code != 200:
@@ -106,7 +107,7 @@ def events(client: httpx.Client, path: str, body: dict) -> Iterator[dict]:
     raise Failed(DROPPED)
 
 
-def ask(client: httpx.Client, a: argparse.Namespace, include_context: bool) -> dict:
+def ask(client: httpx.Client, a: argparse.Namespace, include_context: bool) -> dict[str, Any]:
     """The support stream's answer; how far it has got goes to stderr."""
     body = {
         "claim": a.claim,
@@ -134,17 +135,18 @@ def ask(client: httpx.Client, a: argparse.Namespace, include_context: bool) -> d
     finally:
         if tty and judged:
             say("")  # ends the line the count was rewritten on
-    return ev["response"]  # events ends on `done` or raises
+    answer: dict[str, Any] = ev["response"]  # events ends on `done` or raises
+    return answer
 
 
-def sentences(item: dict) -> list[str]:
+def sentences(item: dict[str, Any]) -> list[str]:
     """The evidence, one sentence each when the passage's lines came with it."""
     if item["context"] and item["evidence_lines"]:
         return [item["context"][n - item["lines"][0]] for n in item["evidence_lines"]]
     return [item["evidence"]] if item["evidence"] else []
 
 
-def item_lines(item: dict) -> list[str]:
+def item_lines(item: dict[str, Any]) -> list[str]:
     p = item["paper"]
     tags = joined(p["design"], item["evidence_kind"], item["strength"], sep=", ")
     head = joined(
@@ -163,7 +165,7 @@ def item_lines(item: dict) -> list[str]:
     ]
 
 
-def foot(answer: dict) -> list[str]:
+def foot(answer: dict[str, Any]) -> list[str]:
     """The cost and timing line, and the gate notice when it applies, worded as on the page."""
     c, t, cost, g = answer["counts"], answer["timing_ms"], answer["cost"], answer["gate"]
     line = (
@@ -181,7 +183,7 @@ def foot(answer: dict) -> list[str]:
     return [line, notice]
 
 
-def answer_text(answer: dict) -> str:
+def answer_text(answer: dict[str, Any]) -> str:
     out = []
     for key, label in LISTS.items():
         items, total = answer[key], answer["counts"][key]
@@ -202,7 +204,7 @@ def cut(s: str | None, n: int) -> str | None:
     return None if s is None else str(s)[:n]
 
 
-def source(n: int, side: str, item: dict) -> dict:
+def source(n: int, side: str, item: dict[str, Any]) -> dict[str, Any]:
     """One numbered source, cut to the lengths /claims/summarize accepts, as the page builds it."""
     p, authors = item["paper"], item["paper"]["authors"] or []
     first_author = (f"{authors[0]} et al." if len(authors) > 1 else authors[0]) if authors else None
@@ -221,15 +223,15 @@ def source(n: int, side: str, item: dict) -> dict:
     }
 
 
-def sources(answer: dict) -> list[tuple[dict, dict]]:
+def sources(answer: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """(source, item) numbered as the page numbers them: each paper's first passage, at most 40,
     taken from each side in turn so that no side crowds out another, then numbered side by side;
     a source with no text keeps its number but is not sent."""
-    papers = {side: {} for side in SIDES}  # each paper's first passage, in rank order
+    first: dict[str, dict[str, Any]] = {side: {} for side in SIDES}  # in rank order
     for side in SIDES:
         for item in answer[side]:
-            papers[side].setdefault(item["paper"]["id"], item)
-    papers = {side: list(firsts.values()) for side, firsts in papers.items()}
+            first[side].setdefault(item["paper"]["id"], item)  # each paper's first passage
+    papers = {side: list(firsts.values()) for side, firsts in first.items()}
     take = dict.fromkeys(SIDES, 0)
     while sum(take.values()) < MAX_SOURCES and any(take[s] < len(papers[s]) for s in SIDES):
         for s in SIDES:
@@ -335,10 +337,12 @@ def parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--url", help=f"the server (default: $DOCULIB_URL, else {DEFAULT_URL})")
     sub = ap.add_subparsers(dest="command", required=True)
-    edition = {"choices": ("personal", "public"), "default": "personal"}
-    as_json = {"action": "store_true", "help": "print the API's answer as JSON"}
+    edition: dict[str, Any] = {"choices": ("personal", "public"), "default": "personal"}
+    as_json: dict[str, Any] = {"action": "store_true", "help": "print the API's answer as JSON"}
 
-    def command(name: str, run, text: str) -> argparse.ArgumentParser:
+    def command(
+        name: str, run: Callable[[argparse.Namespace, Any], None], text: str
+    ) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=text, description=text)
         p.set_defaults(run=run)
         return p

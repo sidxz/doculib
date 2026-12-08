@@ -2,10 +2,10 @@
 
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -13,7 +13,7 @@ from doculib.claims import Claim, claim_sha
 from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
-from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, claim_block, passage_header
+from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, Stance, claim_block, passage_header
 from doculib.llm import Call, cost, params, require_key, schema_of
 from doculib.retrieve import Candidate
 
@@ -123,7 +123,7 @@ def user_text(claim: Claim, cand: Candidate) -> str:
     return f"{claim_block(claim)}\n\n{passage_header(cand)}\n{numbered}"
 
 
-def verdict_params(claim: Claim, cand: Candidate, model: str) -> dict:
+def verdict_params(claim: Claim, cand: Candidate, model: str) -> dict[str, Any]:
     return params(model, VERDICT_SYSTEM, user_text(claim, cand), schema_of(Verdict), 16000)
 
 
@@ -144,7 +144,7 @@ def evidence_text(checked: Checked, cand: Candidate) -> list[str]:
 
 
 def route_parts(
-    label: str,
+    label: Stance,
     entity: str,
     organism: str,
     condition: str,
@@ -186,7 +186,7 @@ def route(v: Verdict, *, organism_named: bool = True) -> Routed:
     )
 
 
-def answer_record(checked: Checked, info: dict) -> dict:
+def answer_record(checked: Checked, info: dict[str, Any]) -> dict[str, Any]:
     """What the decisions table stores for an answer; the batch collector stores the same."""
     return {
         "verdict": checked.verdict.model_dump(),
@@ -197,7 +197,7 @@ def answer_record(checked: Checked, info: dict) -> dict:
     }
 
 
-def read_record(response: dict) -> Checked | Refusal:
+def read_record(response: dict[str, Any]) -> Checked | Refusal:
     if "refused" in response:
         return Refusal(response["refused"])
     return Checked(
@@ -213,7 +213,7 @@ class Step:
     """What claude_iter asks and stores for each passage: the verdict, or a re-read of it."""
 
     key: Callable[[str, str, Candidate], Key]  # (model, claim sha, candidate)
-    params: Callable[[Claim, Candidate, str], dict]  # (claim, candidate, model)
+    params: Callable[[Claim, Candidate, str], dict[str, Any]]  # (claim, candidate, model)
     check: Callable[[str, Claim, Candidate], Checked]
 
 
@@ -230,7 +230,7 @@ def claude_iter(
     use_cache: bool = True,
     refresh: bool = False,
     step: Step = VERDICT_STEP,
-) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
+) -> Generator[tuple[Candidate, Checked | Refusal | None], None, None]:
     """Cached verdicts first, in candidate order; then each fresh one as its call completes.
 
     None where the call failed (not cached, asked again). A fresh result is stored before it is
@@ -252,7 +252,14 @@ def claude_iter(
         return
     require_key(model)  # as Jev's: a missing key is the 503 naming it, not every verdict failing
 
-    def one(c: Candidate):
+    def one(
+        c: Candidate,
+    ) -> tuple[
+        Candidate,
+        Checked | Refusal | None,
+        dict[str, Any] | None,
+        tuple[dict[str, Any], float, float, str] | None,
+    ]:
         """(c, result, what to store or None, (info, cost, latency, outcome) or None)."""
         t0 = time.perf_counter()
         try:
@@ -275,7 +282,7 @@ def claude_iter(
         except Exception:  # noqa: BLE001 - a malformed verdict, or anything else, keeps the
             return c, None, None, (*paid, "malformed")  # passage and caches nothing
 
-    def store(done: list[tuple]) -> None:
+    def store(done: list[tuple[Any, ...]]) -> None:
         paid = [(step.key(model, cs, c), rec, p) for c, _, rec, p in done if p is not None]
         record(db, [(k, *p) for k, _, p in paid])  # first: no decision without its paid call
         rows = [(k, rec, p[2], p[1]) for k, rec, p in paid if rec is not None]

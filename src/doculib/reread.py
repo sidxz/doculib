@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, TypeGuard
 
 from pydantic import ValidationError
 
@@ -66,7 +67,7 @@ class RereadVerdict(Verdict):
 @dataclass(frozen=True)
 class Paper:
     lines: list[str]
-    blocks: list[dict]
+    blocks: list[dict[str, Any]]
     sha: str
 
 
@@ -111,7 +112,7 @@ def reread_key(model: str, claim_sha_: str, cand: Candidate, paper_sha: str) -> 
     return Key("reread", model, reread_prompt_sha(model), claim_sha_, cand.passage_id, paper_sha)
 
 
-def reread_params(claim: Claim, cand: Candidate, paper: Paper, model: str) -> dict:
+def reread_params(claim: Claim, cand: Candidate, paper: Paper, model: str) -> dict[str, Any]:
     # ponytail: no length cap; the longest paper is about 175k tokens, and a paper too long for
     # the model fails that one call, which keeps the first verdict. Cap by words if Opus spend
     # on long papers shows up in the foot.
@@ -137,7 +138,7 @@ def check_reread(text: str, claim: Claim, cand: Candidate, n_lines: int) -> Chec
     )
 
 
-def usable(result: Checked | Refusal | None) -> bool:
+def usable(result: Checked | Refusal | None) -> TypeGuard[Checked]:
     """A re-read that can replace the first verdict: an answer, neutral or with evidence inside
     the passage (one whose evidence lies elsewhere, a Discussion restating a Results line,
     fails)."""

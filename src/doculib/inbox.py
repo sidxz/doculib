@@ -14,6 +14,7 @@ import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import structlog
@@ -28,7 +29,9 @@ from doculib.pubmed import efetch, parse_records
 from doculib.rank import design_from_types
 from doculib.retrieve import Indexer
 
-Item = dict  # label (Docling's DocItemLabel value), text, level (headers), page (1-based), rows
+Item = dict[
+    str, Any
+]  # label (Docling's DocItemLabel value), text, level (headers), page (1-based), rows
 MAX_PAGES, READ_TIMEOUT = 300, 180
 MIN_BODY_WORDS = 300  # less than this read from a PDF is a scan or a failed read, not a paper
 FRONT_WORDS = 40  # before the first heading, a paragraph is kept only if it is prose this long
@@ -65,7 +68,7 @@ class InboxError(Exception):
         self.status, self.detail = status, detail
 
 
-def is_tb(record: dict) -> bool:
+def is_tb(record: dict[str, Any]) -> bool:
     return bool(_TB.search(f"{record.get('title') or ''} {record.get('abstract') or ''}"))
 
 
@@ -102,7 +105,7 @@ def _pairs(words: list[str]) -> set[tuple[str, str]]:
     return set(itertools.pairwise(words))
 
 
-def matches(record: dict, text: str) -> bool:
+def matches(record: dict[str, Any], text: str) -> bool:
     """The record's DOI is in `text` (whitespace ignored, so a DOI broken across lines counts),
     or at least 75% of its title's word pairs are. Pairs, not words: a paper on the same topic
     shares the title's words but not their order, and a word the PDF mangles costs two pairs."""
@@ -119,7 +122,7 @@ def _clean(text: str) -> str:
     return " ".join(re.sub(r"\u00ad\s*", "", text).translate(_LIGATURES).split())
 
 
-def _is_title(text: str, record: dict) -> bool:
+def _is_title(text: str, record: dict[str, Any]) -> bool:
     """A heading that is the paper's own title, as Docling often labels it."""
     words, title = set(fold(text)), set(fold(record["title"]))
     return bool(title) and len(words & title) >= 0.8 * len(title) and len(words) <= 1.5 * len(title)
@@ -135,14 +138,16 @@ def _trigrams(words: list[str]) -> set[tuple[str, ...]]:
     return {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
 
 
-def to_blocks(items: list[Item], record: dict) -> list[Block]:
+def to_blocks(items: list[Item], record: dict[str, Any]) -> list[Block]:
     """The paper's body, paragraphs first and then captions and tables, as the JATS reader
     orders them. The title and abstract are the record's and are not included. Dropped: a
     paragraph that repeats the abstract; front matter (on pages 1-2 before the first heading,
     anything but prose); back-matter sections and reference lists, up to the next heading (Nature
     and Cell put Methods after the references)."""
     abstract = _trigrams(fold(record.get("abstract") or ""))
-    paras, floats, path = [], [], ()
+    paras: list[Block] = []
+    floats: list[Block] = []
+    path: tuple[str, ...] = ()
     front = True  # pages 1-2 until the first real heading or the first prose paragraph
     back = False  # inside a back-matter section
     for it in items:
@@ -182,7 +187,7 @@ def body_words(blocks: list[Block]) -> int:
     return sum(len(b.text.split()) for b in blocks if b.kind == "para")
 
 
-def _entry(result_path: str, target: Callable, args: tuple) -> None:
+def _entry(result_path: str, target: Callable[..., Any], args: tuple[Any, ...]) -> None:
     try:
         out = ("ok", target(*args))
     except BaseException:  # noqa: BLE001 - every failure goes back to the parent as text
@@ -191,7 +196,7 @@ def _entry(result_path: str, target: Callable, args: tuple) -> None:
         json.dump(out, fh)
 
 
-def run_killable(target: Callable, args: tuple, timeout: float):
+def run_killable(target: Callable[..., Any], args: tuple[Any, ...], timeout: float) -> Any:
     """target(*args) in a spawned child the parent kills after `timeout` seconds: Docling's
     native code can hang or crash on a bad PDF, and in-process that would take the server with
     it (DocuStore's outage of 2026-07-08). TimeoutError on a hang; RuntimeError, carrying the
@@ -247,17 +252,18 @@ def _docling_items(path: str) -> list[Item]:
             )
         },
     )
-    from docling_core.types.doc import ContentLayer
+    from docling_core.types.doc.common.content_layer import ContentLayer
 
     doc = converter.convert(path).document
     out = []
+    it: Any  # a NodeItem: its label, text, level and prov depend on its kind
     # page headers and footers sit in the furniture layer; they often carry the DOI the match
     # check looks for, and to_blocks leaves them out of the body
     for it, _ in doc.iterate_items(
         included_content_layers={ContentLayer.BODY, ContentLayer.FURNITURE}
     ):
         label = str(getattr(it.label, "value", it.label))
-        rows = []
+        rows: list[list[str]] = []
         if label == "table":
             try:
                 df = it.export_to_dataframe(doc=doc)
@@ -283,14 +289,15 @@ def read_pdf(path: Path, timeout: float = READ_TIMEOUT) -> list[Item]:
     """Docling's items for the PDF at `path`, read in a child process; Unreadable if it cannot
     be read, is password-protected, is too long, or takes longer than `timeout` seconds."""
     try:
-        return run_killable(_docling_items, (str(path),), timeout)
+        items: list[Item] = run_killable(_docling_items, (str(path),), timeout)
+        return items
     except TimeoutError:
         raise Unreadable(f"reading took longer than {timeout:g} s") from None
     except RuntimeError as e:  # the child's traceback ends "<module>.<Exception>: <why>"
         raise Unreadable(str(e).strip().splitlines()[-1].split(": ", 1)[-1]) from None
 
 
-def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]) -> dict:
+def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]) -> dict[str, Any]:
     """Citation count and study design for one paper (PubMed types `types`); a service that
     fails is logged and left for the next metadata pass. Says which of the two the paper now
     has."""
@@ -312,7 +319,7 @@ def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]
     }
 
 
-def _record(http: httpx.Client, pmid: int) -> dict | None:
+def _record(http: httpx.Client, pmid: int) -> dict[str, Any] | None:
     """PubMed's record of `pmid`; None if PubMed does not know it."""
     try:
         return next((r for r in parse_records(efetch(http, [pmid])) if r["pmid"] == pmid), None)
@@ -320,7 +327,7 @@ def _record(http: httpx.Client, pmid: int) -> dict | None:
         raise InboxError(502, "PubMed did not answer; try again in a minute") from e
 
 
-def check_pmid(pmid: int, *, viewer: str, db: Db, http: httpx.Client) -> dict:
+def check_pmid(pmid: int, *, viewer: str, db: Db, http: httpx.Client) -> dict[str, Any]:
     """What `viewer` may see we hold for `pmid`, before any PDF is chosen; another user's copy
     is never mentioned. PubMed is asked only about a PMID neither the corpus nor the viewer has,
     for its title (so a mistyped PMID shows) and the TB rule."""
@@ -358,7 +365,7 @@ def _plus(xs: list[str], x: str) -> list[str]:
     return xs if x in xs else [*xs, x]
 
 
-def _sync(db: Db, own: dict, root: Path, indexer: Indexer) -> None:
+def _sync(db: Db, own: dict[str, Any], root: Path, indexer: Indexer) -> None:
     """The copy's meta.json and points put back in line with its record, which says who owns
     it: finishes an add, a join or a leave that stopped partway."""
     if (paper_dir(own["id"], root) / "meta.json").exists():
@@ -378,6 +385,7 @@ def _join(db: Db, pid: str, viewer: str, shas: list[str], root: Path, indexer: I
     again; after it, the next add finds `viewer` an owner and _sync finishes it. Returns the
     copy's passage count."""
     rec = db.uploads.find_one({"_id": pid}, {"owners": 1, "pdf_shas": 1, "passages.id": 1})
+    assert rec is not None, "a copy is joined only once found"
     update_meta(
         pid,
         root,
@@ -404,7 +412,7 @@ def add_pdf(
     root: Path = PAPERS,
     inbox: Path = INBOX,
     step: Callable[[str], None] = lambda name: None,
-) -> dict:
+) -> dict[str, Any]:
     """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only its owners see, or say
     why not; the corpus is never changed. `anyway` names the refusals the user ticked "Add
     anyway" for, each on its own: "not_tb" and "mismatch". `viewer` joins an existing copy of
@@ -482,7 +490,7 @@ def add_pdf(
         pid = copy_id(rec, blocks)  # the same text as a copy: join it, the read is discarded
         copy = db.uploads.find_one({"_id": pid, **_LIVE}, {"anyway": 1})
         join = copy is not None
-        if join and set(copy["anyway"]) != passed:
+        if copy is not None and set(copy["anyway"]) != passed:
             shas = []  # these bytes needed other ticks: whoever adds them next is read again
     step("index")
     (inbox / f"{pmid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
@@ -520,7 +528,7 @@ def add_pdf(
 
 def remove_pdf(
     pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS, inbox: Path = INBOX
-) -> dict:
+) -> dict[str, Any]:
     """Take `viewer` out of the owners of their upload of paper `pmid`, and the copy itself out
     when no owner is left. The record is how a repeated remove finds the copy, so it is written
     last, and a remove that stopped anywhere is finished by the next one. A leave: meta.json,

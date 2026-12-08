@@ -3,6 +3,7 @@ the source of truth), ranking metadata, cached decisions, paid calls and runs (r
 
 import threading
 from pathlib import Path
+from typing import Any
 
 from pymongo import MongoClient
 from pymongo.database import Database
@@ -11,7 +12,7 @@ from doculib.config import MONGO_DB, MONGO_URL, PAPERS
 from doculib.folders import paper_dir, read_blocks, read_lines, read_meta
 from doculib.passages import make_passages
 
-Db = Database
+Db = Database[dict[str, Any]]
 _DOC = (
     "id",
     "pmid",
@@ -28,12 +29,12 @@ _DOC = (
     "is_retracted",
 )
 _UPLOAD = ("owners", "pdf_shas", "anyway", "content_sha", "added_at", "was_abstract")
-_clients: dict[str, MongoClient] = {}
+_clients: dict[str, MongoClient[dict[str, Any]]] = {}
 _ensured: set[tuple[str, str]] = set()
 _lock = threading.Lock()
 
 
-def client(url: str = MONGO_URL) -> MongoClient:
+def client(url: str = MONGO_URL) -> MongoClient[dict[str, Any]]:
     """One client per url per process; a server that does not answer fails a query in 3 s."""
     with _lock:
         if url not in _clients:
@@ -63,7 +64,7 @@ def connect(url: str = MONGO_URL, name: str = MONGO_DB) -> Db:
     return db
 
 
-def record_of(pid: str, root: Path) -> dict:
+def record_of(pid: str, root: Path) -> dict[str, Any]:
     """A paper folder as its record: meta.json's fields (an upload's owners among them) and its
     passages' line ranges."""
     m = read_meta(pid, root)
@@ -126,16 +127,16 @@ def rebuild(db: Db, root: Path = PAPERS, batch: int = 1000) -> tuple[int, int]:
     return n_docs, n_passages
 
 
-def corpus_by_pmid(db: Db, pmid: int) -> dict | None:
+def corpus_by_pmid(db: Db, pmid: int) -> dict[str, Any] | None:
     """The corpus paper with PMID `pmid`, without its passages."""
     return db.papers.find_one({"pmid": pmid}, {"passages": 0})
 
 
-def uploads_of(db: Db, viewer: str) -> list[dict]:
+def uploads_of(db: Db, viewer: str) -> list[dict[str, Any]]:
     """The uploads `viewer` owns, without their passages."""
     return list(db.uploads.find({"owners": viewer}, {"passages": 0}))
 
 
-def copy_for(db: Db, pmid: int, viewer: str) -> dict | None:
+def copy_for(db: Db, pmid: int, viewer: str) -> dict[str, Any] | None:
     """`viewer`'s upload of PMID `pmid`, without its passages."""
     return db.uploads.find_one({"pmid": pmid, "owners": viewer}, {"passages": 0})

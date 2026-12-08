@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from doculib.config import setting
 from doculib.db import Db
@@ -40,8 +40,10 @@ class Site:
     collaborator_per_day: int = 50
     open_per_day_total: int = 15
     collaborators: frozenset[str] = frozenset()
-    footer_links: tuple[dict, ...] = ()  # each {"label": str, "url": str}
-    analytics: dict | None = None  # Umami's {"src": …, "website_id": …}; None counts no visit
+    footer_links: tuple[dict[str, Any], ...] = ()  # each {"label": str, "url": str}
+    analytics: dict[str, Any] | None = (
+        None  # Umami's {"src": …, "website_id": …}; None counts no visit
+    )
 
     @classmethod
     def from_settings(cls) -> "Site":
@@ -81,12 +83,15 @@ def allowance(db: Db, site: Site, viewer: str, now: datetime | None = None) -> A
     own against per_day and, for anyone not a collaborator, the open group's (every viewer not
     a collaborator) against open_per_day_total. Every run counts, cached or failed."""
     now = now or datetime.now(UTC)
-    limits = [("own", {"viewer": viewer}, per_day(site, viewer))]
+    limits: list[tuple[Literal["own", "open"], dict[str, Any], int]] = [
+        ("own", {"viewer": viewer}, per_day(site, viewer))
+    ]
     if viewer not in site.collaborators:
         limits.append(
             ("open", {"viewer": {"$nin": sorted(site.collaborators)}}, site.open_per_day_total)
         )
-    left, refused = [], []
+    left: list[int] = []
+    refused: list[tuple[Literal["own", "open"], float]] = []
     for name, query, most in limits:
         starts = [
             r["started_at"]
@@ -169,7 +174,7 @@ def _collaborators() -> frozenset[str]:
     return frozenset(ids)
 
 
-def _footer_links() -> tuple[dict, ...]:
+def _footer_links() -> tuple[dict[str, Any], ...]:
     raw = _get("DOCULIB_FOOTER_LINKS")
     if not raw:
         return ()
@@ -193,7 +198,7 @@ def _footer_links() -> tuple[dict, ...]:
     return tuple({"label": x["label"], "url": x["url"]} for x in links)
 
 
-def _analytics() -> dict | None:
+def _analytics() -> dict[str, Any] | None:
     src, website_id = _get("DOCULIB_UMAMI_SRC"), _get("DOCULIB_UMAMI_WEBSITE_ID")
     if not (src or website_id):
         return None

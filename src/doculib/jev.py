@@ -4,10 +4,11 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Any, Literal, cast
 
 import httpx
 
-from doculib.claims import Claim, claim_sha
+from doculib.claims import Claim, Entity, claim_sha
 from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
@@ -78,10 +79,13 @@ STATE_LAYOUT = CLAIM_LAYOUT + "\n\n" + PASSAGE_HEADER + "\n{text}"
 JEV_PROMPT_SHA = sha(json.dumps(QUESTIONS, sort_keys=True) + STATE_LAYOUT + JEV_MODEL)
 
 
+Stance = Literal["supports", "refutes", "neutral"]
+
+
 @dataclass(frozen=True)
 class JevDecision:
     relevant: float
-    stance: str
+    stance: Stance
     stance_p: dict[str, float]
     same_entity: str
     same_organism: str
@@ -100,7 +104,7 @@ def jev_key(claim_sha_: str, cand: Candidate) -> Key:
 
 
 def claim_block(claim: Claim) -> str:
-    def entity(e):
+    def entity(e: Entity) -> str:
         return f"{e.name} (synonyms: {', '.join(e.synonyms)})" if e.synonyms else e.name
 
     return CLAIM_LAYOUT.format(
@@ -124,7 +128,9 @@ def state_text(claim: Claim, cand: Candidate) -> str:
     return f"{claim_block(claim)}\n\n{passage_header(cand)}\n" + "\n".join(cand.lines)
 
 
-def post_json(http: httpx.Client, url: str, body: dict, headers: dict, tries: int = 3) -> dict:
+def post_json(
+    http: httpx.Client, url: str, body: dict[str, Any], headers: dict[str, Any], tries: int = 3
+) -> dict[str, Any]:
     """POST with retries on 429, 5xx and transport errors; a reply without answers is an error."""
     for i in range(tries):
         last = i == tries - 1
@@ -149,7 +155,7 @@ def post_json(http: httpx.Client, url: str, body: dict, headers: dict, tries: in
     raise AssertionError("unreachable")
 
 
-def normalize(raw: dict) -> JevDecision:
+def normalize(raw: dict[str, Any]) -> JevDecision:
     a = raw["answers"]
     rel = a.get("relevant") or {}
     if rel.get("type") != "noul" or not isinstance(rel.get("noul"), int | float):
@@ -161,12 +167,12 @@ def normalize(raw: dict) -> JevDecision:
             return refused  # a refused choice keeps the passage; only `relevant` can drop it
         if ans.get("choice") not in QUESTIONS[q]["criteria"]:
             raise DecisionError(f"{q}: undeclared option {ans.get('choice')!r}")
-        return ans["choice"]
+        return str(ans["choice"])
 
     stance_p = (a.get("stance") or {}).get("probabilities") or {}
     return JevDecision(
         float(rel["noul"]),
-        choice("stance", "neutral"),
+        cast(Stance, choice("stance", "neutral")),  # one of its criteria, which are Stance's
         {k: float(v) for k, v in stance_p.items()},
         choice("same_entity"),
         choice("same_organism"),
@@ -200,7 +206,9 @@ def jev_all(
     if todo:
         headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
 
-        def one(c: Candidate):
+        def one(
+            c: Candidate,
+        ) -> tuple[Candidate, JevDecision | None, dict[str, Any] | None, float | None]:
             t0 = time.perf_counter()
             try:
                 body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
@@ -215,7 +223,8 @@ def jev_all(
 
         with ThreadPoolExecutor(workers) as pool:
             done = list(pool.map(one, todo))
-        rows, calls = [], []
+        rows: list[tuple[Key, dict[str, Any], float | None, float | None]] = []
+        calls: list[tuple[Key, dict[str, Any] | None, float | None, float | None, str]] = []
         for c, d, raw, latency in done:
             out[c.passage_id] = d
             if raw is None:

@@ -1,13 +1,14 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import httpx
 import pytest
 from conftest import CLAIM, HIT, no_sleep
 
 from doculib.config import NEIGHBOUR
-from doculib.jev import QUESTIONS, jev_all, normalize
+from doculib.jev import QUESTIONS, Stance, jev_all, normalize
 from doculib.retrieve import candidates
 
 FIXTURE = Path(__file__).parent / "fixtures" / "jev.json"
@@ -121,3 +122,7 @@ def test_one_bad_passage_does_not_discard_the_others_answers(setup, monkeypatch)
     out = jev_all(db, http, CLAIM, [good, bad], workers=2)
     assert out[bad.passage_id] is None and out[good.passage_id] is not None
     assert db.decisions.count_documents({}) == 1
+
+
+def test_stance_names_every_stance_jev_may_choose():  # normalize casts a checked choice to it
+    assert set(get_args(Stance)) == set(QUESTIONS["stance"]["criteria"])

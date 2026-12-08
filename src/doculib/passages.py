@@ -3,6 +3,7 @@
 import hashlib
 from dataclasses import dataclass
 from itertools import groupby
+from typing import Any
 
 from doculib.config import MAX_WORDS, MIN_WORDS
 
@@ -19,7 +20,7 @@ class Passage:
     sha: str
 
 
-def make_passages(paper_id: str, blocks: list[dict], lines: list[str]) -> list[Passage]:
+def make_passages(paper_id: str, blocks: list[dict[str, Any]], lines: list[str]) -> list[Passage]:
     """`blocks` as read_blocks returns them; `lines` the whole content.lines."""
     out: list[Passage] = []
 
@@ -41,7 +42,8 @@ def make_passages(paper_id: str, blocks: list[dict], lines: list[str]) -> list[P
     def words(n: int) -> int:
         return len(lines[n - 1].split())
 
-    def run_key(ib):  # neighbouring paras of one section, and all abstract blocks, run together
+    # neighbouring paras of one section, and all abstract blocks, run together
+    def run_key(ib: tuple[int, dict[str, Any]]) -> object:
         i, b = ib
         return (b["kind"], tuple(b["section"])) if b["kind"] in ("para", "abstract") else i
 

@@ -6,14 +6,20 @@ import os
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import structlog
+from pydantic import BaseModel
 
 from doculib.config import EFFORT, ENV_FILE, PRICE, WEB_SEARCH_USD, provider
 from doculib.logs import cause
 
-Call = Callable[[dict], tuple[str | None, dict]]  # params -> (JSON text or None, info)
-StreamCall = Callable[[dict], Iterator[str | dict]]  # params -> text pieces, then one info dict
+Call = Callable[
+    [dict[str, Any]], tuple[str | None, dict[str, Any]]
+]  # params -> (JSON text or None, info)
+StreamCall = Callable[
+    [dict[str, Any]], Iterator[str | dict[str, Any]]
+]  # params -> text pieces, then one info dict
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # OpenAI turning a request away for policy, as a 400's code or a failed response's error.code:
 # the policy codes the openai SDK's ResponseError lists (types/responses/response_error.py)
@@ -21,6 +27,8 @@ POLICY = {"invalid_prompt", "bio_policy"}
 log = logging.getLogger(__name__)
 slog = structlog.get_logger(__name__)
 _unpriced: set[str] = set()  # served models PRICE lacks, already warned about
+# The SDKs' clients and replies are Any here: tests pass fakes for both, and the replies'
+# beta fields (fallback blocks, usage.iterations, a message's phase) are read through getattr
 
 
 class ModelError(Exception):
@@ -44,13 +52,13 @@ def require(name: str) -> str:
     return os.environ[name]
 
 
-def anthropic_client():
+def anthropic_client() -> Any:
     import anthropic
 
     return anthropic.Anthropic(max_retries=4)  # ANTHROPIC_API_KEY or an `ant auth login` profile
 
 
-def openai_client():
+def openai_client() -> Any:
     import openai
 
     require("OPENAI_API_KEY")  # a missing key is the 503 that names it, not an SDK error
@@ -71,7 +79,9 @@ def require_key(model: str) -> None:
             )
 
 
-def params(model: str, system: str, user: str, schema: dict, max_tokens: int = 16000) -> dict:
+def params(
+    model: str, system: str, user: str, schema: dict[str, Any], max_tokens: int = 16000
+) -> dict[str, Any]:
     """One request; valid for messages.create and as a batch request's params."""
     return {
         "model": model,
@@ -86,7 +96,7 @@ def params(model: str, system: str, user: str, schema: dict, max_tokens: int = 1
     }
 
 
-def read_message(m) -> tuple[str | None, dict]:
+def read_message(m: Any) -> tuple[str | None, dict[str, Any]]:
     """The JSON text, or None on a refusal, a cut-off or no text; and what the reply cost."""
     info = {
         "input_tokens": m.usage.input_tokens,
@@ -111,7 +121,7 @@ def read_message(m) -> tuple[str | None, dict]:
     return text or None, info
 
 
-def call_claude(client, p: dict) -> tuple[str | None, dict]:
+def call_claude(client: Any, p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
     """The real `Call`. Opus carries the server-side refusal fallback; batches cannot."""
     if p["model"].startswith("claude-opus"):
         m = client.beta.messages.create(**p, betas=[FALLBACK_BETA], fallbacks="default")
@@ -120,7 +130,7 @@ def call_claude(client, p: dict) -> tuple[str | None, dict]:
     return read_message(m)
 
 
-def stream_claude(client, p: dict) -> Iterator[str | dict]:
+def stream_claude(client: Any, p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
     """The real `StreamCall`, with the refusal fallback; a rescue continues on the same stream."""
     # a mid-stream fallback continues the declined text and never invalidates it: one answer
     with client.beta.messages.stream(**p, betas=[FALLBACK_BETA], fallbacks="default") as s:
@@ -128,11 +138,11 @@ def stream_claude(client, p: dict) -> Iterator[str | dict]:
         yield read_message(s.get_final_message())[1]
 
 
-def strict_schema(schema: dict) -> dict:
+def strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """A copy OpenAI's strict mode takes: every object closed, every property required (an
     optional field stays nullable through pydantic's anyOf with null)."""
 
-    def walk(x):
+    def walk(x: Any) -> Any:
         if isinstance(x, list):
             return [walk(v) for v in x]
         if not isinstance(x, dict):
@@ -142,10 +152,11 @@ def strict_schema(schema: dict) -> dict:
             x |= {"additionalProperties": False, "required": list(x.get("properties", {}))}
         return x
 
-    return walk(schema)
+    out: dict[str, Any] = walk(schema)
+    return out
 
 
-def openai_request(p: dict) -> dict:
+def openai_request(p: dict[str, Any]) -> dict[str, Any]:
     """The Responses API arguments for an Anthropic-shaped request (`params`, `summary_params`)."""
     r = {
         "model": p["model"],
@@ -169,7 +180,7 @@ def openai_request(p: dict) -> dict:
     return r
 
 
-def read_response(r) -> tuple[str | None, dict]:
+def read_response(r: Any) -> tuple[str | None, dict[str, Any]]:
     """read_message for OpenAI: the outcome in the stop_reason and refusal words callers read."""
     info = {
         "input_tokens": r.usage.input_tokens if r.usage else 0,
@@ -210,7 +221,7 @@ def read_response(r) -> tuple[str | None, dict]:
     return "".join(c.text for c in parts if c.type == "output_text") or None, info
 
 
-def _rejected(p: dict, e) -> dict:
+def _rejected(p: dict[str, Any], e: Any) -> dict[str, Any]:
     """The info of a request OpenAI turned away for policy; any other failure is logged and
     raised as a ModelError."""
     if e.code not in POLICY:
@@ -226,7 +237,7 @@ def _rejected(p: dict, e) -> dict:
     }
 
 
-def _as_asked(p: dict, info: dict) -> dict:
+def _as_asked(p: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
     """info naming the model asked for when a dated snapshot of it answered (gpt-6-luna-2026-11-30),
     so it is priced as that model; any other name (gpt-6-luna-pro) is kept and priced as is."""
     date = info["served_by"].removeprefix(p["model"] + "-")
@@ -235,7 +246,7 @@ def _as_asked(p: dict, info: dict) -> dict:
     return info
 
 
-def call_openai(client, p: dict) -> tuple[str | None, dict]:
+def call_openai(client: Any, p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
     """The `Call` for a gpt- model. OpenAI has no refusal fallback."""
     import openai
 
@@ -247,11 +258,12 @@ def call_openai(client, p: dict) -> tuple[str | None, dict]:
     return text, _as_asked(p, info)
 
 
-def stream_openai(client, p: dict) -> Iterator[str | dict]:
+def stream_openai(client: Any, p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
     """The `StreamCall` for a gpt- model: the text as it comes, then the final response's info."""
     import openai
 
-    final, commentary = None, set()  # the output indexes of commentary messages
+    final: Any = None
+    commentary: set[int] = set()  # the output indexes of commentary messages
     try:
         with client.responses.stream(**openai_request(p)) as s:  # a 400 comes here, before text
             for e in s:
@@ -274,12 +286,15 @@ def stream_openai(client, p: dict) -> Iterator[str | dict]:
     yield _as_asked(p, read_response(final)[1])
 
 
-def _clients(anthropic, openai) -> Callable[[str], object]:
+def _clients(
+    anthropic: Callable[[], Any] | None, openai: Callable[[], Any] | None
+) -> Callable[[str], Any]:
     """provider -> its client, each built on first use and only once; a None factory is this
     module's own, looked up then."""
-    built, lock = {}, threading.Lock()
+    built: dict[str, Any] = {}
+    lock = threading.Lock()
 
-    def client(name: str):
+    def client(name: str) -> Any:
         with lock:
             if name not in built:
                 make = (
@@ -293,29 +308,33 @@ def _clients(anthropic, openai) -> Callable[[str], object]:
     return client
 
 
-def make_call(anthropic=None, openai=None) -> Call:
+def make_call(
+    anthropic: Callable[[], Any] | None = None, openai: Callable[[], Any] | None = None
+) -> Call:
     """The `Call` for any model: Claude's or OpenAI's by its name."""
     client = _clients(anthropic, openai)
 
-    def call(p: dict) -> tuple[str | None, dict]:
+    def call(p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
         name = provider(p["model"])
         return (call_claude if name == "anthropic" else call_openai)(client(name), p)
 
     return call
 
 
-def make_stream_call(anthropic=None, openai=None) -> StreamCall:
+def make_stream_call(
+    anthropic: Callable[[], Any] | None = None, openai: Callable[[], Any] | None = None
+) -> StreamCall:
     """The `StreamCall` for any model: Claude's or OpenAI's by its name."""
     client = _clients(anthropic, openai)
 
-    def stream_call(p: dict) -> Iterator[str | dict]:
+    def stream_call(p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
         name = provider(p["model"])
         return (stream_claude if name == "anthropic" else stream_openai)(client(name), p)
 
     return stream_call
 
 
-def cost(model: str, info: dict, batch: bool = False) -> float:
+def cost(model: str, info: dict[str, Any], batch: bool = False) -> float:
     """Each attempt at its own model's price: a declined attempt is still billed for its input."""
     attempts = info.get("attempts") or [
         (info.get("served_by"), info["input_tokens"], info["output_tokens"])
@@ -324,7 +343,7 @@ def cost(model: str, info: dict, batch: bool = False) -> float:
     for served, tin, tout in attempts:
         pin, pout = PRICE[model] if not served else PRICE.get(served) or _dearest(served)
         usd += tin * pin + tout * pout
-    return (usd / 1e6 + info.get("searches", 0) * WEB_SEARCH_USD) * (0.5 if batch else 1)
+    return float((usd / 1e6 + info.get("searches", 0) * WEB_SEARCH_USD) * (0.5 if batch else 1))
 
 
 def _dearest(served: str) -> tuple[float, float]:
@@ -335,5 +354,5 @@ def _dearest(served: str) -> tuple[float, float]:
     return max(p for p, _ in PRICE.values()), max(p for _, p in PRICE.values())
 
 
-def schema_of(model_cls) -> dict:
+def schema_of(model_cls: type[BaseModel]) -> dict[str, Any]:
     return model_cls.model_json_schema()

@@ -4,6 +4,7 @@ it."""
 import hashlib
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from pymongo.errors import DuplicateKeyError
 
@@ -24,7 +25,7 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def get(db: Db, key: Key) -> dict | None:
+def get(db: Db, key: Key) -> dict[str, Any] | None:
     r = db.decisions.find_one(asdict(key))
     return (
         None
@@ -34,7 +35,9 @@ def get(db: Db, key: Key) -> dict | None:
 
 
 def put_many(
-    db: Db, rows: list[tuple[Key, dict, float | None, float | None]], replace: bool = False
+    db: Db,
+    rows: list[tuple[Key, dict[str, Any], float | None, float | None]],
+    replace: bool = False,
 ) -> int:
     """Store answers; the first answer to a key stands, except that an answer replaces a refusal,
     and with `replace` (a fresh ask) an answer replaces any stored one. A refusal replaces
@@ -57,7 +60,7 @@ def put_many(
 def put(
     db: Db,
     key: Key,
-    response: dict,
+    response: dict[str, Any],
     latency_s: float | None,
     cost_usd: float | None,
     replace: bool = False,
@@ -65,9 +68,12 @@ def put(
     put_many(db, [(key, response, latency_s, cost_usd)], replace)
 
 
-def record(db: Db, rows: list[tuple[Key, dict | None, float, float | None, str]]) -> None:
+def record(
+    db: Db, rows: list[tuple[Key, dict[str, Any] | None, float | None, float | None, str]]
+) -> None:
     """One `calls` record per paid call (key, info, cost, latency, outcome), whatever the
-    outcome: answer, refused, cut_off, malformed or error. Call it before put_many: a crash
+    outcome: answer, refused, cut_off, malformed or error; a cost the service did not give is
+    None. Call it before put_many: a crash
     between the two leaves a recorded call and no answer, which is asked again, as a failed call
     is."""
     now = datetime.now(UTC).isoformat()
@@ -82,7 +88,7 @@ def record(db: Db, rows: list[tuple[Key, dict | None, float, float | None, str]]
         )
 
 
-def costs(db: Db, keys: list[Key], since: str) -> dict:
+def costs(db: Db, keys: list[Key], since: str) -> dict[str, Any]:
     """What this ask paid: every call recorded for `keys` at or after `since`, answered or not,
     in all and by the model that served it (a fallback included); and what the stored answers
     for `keys` cost in all. `model` is the model asked, None when there are no keys; `cached_at`
@@ -92,7 +98,7 @@ def costs(db: Db, keys: list[Key], since: str) -> dict:
     # abandoned one is still finishing pays again for the verdicts in flight (at most
     # CLAUDE_WORKERS of them), and the first stored answer stands; a registry of in-flight
     # verdict keys that a second ask waits on is the upgrade.
-    served: dict[str, list] = {}  # served model -> [usd, calls]
+    served: dict[str, list[Any]] = {}  # served model -> [usd, calls]
     for k in keys:
         calls = db.calls.find(
             asdict(k) | {"created_at": {"$gte": since}}, {"served_by": 1, "cost_usd": 1}
