@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import httpx
 import structlog
@@ -56,7 +57,7 @@ STRATA = ("oa", "pmc_not_oa", "no_pmc")
 _log = structlog.get_logger(__name__)
 
 
-def log(*a) -> None:
+def log(*a: object) -> None:
     _log.info(" ".join(map(str, a)))
 
 
@@ -83,7 +84,7 @@ def sample_roster(
     }
 
 
-def _records(raw: Path) -> dict[int, dict]:
+def _records(raw: Path) -> dict[int, dict[str, Any]]:
     """Every record in every efetch batch on disk, by PMID."""
     return {
         r["pmid"]: r
@@ -92,13 +93,16 @@ def _records(raw: Path) -> dict[int, dict]:
     }
 
 
-def _roster(raw: Path = RAW) -> dict:
+def _roster(raw: Path = RAW) -> dict[str, Any]:
     full = raw / "roster-full.json.gz"
     path = full if full.exists() else raw / "roster.json.gz"
-    return json.loads(gzip.decompress(path.read_bytes()))
+    roster: dict[str, Any] = json.loads(gzip.decompress(path.read_bytes()))
+    return roster
 
 
-def _hit_rates(raw: Path, sample: dict, records: dict) -> dict:
+def _hit_rates(
+    raw: Path, sample: dict[str, Any], records: dict[int, dict[str, Any]]
+) -> dict[str, Any]:
     out = {}
     for k in STRATA:
         pmcids = [records[i]["pmcid"] for i in sample[k] if i in records and records[i]["pmcid"]]
@@ -140,7 +144,7 @@ def harvest(
     n_abs: int = 400,
     seed: int = 20261204,
     everything: bool = False,
-) -> dict:
+) -> dict[str, Any]:
     """Roster, PubMed records, then bucket files. Nothing on disk is fetched again."""
     before = _size(raw)
     path = raw / ("roster-full.json.gz" if everything else "roster.json.gz")
@@ -202,9 +206,11 @@ def harvest(
     }
 
 
-def build(raw: Path, root: Path, db: Db) -> dict:
+def build(raw: Path, root: Path, db: Db) -> dict[str, Any]:
     """Paper folders from the raw files, then the database's papers. Deletes no folder."""
-    fulltext, abstract_only, failures = set(), set(), set()
+    fulltext: set[str] = set()
+    abstract_only: set[str] = set()
+    failures: set[str] = set()
     for rec in _records(raw).values():
         art = blocks = None
         if rec["pmcid"]:
@@ -229,7 +235,7 @@ def build(raw: Path, root: Path, db: Db) -> dict:
     }
 
 
-def index(db: Db, root: Path = PAPERS) -> dict:
+def index(db: Db, root: Path = PAPERS) -> dict[str, Any]:
     from qdrant_client import QdrantClient
 
     from doculib.index import ensure_collection, index_passages, load_models, prune
@@ -252,7 +258,9 @@ def index(db: Db, root: Path = PAPERS) -> dict:
     return out
 
 
-def project(per: dict, counts: dict, fixed_bytes: int, budget_gb: float = DISK_BUDGET_GB) -> dict:
+def project(
+    per: dict[str, Any], counts: dict[str, Any], fixed_bytes: int, budget_gb: float = DISK_BUDGET_GB
+) -> dict[str, Any]:
     """Scale the pilot's per-paper measurements (bytes) to the enumerated totals."""
     n_ft = counts["oa"] * per["hit_oa"] + (counts["pmc"] - counts["oa"]) * per["hit_pmc_not_oa"]
     n_abs = counts["all"] - n_ft
@@ -279,12 +287,12 @@ def project(per: dict, counts: dict, fixed_bytes: int, budget_gb: float = DISK_B
     }
 
 
-def _pct(xs: list, q: float):
+def _pct(xs: list[Any], q: float) -> Any:
     s = sorted(xs)
     return s[round(q * (len(s) - 1))] if s else 0
 
 
-def _table(head: list, rows: list) -> str:
+def _table(head: list[Any], rows: list[Any]) -> str:
     out = ["| " + " | ".join(map(str, head)) + " |", "|" + "---|" * len(head)]
     return "\n".join(out + ["| " + " | ".join(map(str, r)) + " |" for r in rows])
 
@@ -361,8 +369,11 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
     batch_files = list((RAW / "pubmed").glob("*.xml.gz"))
     raw_pubmed = sum(map(_alloc, batch_files)) / max(len(records), 1)
-    per_kind = defaultdict(lambda: defaultdict(list))
-    suspects, lines_seen, examples = 0, 0, []
+    per_kind: defaultdict[str, defaultdict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    suspects, lines_seen = 0, 0
+    examples: list[str] = []
     for d in docs:
         kind = "fulltext" if d["source"] == "pmc" else "abstract_only"
         lines = read_lines(d["id"], 1, d["n_lines"], PAPERS)
@@ -450,7 +461,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     st = next(db.papers.aggregate([{"$collStats": {"storageStats": {}}}]))["storageStats"]
     mongo_bytes = st["storageSize"] + st["totalIndexSize"]
     dense, sparse = load_models()
-    times = {20: [], 120: []}
+    times: dict[int, list[float]] = {20: [], 120: []}
     for limit, ms in times.items():
         for q in QUERIES:
             for _ in range(3):

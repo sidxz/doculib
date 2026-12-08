@@ -11,7 +11,9 @@ import json
 import shutil
 import sqlite3
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from pymongo import ReplaceOne
 from pymongo.collection import Collection
@@ -51,12 +53,14 @@ _NOT_UP = {"passage_id": {"$not": {"$regex": "^UP"}}}  # SQLite never held an up
 PROBE = "probe"  # a viewer who owns nothing
 
 
-def _decision(row: tuple) -> dict:
+def _decision(row: tuple[Any, ...]) -> dict[str, Any]:
     return dict(zip(_DECISION, row, strict=True)) | {"response": json.loads(row[6])}
 
 
 # SQLite table and Mongo collection: (its rows, one row as a record, how to find that record)
-TABLES = {
+Doc = dict[str, Any]
+# table -> (its rows' query, a row as a document, the document's unique key)
+TABLES: dict[str, tuple[str, Callable[[Any], Doc], Callable[[Doc], Doc]]] = {
     "decisions": (
         f"SELECT {', '.join(_DECISION)} FROM decisions",  # noqa: S608 - the names are this module's constants
         _decision,
@@ -75,7 +79,7 @@ TABLES = {
 }
 
 
-def _insert_new(coll: Collection, docs: list[dict]) -> None:
+def _insert_new(coll: Collection[dict[str, Any]], docs: list[dict[str, Any]]) -> None:
     """`docs` inserted, unordered; one already there (by its unique key) is skipped."""
     if not docs:
         return
@@ -89,7 +93,7 @@ def _insert_new(coll: Collection, docs: list[dict]) -> None:
             ) from None
 
 
-def _report(rows: list[tuple[str, object, object]]) -> bool:
+def _report(rows: Sequence[tuple[str, object, object]]) -> bool:
     """A table of (what, expected, found); True if every row is as expected."""
     w = max(len(r[0]) for r in rows)
     print(f"{'':<{w}}  {'expected':>10}  {'found':>10}")
@@ -146,7 +150,7 @@ def _is_pdf(pid: str, root: Path) -> bool:
     return (paper_dir(pid, root) / "meta.json").exists() and read_meta(pid, root)["source"] == "pdf"
 
 
-def _carried(con: sqlite3.Connection, old: str, new: str, root: Path) -> list[dict]:
+def _carried(con: sqlite3.Connection, old: str, new: str, root: Path) -> list[dict[str, Any]]:
     """The decisions on paper `old`'s passages that hold for copy `new`, under its passage ids:
     those on a passage of the copy, made on the text it holds. claude, jev and gate key a
     decision on its passage's sha (the same lines, the same text); reread on the whole paper's,
@@ -248,7 +252,8 @@ def papers(con: sqlite3.Connection, db: Db, data: Path) -> bool:
 
 
 def _id_map(data: Path) -> dict[str, str]:
-    return json.loads((data / "migration" / "id-map.json").read_text())
+    id_map: dict[str, str] = json.loads((data / "migration" / "id-map.json").read_text())
+    return id_map
 
 
 def qdrant(db: Db, data: Path, client: QdrantClient, index_one: Indexer) -> bool:

@@ -5,6 +5,7 @@ import argparse
 import json
 from contextlib import closing
 from pathlib import Path
+from typing import Any, NoReturn
 
 import httpx
 
@@ -37,7 +38,7 @@ class Blocked(Exception):
     """Raised by the stubs that stand in for a model call or Jev: replay reads only the cache."""
 
 
-def _blocked(*_a, **_k):
+def _blocked(*_a: object, **_k: object) -> NoReturn:
     raise Blocked("replay reads only the cache")
 
 
@@ -57,7 +58,7 @@ def stored_texts(db: Db) -> list[tuple[str, str]]:
     return list(out)
 
 
-def normalize(body: dict) -> dict:
+def normalize(body: dict[str, Any]) -> dict[str, Any]:
     """A /claims/support body without what differs between two asks, each item cut to what a
     store must reproduce."""
     out = {k: v for k, v in body.items() if k not in VOLATILE}
@@ -125,19 +126,19 @@ def _blocked_http() -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(_blocked))
 
 
-def _load(path: Path) -> dict[tuple, dict]:
+def _load(path: Path) -> dict[tuple[Any, ...], dict[str, Any]]:
     rows = (json.loads(line) for line in path.read_text().splitlines() if line.strip())
     return {(r["text"], r["claim_model"], r["judge_model"], r["reread"]): r for r in rows}
 
 
-def _mapped(line: dict, id_map: dict[str, str]) -> dict:
+def _mapped(line: dict[str, Any], id_map: dict[str, str]) -> dict[str, Any]:
     """The answer with every passage and paper id of the first run renamed through `id_map`."""
 
     def pid(x: str) -> str:
         head, sep, tail = x.partition(":")
         return id_map.get(x) or id_map.get(head, head) + sep + tail
 
-    a = json.loads(json.dumps(line.get("answer") or {}))
+    a: dict[str, Any] = json.loads(json.dumps(line.get("answer") or {}))
     for name in LISTS:
         for i in a.get(name, []):
             i["passage_id"] = pid(i["passage_id"])
@@ -145,7 +146,7 @@ def _mapped(line: dict, id_map: dict[str, str]) -> dict:
     return a
 
 
-def _ids(answer: dict, name: str) -> list[str]:
+def _ids(answer: dict[str, Any], name: str) -> list[str]:
     return [i["passage_id"] for i in answer.get(name, [])]
 
 

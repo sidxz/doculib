@@ -12,11 +12,13 @@ import os
 import random
 import time
 from collections import Counter
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from statistics import mean, median
+from typing import Any
 
 import httpx
 
@@ -31,7 +33,7 @@ from doculib.config import (
     REFERENCE_MODEL,
 )
 from doculib.db import Db, connect
-from doculib.decisions import get, put_many, sha
+from doculib.decisions import Key, get, put_many, sha
 from doculib.jev import JEV_PROMPT_SHA, jev_all, jev_key, normalize
 from doculib.llm import (
     Call,
@@ -77,22 +79,22 @@ class ExperimentError(Exception):
     pass
 
 
-def load_run(path: Path = RUN) -> dict:
+def load_run(path: Path = RUN) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.exists() else {"claims": [], "batches": {}}
 
 
-def save_run(run: dict, path: Path = RUN) -> None:
+def save_run(run: dict[str, Any], path: Path = RUN) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(run, indent=1))
     os.replace(tmp, path)
 
 
-def claim_of(run: dict, i: int) -> Claim:
+def claim_of(run: dict[str, Any], i: int) -> Claim:
     return Claim.model_validate(run["claims"][i]["claim"])
 
 
-def _claim_indices(run: dict, claim_ids: list[str] | None = None) -> list[int]:
+def _claim_indices(run: dict[str, Any], claim_ids: list[str] | None = None) -> list[int]:
     return [
         i
         for i, c in enumerate(run["claims"])
@@ -100,7 +102,7 @@ def _claim_indices(run: dict, claim_ids: list[str] | None = None) -> list[int]:
     ]
 
 
-def frozen(run: dict, i: int, db: Db, root: Path = PAPERS) -> list[Candidate]:
+def frozen(run: dict[str, Any], i: int, db: Db, root: Path = PAPERS) -> list[Candidate]:
     """Claim i's frozen hits, through the guard, keeping only passages whose text is unchanged."""
     hits = run["claims"][i].get("hits", [])
     want = {h["passage_id"]: h["sha"] for h in hits}
@@ -113,8 +115,8 @@ def custom_id(claim_sha_: str, cand: Candidate) -> str:
 
 
 def requests_for(
-    run: dict, model: str, db: Db, claim_ids: list[str] | None = None, root: Path = PAPERS
-) -> list[tuple[str, dict]]:
+    run: dict[str, Any], model: str, db: Db, claim_ids: list[str] | None = None, root: Path = PAPERS
+) -> list[tuple[str, dict[str, Any]]]:
     """(custom_id, params) for every frozen passage with no stored verdict or refusal."""
     out = []
     for i in _claim_indices(run, claim_ids):
@@ -125,7 +127,7 @@ def requests_for(
     return out
 
 
-def _sum(xs) -> float:
+def _sum(xs: Iterable[float | None]) -> float:
     """The numbers' sum, a None counted as nothing; 0.0 when there are none."""
     return sum((x for x in xs if x is not None), 0.0)
 
@@ -152,7 +154,7 @@ def estimate(db: Db, model: str, n: int) -> float:
     return n * cost(model, {"input_tokens": tin, "output_tokens": tout}, batch=True)
 
 
-def spent(db: Db, run: dict) -> float:
+def spent(db: Db, run: dict[str, Any]) -> float:
     """Every decision on the run's claims, the claim parses included."""
     shas = [c["claim_sha"] for c in run["claims"] if "claim_sha" in c]
     shas += [sha(" ".join(c["text"].split())) for c in run["claims"]]
@@ -162,14 +164,14 @@ def spent(db: Db, run: dict) -> float:
 
 
 def submit(
-    run: dict,
+    run: dict[str, Any],
     model: str,
     db: Db,
-    batches,
+    batches: Any,
     claim_ids: list[str] | None = None,
     dry_run: bool = False,
     root: Path = PAPERS,
-) -> dict:
+) -> dict[str, Any]:
     if any(not b["collected"] for b in run["batches"].get(model, [])):
         raise ExperimentError(f"a {model} batch is uncollected; collect it first")
     reqs = requests_for(run, model, db, claim_ids, root)
@@ -201,20 +203,20 @@ def submit(
     return summary | {"batch": b.id}
 
 
-def batches_client(client):
+def batches_client(client: Any) -> Any:
     """The batches endpoint with retries off: a retried create would run the batch twice."""
     return client.with_options(max_retries=0).messages.batches
 
 
 def collect(
-    run: dict,
+    run: dict[str, Any],
     model: str,
     db: Db,
-    batches,
+    batches: Any,
     wait: bool = False,
     poll_s: int = 60,
     root: Path = PAPERS,
-) -> dict:
+) -> dict[str, Any]:
     """Store each ended batch's answers and refusals under the live path's keys."""
     counts = Counter(answered=0, refused=0, failed=0, changed=0, pending=0)
     todo = [b for b in run["batches"].get(model, []) if not b["collected"]]
@@ -237,7 +239,8 @@ def collect(
         if status != "ended":
             counts["pending"] += 1
             continue
-        rows, bc = [], Counter(answered=0, refused=0, failed=0, changed=0)
+        rows: list[tuple[Key, dict[str, Any], float | None, float | None]] = []
+        bc = Counter(answered=0, refused=0, failed=0, changed=0)
         for r in batches.results(b["id"]):
             if (hit := index.get(r.custom_id)) is None:
                 bc["changed"] += 1  # the passage is gone or its text changed since submit
@@ -267,7 +270,9 @@ def collect(
     return dict(counts)
 
 
-def reask(run: dict, model: str, db: Db, call: Call, root: Path = PAPERS) -> dict:
+def reask(
+    run: dict[str, Any], model: str, db: Db, call: Call, root: Path = PAPERS
+) -> dict[str, Any]:
     """Ask every stored refusal again in real time (Opus with the fallback)."""
     asked = answered = 0
     for i in _claim_indices(run):
@@ -285,14 +290,14 @@ def reask(run: dict, model: str, db: Db, call: Call, root: Path = PAPERS) -> dic
 
 
 def judge_model(
-    run: dict,
+    run: dict[str, Any],
     model: str,
     db: Db,
     call: Call,
     claims: list[str] | None = None,
     max_usd: float = 10.0,
     root: Path = PAPERS,
-) -> dict:
+) -> dict[str, Any]:
     """Real-time verdicts from `model` on every frozen passage it has none for, claim by claim,
     stopping before the next claim once its calls since the start have cost `max_usd`."""
     since, out, stopped = datetime.now(UTC).isoformat(), {}, False
@@ -325,7 +330,9 @@ def judge_model(
     return {"claims": out, "spent_usd": total, "stopped_at_cap": stopped}
 
 
-def _verdict_summary(db, claim: Claim, cands: list[Candidate], model: str, res: dict) -> dict:
+def _verdict_summary(
+    db: Db, claim: Claim, cands: list[Candidate], model: str, res: dict[str, Any]
+) -> dict[str, Any]:
     usage = [
         r["response"]["usage"]
         for c in cands
@@ -349,10 +356,10 @@ def preflight(
     http: httpx.Client,
     call: Call,
     search_fn: Search,
-    models_client,
+    models_client: Any,
     n: int = 50,
     root: Path = PAPERS,
-) -> dict:
+) -> dict[str, Any]:
     """Credentials, then the real paths on 50 candidates of the DnaN question, both models."""
     import anthropic
 
@@ -384,14 +391,14 @@ def preflight(
 
 
 def prepare(
-    specs: list[dict],
-    run: dict,
+    specs: list[dict[str, Any]],
+    run: dict[str, Any],
     db: Db,
     http: httpx.Client,
     call: Call,
     search_fn: Search,
     root: Path = PAPERS,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Type, search and freeze each claim, then ask Jev about every candidate."""
     if any(run["batches"].values()):
         raise ExperimentError("run.json has batches; its candidates are frozen")
@@ -458,7 +465,7 @@ class Row:
 
 
 def _bucket(
-    db, model: str, cs: str, c: Candidate, organism_named: bool = True
+    db: Db, model: str, cs: str, c: Candidate, organism_named: bool = True
 ) -> tuple[str | None, tuple[int, ...], str | None]:
     hit = get(db, verdict_key(model, cs, c))
     if hit is None:
@@ -471,7 +478,7 @@ def _bucket(
 
 
 def rows_from(
-    run: dict,
+    run: dict[str, Any],
     db: Db,
     root: Path = PAPERS,
     candidate: str = CANDIDATE_MODEL,
@@ -532,7 +539,7 @@ def thresholds(rows: list[Row]) -> list[float]:
     return sorted({0.0} | {r.relevant for r in rows if r.relevant is not None})
 
 
-def at(rows: list[Row], t: float) -> dict:
+def at(rows: list[Row], t: float) -> dict[str, Any]:
     kept = [r for r in rows if r.ref_bucket in KEPT]
     near = [r for r in kept if r.ref_bucket == "near_misses"]
     neutral = [r for r in rows if r.ref_bucket == "neutral"]
@@ -570,7 +577,7 @@ def choose(rows: list[Row]) -> float | None:
     return t if t is not None and at(rows, t)["passes"] else None
 
 
-def held_out(rows: list[Row]) -> dict:
+def held_out(rows: list[Row]) -> dict[str, Any]:
     """Each claim scored at the threshold chosen on the others: the estimate for new claims."""
     if len({r.claim_id for r in rows}) < 2:
         return {
@@ -604,7 +611,7 @@ def held_out(rows: list[Row]) -> dict:
 BANDS = ((0.0, 0.1), (0.1, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 0.9), (0.9, 1.01))
 
 
-def bands(rows: list[Row]) -> list[dict]:
+def bands(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     for lo, hi in BANDS:
         rs = [r for r in rows if r.relevant is not None and lo <= r.relevant < hi]
@@ -638,7 +645,7 @@ def handcheck_sample(rows: list[Row], n: int = 40, seed: int = 0) -> list[tuple[
     ]
     taken = {(r.claim_id, r.passage_id) for r, _ in picked}
 
-    def draw(pred, m: int, why: str) -> int:
+    def draw(pred: Callable[[Row], bool], m: int, why: str) -> int:
         pool = sorted(
             (r for r in rows if pred(r) and (r.claim_id, r.passage_id) not in taken),
             key=lambda r: (r.claim_id, r.passage_id),
@@ -650,7 +657,7 @@ def handcheck_sample(rows: list[Row], n: int = 40, seed: int = 0) -> list[tuple[
 
     short = 0
     for b in KEPT:
-        short += k - draw(lambda r, b=b: r.ref_bucket == b, k, b)
+        short += k - draw(lambda r: r.ref_bucket == b, k, b)  # noqa: B023 - draw runs it now
     got = draw(
         lambda r: r.ref_bucket == "neutral" and (r.relevant or 0) >= 0.5,
         k,
@@ -694,7 +701,11 @@ HANDCHECK_COLUMNS = [
 
 
 def write_handcheck(
-    sample: list[tuple[Row, str]], run: dict, db: Db, path: Path = HANDCHECK, root: Path = PAPERS
+    sample: list[tuple[Row, str]],
+    run: dict[str, Any],
+    db: Db,
+    path: Path = HANDCHECK,
+    root: Path = PAPERS,
 ) -> int:
     """`agree` is y when the bucket is right; correct_bucket and comment where it is not."""
     by_id = {c["id"]: i for i, c in enumerate(run["claims"])}
@@ -709,7 +720,10 @@ def write_handcheck(
             run["claims"][i]["claim_sha"],
             claim_of(run, i),
         )
-        rec = read_record(get(db, verdict_key(REFERENCE_MODEL, cs, c))["response"])
+        hit = get(db, verdict_key(REFERENCE_MODEL, cs, c))
+        assert hit is not None, "the reference answered every passage sampled"
+        rec = read_record(hit["response"])
+        assert isinstance(rec, Checked), "a sampled passage is one the reference kept"
         v, r = rec.verdict, route(rec.verdict)
         out.append(
             {
@@ -754,7 +768,7 @@ NO = {"n", "no", "no.", "disagree", "0", "false"}
 LOST_WHY = "kept by the reference"
 
 
-def handcheck_result(path: Path, want: str) -> dict:
+def handcheck_result(path: Path, want: str) -> dict[str, Any]:
     """usable: this reference's rows, at least 30 answered, at most one disagreement in ten.
 
     The rows sampled because Jev would drop them are counted apart: they ask whether the
@@ -773,7 +787,7 @@ def handcheck_result(path: Path, want: str) -> dict:
     with path.open(newline="", encoding="utf-8-sig") as f:  # Excel writes a byte-order mark
         rows = list(csv.DictReader(f))
 
-    def tally(rs):
+    def tally(rs: list[dict[str, str]]) -> tuple[int, int]:
         answers = [(r.get("agree") or "").strip().lower() for r in rs]
         return sum(a in YES for a in answers), sum(a in NO for a in answers)
 
@@ -808,13 +822,13 @@ def _pct(xs: list[float], q: float) -> float | None:
 
 
 def latency(
-    run: dict, db: Db, rows: list[Row], call: Call, claims: int = 3, root: Path = PAPERS
-) -> dict:
+    run: dict[str, Any], db: Db, rows: list[Row], call: Call, claims: int = 3, root: Path = PAPERS
+) -> dict[str, Any]:
     """Live, uncached verdicts on the passages that survive the chosen threshold."""
     ex = excluded(rows)
     t = choose([r for r in rows if r.claim_id not in ex])
     relevant = {(r.claim_id, r.passage_id): r.relevant for r in rows}
-    out: dict = {"threshold": t, "claims": {}}
+    out: dict[str, Any] = {"threshold": t, "claims": {}}
     for i in [i for i in _claim_indices(run) if run["claims"][i]["id"] not in ex][:claims]:
         cid, claim = run["claims"][i]["id"], claim_of(run, i)
         survivors = [
@@ -826,7 +840,9 @@ def latency(
         for m in MODELS:
             calls: list[tuple[float, float]] = []
 
-            def timed(p, calls=calls):
+            def timed(
+                p: dict[str, Any], calls: list[tuple[float, float]] = calls
+            ) -> tuple[str | None, dict[str, Any]]:
                 t0 = time.perf_counter()
                 res = call(p)
                 calls.append((time.perf_counter() - t0, cost(p["model"], res[1])))
@@ -839,7 +855,7 @@ def latency(
                 "n": len(survivors),
                 "wall_s": round(time.perf_counter() - t0, 2),
                 "call_median_s": round(median(secs), 2) if secs else None,
-                "call_p90_s": round(_pct(secs, 0.9), 2) if secs else None,
+                "call_p90_s": round(_pct(secs, 0.9) or 0.0, 2) if secs else None,
                 "cost_usd": round(sum(u for _, u in calls), 4),
             }
     return out
@@ -848,7 +864,7 @@ def latency(
 # --- the report ---
 
 
-def _in(run: dict, skip=()) -> dict:
+def _in(run: dict[str, Any], skip: Collection[str] = ()) -> dict[str, Any]:
     """The filter that keeps the run's claims, but those in `skip`."""
     return {
         "claim_sha": {
@@ -865,8 +881,8 @@ BY_KEY = [
 ]
 
 
-def _table(head: list[str], rows: list[list]) -> list[str]:
-    def fmt(x):
+def _table(head: list[str], rows: list[list[Any]]) -> list[str]:
+    def fmt(x: object) -> str:
         return f"{x:.3f}" if isinstance(x, float) else str(x)
 
     return (
@@ -897,7 +913,9 @@ def agreement(rows: list[Row]) -> tuple[list[Row], float, float | None]:
     )
 
 
-def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) -> str:
+def report_md(
+    rows: list[Row], run: dict[str, Any], db: Db, hc: dict[str, Any], lat: dict[str, Any] | None
+) -> str:
     ex = excluded(rows)
     scored = [r for r in rows if r.claim_id not in ex]
     t, lh, ho = choose(scored), lowest_half(scored), held_out(scored)
@@ -1152,7 +1170,7 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
             f" non-neutral verdicts with no valid line {no_line or 0}"
         )
     md.append(f"- Jev failed: {sum(c.get('jev_failed', 0) for c in run['claims'])}")
-    groups: dict[tuple[str, str], list] = {}
+    groups: dict[tuple[str, str], list[Any]] = {}
     for d in db.decisions.find(
         {"$or": [where, {"stage": "claim"}]}, {"stage": 1, "model": 1, "cost_usd": 1}
     ):
@@ -1172,7 +1190,7 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
     return "\n".join(md)
 
 
-def _figures(rows: list[Row]) -> list:
+def _figures(rows: list[Row]) -> list[Any]:
     both, agree, overlap = agreement(rows)
     kept = [r for r in rows if r.ref_bucket in KEPT]
     same = sum(r.cand_bucket == r.ref_bucket for r in kept)
@@ -1199,7 +1217,9 @@ FIGURES = [
 ]
 
 
-def compare(run: dict, db: Db, model: str, lat: dict | None = None, root: Path = PAPERS) -> str:
+def compare(
+    run: dict[str, Any], db: Db, model: str, lat: dict[str, Any] | None = None, root: Path = PAPERS
+) -> str:
     """`model` and Haiku as judges against the stored reference on the experiment's scored
     claims, under today's routing; reads only what is stored."""
     by = {
@@ -1353,6 +1373,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     client = anthropic_client()
     call = partial(call_claude, client)
+    out: Any  # each command's own result
     if a.cmd == "latency":
         out = latency(run, db, rows_from(run, db), call, a.claims)
         LATENCY.write_text(json.dumps(out, indent=1))
