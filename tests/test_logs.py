@@ -30,18 +30,18 @@ def test_stdlib_logger_comes_out_as_json(capsys):
 
 def test_an_ask_logs_one_line_with_its_cost(claims_app, capsys):
     configure()
-    assert TestClient(claims_app()).post("/claims/support", json=ASK).status_code == 200
+    assert TestClient(claims_app()).post("/v1/claims/support", json=ASK).status_code == 200
     [r] = [r for r in records(capsys) if r["event"] == "ask"]
     assert r["claim_sha"] == claim_sha(CLAIM) and "usd" in r and r["request_id"]
-    assert (r["path"], r["viewer"]) == ("/claims/support", "local")
+    assert (r["path"], r["viewer"]) == ("/v1/claims/support", "local")
 
 
 def test_no_text_in_the_logs(claims_app, tiny_corpus, capsys):
     configure()
     c = TestClient(claims_app())
-    c.post("/claims/support", json=ASK)
-    c.post("/claims/support/stream", json=ASK)
-    assert c.get("/papers/PMID111").status_code == 200
+    c.post("/v1/claims/support", json=ASK)
+    c.post("/v1/claims/support/stream", json=ASK)
+    assert c.get("/v1/papers/PMID111").status_code == 200
     out = capsys.readouterr().err
     assert out and ASK["claim"] not in out and CLAIM.claim not in out
     lines = (tiny_corpus[0] / "PMID111" / "content.lines").read_text().splitlines()
@@ -55,7 +55,7 @@ def test_a_503_logs_its_cause(claims_app, capsys):
         raise UnexpectedResponse(404, "Not Found", b"", httpx.Headers())
 
     assert (
-        TestClient(claims_app(search_fn=search)).post("/claims/support", json=ASK).status_code
+        TestClient(claims_app(search_fn=search)).post("/v1/claims/support", json=ASK).status_code
         == 503
     )
     [r] = [r for r in records(capsys) if r["event"] == "request failed"]
@@ -68,7 +68,7 @@ SECRET = "SECRETTEXT"
 def test_the_access_log_does_not_carry_a_query(capsys):
     configure()
     logging.getLogger("uvicorn.access").info(
-        '%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", f"/search?q={SECRET}", "1.1", 200
+        '%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", f"/v1/search?q={SECRET}", "1.1", 200
     )
     assert SECRET not in capsys.readouterr().err
 

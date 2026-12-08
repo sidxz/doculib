@@ -66,7 +66,7 @@ def run(db, fake, req=REQ) -> list:
 
 
 def lines(app, body) -> list[dict]:
-    r = TestClient(app).post("/claims/summarize", json=body)
+    r = TestClient(app).post("/v1/claims/summarize", json=body)
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
     return [json.loads(x) for x in r.text.splitlines()]
 
@@ -210,7 +210,7 @@ def test_bad_requests_are_rejected_before_any_call(claims_app):
         [SOURCE | {"title": "x" * 1001}],
         [SOURCE | {"journal": "x" * 301}],
     ):
-        assert c.post("/claims/summarize", json=REQ | {"sources": sources}).status_code == 422
+        assert c.post("/v1/claims/summarize", json=REQ | {"sources": sources}).status_code == 422
     assert fake.calls == []
 
 
@@ -334,7 +334,7 @@ def test_the_endpoint_sends_the_label_as_its_own_line(claims_app):
 
 def asked_run(claims_app, tiny_corpus) -> dict:
     """A finished run of an ask over tiny_corpus, as it is stored."""
-    TestClient(claims_app()).post("/claims/support/stream", json={"claim": REQ["claim"]})
+    TestClient(claims_app()).post("/v1/claims/support/stream", json={"claim": REQ["claim"]})
     return tiny_corpus[1].runs.find_one()
 
 

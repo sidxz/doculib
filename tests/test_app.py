@@ -5,10 +5,11 @@ import threading
 from functools import partial
 
 import httpx
-from conftest import SIGNIN_SITE, TEST, FakeClaude, answer, mongo_db
+from conftest import ROOT_PATHS, SIGNIN_SITE, TEST, FakeClaude, answer, mongo_db, served
 from fastapi.testclient import TestClient
 
 from doculib import runs
+from doculib.web import orcid
 from doculib.web.answers import SupportRequest
 from doculib.web.app import create_app
 from doculib.web.deps import get_db, get_search
@@ -20,7 +21,7 @@ def test_the_page_and_signed_out_me_answer_with_mongo_down():
     down = TEST.model_copy(update={"mongo_url": "mongodb://127.0.0.1:1"})
     with TestClient(create_app(settings=down, site=SIGNIN_SITE)) as c:  # the lifespan runs too
         assert c.get("/").status_code == 200
-        assert c.get("/me").json()["orcid"] is None
+        assert c.get("/v1/me").json()["orcid"] is None
         assert c.get("/health").status_code == 503
 
 
@@ -55,12 +56,25 @@ def test_a_provider_can_be_overridden(tmp_path):
     app = create_app(TEST, Site())
     app.dependency_overrides[get_search] = lambda: lambda q, e, n, v: []
     app.dependency_overrides[get_db] = lambda: mongo_db(tmp_path)
-    assert TestClient(app).get("/search", params={"q": "x"}).json()["results"] == []
+    assert TestClient(app).get("/v1/search", params={"q": "x"}).json()["results"] == []
 
 
 def test_a_route_a_flag_turns_off_is_neither_served_nor_described():
     app = create_app(TEST, Site(add_paper=False, review=False, settings=False))
     paths = app.openapi()["paths"]
-    off = {"/papers/{pmid}/pdf", "/papers/{pmid}/pdf/stream", "/claims/review", "/models"}
+    off = {
+        "/v1/papers/{pmid}/pdf",
+        "/v1/papers/{pmid}/pdf/stream",
+        "/v1/claims/review",
+        "/v1/models",
+    }
     assert not off & paths.keys()
-    assert {"/claims/support/stream", "/papers/{pmid}/pdf-link", "/me"} <= paths.keys()
+    assert {"/v1/claims/support/stream", "/v1/papers/{pmid}/pdf-link", "/v1/me"} <= paths.keys()
+
+
+def test_api_routes_live_under_v1():
+    for site in (Site(), SIGNIN_SITE):
+        paths = {p for _, p in served(create_app(TEST, site))}
+        assert all(p.startswith("/v1/") or p in ROOT_PATHS for p in paths)
+    assert orcid.CALLBACK == "/auth/orcid/callback"  # the one ORCID redirects to: registered
+    assert ("GET", "/auth/orcid/callback") in served(create_app(TEST, SIGNIN_SITE))

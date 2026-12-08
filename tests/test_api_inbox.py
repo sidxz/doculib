@@ -163,7 +163,7 @@ def world(tmp_path, monkeypatch):
 def put(app, pmid, body=PDF, anyway=()):
     """`anyway`: the refusals the user ticked "Add anyway" for ("not_tb", "mismatch")."""
     return app.put(
-        f"/papers/{pmid}/pdf",
+        f"/v1/papers/{pmid}/pdf",
         params={"anyway": list(anyway)},
         content=body,
         headers={"content-type": "application/pdf"},
@@ -291,24 +291,24 @@ def test_a_second_add_while_one_runs_is_told_to_wait(world):
 def test_remove_puts_an_abstract_back_and_deletes_a_new_paper(world):
     app = world["make"]()
     uid, new = put(app, 111).json()["id"], put(app, 444).json()["id"]
-    back = app.delete("/papers/111/pdf").json()
+    back = app.delete("/v1/papers/111/pdf").json()
     assert back == {"outcome": "removed", "pmid": 111, "id": uid, "now": "abstract"}
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
     assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
     assert world["rows"](uid) == world["points"](uid) == []
     assert not (world["uploads"] / uid).exists()
     assert (world["mine"] / "111.pdf").exists()  # the user's PDF is kept
-    gone = app.delete("/papers/444/pdf").json()
+    gone = app.delete("/v1/papers/444/pdf").json()
     assert gone["now"] == "gone" and not (world["uploads"] / new).exists()
     assert world["rows"](new) == world["points"](new) == []
 
 
 def test_only_a_paper_added_from_a_pdf_can_be_removed(world):
     app = world["make"]()
-    assert app.delete("/papers/222/pdf").status_code == 409  # a PMC paper
-    assert app.delete("/papers/111/pdf").status_code == 409  # abstract-only
-    assert app.delete("/papers/999999/pdf").status_code == 404
-    assert app.put("/papers/abc/pdf", content=PDF).status_code == 422
+    assert app.delete("/v1/papers/222/pdf").status_code == 409  # a PMC paper
+    assert app.delete("/v1/papers/111/pdf").status_code == 409  # abstract-only
+    assert app.delete("/v1/papers/999999/pdf").status_code == 404
+    assert app.put("/v1/papers/abc/pdf", content=PDF).status_code == 422
 
 
 def test_adding_anyway_a_paper_that_is_not_tb_still_checks_the_pdf_is_that_paper(world):
@@ -338,7 +338,7 @@ def test_remove_no_longer_needs_the_saved_record(world):
     app = world["make"]()
     uid = put(app, 111).json()["id"]
     (world["mine"] / "111.json").unlink()
-    assert app.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert app.delete("/v1/papers/111/pdf").json()["now"] == "abstract"
     assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
     assert world["rows"](uid) == world["points"](uid) == []
 
@@ -352,13 +352,13 @@ def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monke
         lambda *a, **k: (_ for _ in ()).throw(AutoReconnect("the database went away")),
     )
     for pmid in (111, 444):
-        assert app.delete(f"/papers/{pmid}/pdf").status_code == 503
+        assert app.delete(f"/v1/papers/{pmid}/pdf").status_code == 503
     monkeypatch.setattr("doculib.inbox.put_paper", real)
-    assert app.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert app.delete("/v1/papers/111/pdf").json()["now"] == "abstract"
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
     assert world["rows"]("PMID111") == world["points"]("PMID111") == ["PMID111:2-4"]
     assert world["rows"](uid) == world["points"](uid) == []
-    assert app.delete("/papers/444/pdf").json()["now"] == "gone"
+    assert app.delete("/v1/papers/444/pdf").json()["now"] == "gone"
     assert world["rows"](new) == world["points"](new) == []
 
 
@@ -379,7 +379,7 @@ def test_a_pmid_can_be_checked_before_a_pdf_is_chosen(world):
     app = world["make"]()
 
     def check(pmid, a=app):
-        return a.get(f"/papers/{pmid}/pdf").json()
+        return a.get(f"/v1/papers/{pmid}/pdf").json()
 
     assert check(222) == {
         "outcome": "already_full_text",
@@ -404,7 +404,7 @@ def test_a_pmid_can_be_checked_before_a_pdf_is_chosen(world):
     # PubMed is asked only about a PMID the corpus does not have
     down = world["make"](http=web(down=("pubmed",)))
     assert check(111, down)["outcome"] == "already_full_text"
-    assert down.get("/papers/444/pdf").status_code == 502
+    assert down.get("/v1/papers/444/pdf").status_code == 502
 
 
 def test_the_stream_reports_each_step_then_the_answer(world):
@@ -412,7 +412,9 @@ def test_the_stream_reports_each_step_then_the_answer(world):
 
     def stream(pmid, body=PDF):
         r = app.put(
-            f"/papers/{pmid}/pdf/stream", content=body, headers={"content-type": "application/pdf"}
+            f"/v1/papers/{pmid}/pdf/stream",
+            content=body,
+            headers={"content-type": "application/pdf"},
         )
         return [json.loads(x) for x in r.text.splitlines()]
 

@@ -18,7 +18,7 @@ ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 def test_a_run_is_recorded_from_its_first_line_to_its_answer(claims_app, tiny_corpus):
     _, db = tiny_corpus
     r = TestClient(claims_app()).post(
-        "/claims/support/stream", json=ASK | {"include_context": True}
+        "/v1/claims/support/stream", json=ASK | {"include_context": True}
     )
     events = [json.loads(x) for x in r.text.splitlines()]
     assert events[0]["event"] == "run"
@@ -46,7 +46,7 @@ def test_a_run_is_recorded_from_its_first_line_to_its_answer(claims_app, tiny_co
     assert rec["finished_at"] >= rec["started_at"]
 
 
-@pytest.mark.parametrize("path", ["/claims/support", "/claims/support/stream"])
+@pytest.mark.parametrize("path", ["/v1/claims/support", "/v1/claims/support/stream"])
 def test_a_failed_run_is_recorded_with_why(claims_app, tiny_corpus, path):
     _, db = tiny_corpus
     TestClient(claims_app(call=FakeClaude(answer, refusal="bio"))).post(path, json=ASK)
@@ -69,9 +69,9 @@ def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
         )
     )
     summary = SUMMARY_REQ | {"sources": [SOURCE | {"passage_id": "PMID111:2-4"}], "run_id": run_id}
-    assert c.post("/claims/summarize", json=summary).status_code == 200
-    assert c.post("/claims/review", json=REVIEW_REQ | {"run_id": run_id}).status_code == 200
-    assert c.post("/claims/review", json=REVIEW_REQ | {"run_id": "nope"}).status_code == 422
+    assert c.post("/v1/claims/summarize", json=summary).status_code == 200
+    assert c.post("/v1/claims/review", json=REVIEW_REQ | {"run_id": run_id}).status_code == 200
+    assert c.post("/v1/claims/review", json=REVIEW_REQ | {"run_id": "nope"}).status_code == 422
     rec = db.runs.find_one({"_id": run_id})
     [s], [v] = rec["summaries"], rec["reviews"]
     assert (s["outcome"], s["label"], s["text"]) == ("answer", "Yes", "Supported by [1].")

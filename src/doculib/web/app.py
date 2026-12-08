@@ -1,5 +1,6 @@
 """The app: its routers, included as the Site's flags say (site.py), on the process's settings.
-Run it with uvicorn's factory: doculib.web.app:create_app."""
+The API is under /v1; the page, /health and ORCID sign-in are at the root, as ORCID redirects to
+the callback it has registered. Run it with uvicorn's factory: doculib.web.app:create_app."""
 
 import threading
 import uuid
@@ -19,6 +20,8 @@ from doculib.web.deps import DbDep
 from doculib.web.errors import failure
 from doculib.web.routes import account, claims, models, papers, pdfs, review
 from doculib.web.site import Site
+
+API = "/v1"
 
 
 @asynccontextmanager
@@ -67,18 +70,19 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
         return {"status": "ok"}
 
     app.include_router(page.router)
-    if not site.signin:  # a public site's page does not use them
-        app.include_router(papers.router)
-        app.include_router(claims.direct)
-    app.include_router(claims.router)
-    if site.review:
-        app.include_router(review.router)
-    if site.add_paper:
-        app.include_router(pdfs.router)
-    app.include_router(pdfs.link)
-    if site.settings:
-        app.include_router(models.router)
-    app.include_router(account.router)
     if site.signin:
         app.include_router(account.auth)
+    api = (
+        (papers.router, not site.signin),  # a public site's page does not use them
+        (claims.direct, not site.signin),
+        (claims.router, True),
+        (review.router, site.review),
+        (pdfs.router, site.add_paper),
+        (pdfs.link, True),
+        (models.router, site.settings),
+        (account.router, True),
+    )
+    for router, on in api:
+        if on:
+            app.include_router(router, prefix=API)
     return app

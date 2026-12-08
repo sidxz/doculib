@@ -158,10 +158,10 @@ def test_the_endpoint_answers_with_the_link_or_404(tmp_path):
             http=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
         )
     )
-    assert c.get("/papers/111/pdf-link").json() == {
+    assert c.get("/v1/papers/111/pdf-link").json() == {
         "pmid": 111,
         "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/",
         "source": "pmc",
     }
-    r = c.get("/papers/999/pdf-link")
+    r = c.get("/v1/papers/999/pdf-link")
     assert r.status_code == 404 and "corpus" in json.dumps(r.json())

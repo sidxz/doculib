@@ -195,10 +195,10 @@ def test_summarize_streams_the_summary_and_lists_its_sources(app, capsys):
     assert re.search(r"^evidence \$\d+\.\d{4} · summary \$0\.\d{4}$", out, re.MULTILINE)
     assert "typed:" in err
     assert posted[0] == (
-        "/claims/support/stream",
+        "/v1/claims/support/stream",
         {"claim": ASK, "edition": "personal", "limit": 200, "include_context": True},
     )
-    assert posted[1][0] == "/claims/summarize"
+    assert posted[1][0] == "/v1/claims/summarize"
     sent = calls[0]["messages"][0]["content"]
     assert '<source n="1" side="supports">' in sent and "text: Two." in sent
 

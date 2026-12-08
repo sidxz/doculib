@@ -3,9 +3,10 @@ import hashlib
 import re
 from pathlib import Path
 
-from conftest import make_app
+from conftest import ROOT_PATHS, SIGNIN_SITE, TEST, make_app, served
 from fastapi.testclient import TestClient
 
+from doculib.web.app import create_app
 from doculib.web.site import Site
 
 PAGE = Path(__file__).parent.parent / "src" / "doculib" / "static" / "index.html"
@@ -14,7 +15,7 @@ PAGE = Path(__file__).parent.parent / "src" / "doculib" / "static" / "index.html
 def test_the_page_is_served():
     r = TestClient(make_app()).get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
-    for hook in ('id="claim"', "/claims/support/stream", "/claims/summarize", 'role="tab"'):
+    for hook in ('id="claim"', "/v1/claims/support/stream", "/v1/claims/summarize", 'role="tab"'):
         assert hook in r.text
 
 
@@ -63,7 +64,7 @@ def test_the_page_lets_a_person_choose_each_steps_model():
     html = PAGE.read_text(encoding="utf-8")
     for step in ("claim", "judge", "summary"):
         assert f'id="{step}-model" data-step="{step}"' in html
-    assert 'fetch("/models")' in html
+    assert 'fetch("/v1/models")' in html
     assert 'claim_model: chosen("claim"), judge_model: chosen("judge")' in html
     assert 'model: chosen("summary")' in html
 
@@ -133,7 +134,7 @@ def test_the_page_adds_and_removes_a_paper():
         'accept="application/pdf,.pdf"',
     ):
         assert hook in html
-    assert "`/papers/${pmid}/pdf`" in html and 'params.append("anyway", x)' in html
+    assert "`/v1/papers/${pmid}/pdf`" in html and 'params.append("anyway", x)' in html
     assert "/pdf/stream?${params}" in html and 'id="add-steps"' in html
     assert 'method: "PUT", headers: { "content-type": "application/pdf" }' in html
     assert 'inboxCall("DELETE", addPmid)' in html and 'inboxCall("GET", pmid)' in html
@@ -191,7 +192,7 @@ def test_open_pdf_opens_its_tab_in_the_click_and_an_add_offers_ask_again():
     open_pdf = html[html.index("async function openPdf") :]
     open_pdf = open_pdf[: open_pdf.index("\n}\n")]
     assert open_pdf.index('window.open("", "_blank")') < open_pdf.index("await fetch(")
-    assert "fetch(`/papers/${pmid}/pdf-link`)" in open_pdf and "addFor(pmid)" in open_pdf
+    assert "fetch(`/v1/papers/${pmid}/pdf-link`)" in open_pdf and "addFor(pmid)" in open_pdf
     for label in (
         'button("Add its PDF", "add"',
         'button("Open PDF", "open"',
@@ -277,7 +278,7 @@ def test_neutral_passages_have_the_last_tab():
 
 def test_the_page_reads_me_and_applies_it():
     html = PAGE.read_text(encoding="utf-8")
-    assert 'fetch("/me")' in html and "function applySite(me)" in html
+    assert 'fetch("/v1/me")' in html and "function applySite(me)" in html
 
 
 def test_the_page_offers_orcid_sign_in_and_sign_out():
@@ -355,3 +356,18 @@ def test_settings_offer_a_jev_threshold_slider():
         "jevThreshold:",
     ):
         assert hook in html
+
+
+def test_every_fetch_in_the_page_is_served():
+    html = PAGE.read_text(encoding="utf-8")
+    called = {
+        re.sub(r"\$\{[^}]+\}", "1", p).split("?")[0]
+        for p in re.findall(r"fetch\(\s*[`\"']([^`\"']+)", html)
+    }
+    patterns = [
+        re.compile(re.sub(r"\{[^}]+\}", "[^/]+", p) + "$")
+        for site in (Site(), SIGNIN_SITE)
+        for _, p in served(create_app(TEST, site))
+    ]
+    assert called and all(any(s.match(p) for s in patterns) for p in called)
+    assert all(p.startswith("/v1/") or p in ROOT_PATHS for p in called)

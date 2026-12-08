@@ -70,19 +70,19 @@ def start(c: TestClient, next_path: str = "/x") -> str:
 def test_signed_out_the_page_and_me_are_served_and_nothing_else(signing):
     c = signing()
     assert c.get("/").status_code == 200
-    me = c.get("/me").json()
+    me = c.get("/v1/me").json()
     assert me["signin"] is True and me["orcid"] is None
-    assert c.post("/claims/support/stream", json=ASK).status_code == 401
-    assert c.post("/claims/summarize", json={}).status_code == 401
-    assert c.get("/papers/111/pdf-link").status_code == 401
+    assert c.post("/v1/claims/support/stream", json=ASK).status_code == 401
+    assert c.post("/v1/claims/summarize", json={}).status_code == 401
+    assert c.get("/v1/papers/111/pdf-link").status_code == 401
 
 
 def test_a_session_names_the_viewer(signing, tiny_corpus):
     c = signed_in(signing())
-    r = c.post("/claims/support/stream", json=ASK)
+    r = c.post("/v1/claims/support/stream", json=ASK)
     assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
     assert tiny_corpus[1].runs.find_one()["viewer"] == IRIS
-    assert c.get("/me").json()["orcid"] == IRIS
+    assert c.get("/v1/me").json()["orcid"] == IRIS
 
 
 def test_a_tampered_or_expired_session_is_signed_out(signing):
@@ -93,15 +93,15 @@ def test_a_tampered_or_expired_session_is_signed_out(signing):
         orcid.make_session(SIGNIN.secret, IRIS, now=time.time() - 31 * 86400),
     ):
         c.cookies.set(orcid.SESSION_COOKIE, cookie)
-        assert c.post("/claims/support/stream", json=ASK).status_code == 401
-        assert c.get("/me").json()["orcid"] is None
+        assert c.post("/v1/claims/support/stream", json=ASK).status_code == 401
+        assert c.get("/v1/me").json()["orcid"] is None
 
 
 def test_signin_serves_none_of_the_routes_the_page_does_not_use(signing):
     c = signed_in(signing())
-    assert c.get("/search", params={"q": "x"}).status_code == 404
-    assert c.get("/papers/PMID111").status_code == 404
-    assert c.post("/claims/support", json=ASK).status_code in (404, 405)
+    assert c.get("/v1/search", params={"q": "x"}).status_code == 404
+    assert c.get("/v1/papers/PMID111").status_code == 404
+    assert c.post("/v1/claims/support", json=ASK).status_code in (404, 405)
     assert c.get("/docs").status_code == 404 and c.get("/openapi.json").status_code == 404
 
 
@@ -126,7 +126,7 @@ def test_the_callback_signs_in_and_returns_to_the_public_url(signing):
     assert {"httponly", "secure"} <= set(attrs) and attrs["samesite"].lower() == "lax"
     assert attrs["max-age"] == str(int(orcid.SESSION_SECONDS)) and "domain" not in attrs
     assert cookie_attributes(back, orcid.STATE_COOKIE)["max-age"] == "0"
-    me = c.get("/me").json()
+    me = c.get("/v1/me").json()
     assert me["orcid"] == IRIS and me["name"] == "Iris Quill"
 
 
@@ -141,7 +141,7 @@ def test_a_callback_whose_state_does_not_match_goes_home_failed(signing):
         assert not any(
             h.startswith(orcid.SESSION_COOKIE + "=") for h in back.headers.get_list("set-cookie")
         )
-        assert c.get("/me").json()["orcid"] is None
+        assert c.get("/v1/me").json()["orcid"] is None
 
 
 def test_a_failed_exchange_returns_to_its_page_failed(signing):
@@ -152,7 +152,7 @@ def test_a_failed_exchange_returns_to_its_page_failed(signing):
         follow_redirects=False,
     )
     assert back.headers["location"] == "https://doculib.example/?x=1&signin=failed"
-    assert c.get("/me").json()["orcid"] is None
+    assert c.get("/v1/me").json()["orcid"] is None
 
 
 def test_a_crafted_next_comes_back_home(signing):
@@ -168,10 +168,10 @@ def test_a_crafted_next_comes_back_home(signing):
 def test_sign_out_clears_the_session(signing):
     c = signing()
     c.get("/auth/orcid/callback", params={"code": "ok", "state": start(c)})
-    assert c.get("/me").json()["orcid"] == IRIS
+    assert c.get("/v1/me").json()["orcid"] == IRIS
     r = c.post("/auth/signout")
     assert r.status_code == 204 and cookie_attributes(r, orcid.SESSION_COOKIE)["max-age"] == "0"
-    me = c.get("/me").json()
+    me = c.get("/v1/me").json()
     assert me["orcid"] is None and me["name"] is None
 
 
@@ -192,7 +192,7 @@ def used(db, n: int, who: str = IRIS) -> None:
 def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
     db = tiny_corpus[1]
     used(db, 5)
-    r = signed_in(signing()).post("/claims/support/stream", json=ASK)
+    r = signed_in(signing()).post("/v1/claims/support/stream", json=ASK)
     assert r.status_code == 429 and 86000 < int(r.headers["retry-after"]) <= 86400
     assert r.json()["detail"].startswith("You have no credits left today; the next opens in 2")
     assert db.runs.count_documents({}) == 5
@@ -201,7 +201,7 @@ def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
 def test_the_open_group_refusal_says_the_site_is_used_up(signing, tiny_corpus):
     used(tiny_corpus[1], 1, who=OTHER)
     r = signed_in(signing(Site(signin=SIGNIN, open_per_day_total=1))).post(
-        "/claims/support/stream", json=ASK
+        "/v1/claims/support/stream", json=ASK
     )
     assert r.status_code == 429
     assert r.json()["detail"].startswith("Today's credits for this site are used up; ")
@@ -216,7 +216,7 @@ def test_a_burst_of_asks_cannot_pass_the_count_together(signing, tiny_corpus):
 
     def ask() -> None:
         barrier.wait()
-        codes.append(c.post("/claims/support/stream", json=ASK).status_code)
+        codes.append(c.post("/v1/claims/support/stream", json=ASK).status_code)
 
     threads = [threading.Thread(target=ask) for _ in range(6)]
     for t in threads:
@@ -232,19 +232,19 @@ def test_a_count_that_fails_refuses_the_question(signing, tiny_corpus, monkeypat
         raise ServerSelectionTimeoutError("down")
 
     monkeypatch.setattr("doculib.web.routes.claims.allowance", down)
-    assert signed_in(signing()).post("/claims/support/stream", json=ASK).status_code == 503
+    assert signed_in(signing()).post("/v1/claims/support/stream", json=ASK).status_code == 503
     assert tiny_corpus[1].runs.count_documents({}) == 0
 
 
 def test_me_reports_the_questions_left(signing, tiny_corpus):
     used(tiny_corpus[1], 2)
-    me = signed_in(signing()).get("/me").json()
+    me = signed_in(signing()).get("/v1/me").json()
     assert (me["per_day"], me["left"]) == (5, 3)
 
 
 def asked(c: TestClient, db) -> dict:
     """The run of one streamed ask by the session's viewer."""
-    r = c.post("/claims/support/stream", json=ASK)
+    r = c.post("/v1/claims/support/stream", json=ASK)
     return db.runs.find_one({"_id": json.loads(r.text.splitlines()[0])["id"]})
 
 
@@ -265,22 +265,22 @@ def test_a_signed_in_summary_needs_the_callers_own_finished_run(signing, tiny_co
     c = signed_in(signing(stream_call=FakeStream("Yes\n\nSupported [1].", INFO)))
     run = asked(c, db)
     body = summary_of(run)
-    assert c.post("/claims/summarize", json=body | {"run_id": None}).status_code == 422
+    assert c.post("/v1/claims/summarize", json=body | {"run_id": None}).status_code == 422
     db.runs.update_one({"_id": run["_id"]}, {"$set": {"viewer": OTHER}})
-    assert c.post("/claims/summarize", json=body).status_code == 404
+    assert c.post("/v1/claims/summarize", json=body).status_code == 404
     db.runs.update_one({"_id": run["_id"]}, {"$set": {"viewer": IRIS, "status": "running"}})
-    assert c.post("/claims/summarize", json=body).status_code == 409
+    assert c.post("/v1/claims/summarize", json=body).status_code == 409
     db.runs.update_one({"_id": run["_id"]}, {"$set": {"status": "done"}})
     for n in (2, 3):  # two different requests, so neither is from the cache
-        assert c.post("/claims/summarize", json=summary_of(run, n=n)).status_code == 200
-    r = c.post("/claims/summarize", json=summary_of(run, n=7))
+        assert c.post("/v1/claims/summarize", json=summary_of(run, n=n)).status_code == 200
+    r = c.post("/v1/claims/summarize", json=summary_of(run, n=7))
     assert r.status_code == 429 and r.json()["detail"] == "This answer has had its two summaries."
 
 
 def test_a_signed_in_summary_refuses_a_passage_its_run_did_not_return(signing, tiny_corpus):
     c = signed_in(signing(stream_call=FakeStream("Yes\n\nSupported [1].", INFO)))
     run = asked(c, tiny_corpus[1])
-    r = c.post("/claims/summarize", json=summary_of(run, passage_id="PMID999:1-2"))
+    r = c.post("/v1/claims/summarize", json=summary_of(run, passage_id="PMID999:1-2"))
     assert r.status_code == 422
     assert tiny_corpus[1].runs.find_one({"_id": run["_id"]})["summary_attempts"] == 0
 
@@ -289,7 +289,7 @@ def test_a_signed_in_summary_sends_the_model_only_the_runs_text(signing, tiny_co
     fake = FakeStream("Yes\n\nSupported [1].", INFO)
     c = signed_in(signing(stream_call=fake))
     run = asked(c, tiny_corpus[1])
-    assert c.post("/claims/summarize", json=summary_of(run)).status_code == 200
+    assert c.post("/v1/claims/summarize", json=summary_of(run)).status_code == 200
     [params] = fake.calls
     text = params["messages"][0]["content"]
     assert run["response"]["supports"][0]["evidence"] in text and "INJECTED" not in text
@@ -300,7 +300,7 @@ def test_a_cached_summary_is_not_an_attempt(signing, tiny_corpus):
     run = asked(c, tiny_corpus[1])
     done = []
     for _ in range(3):
-        r = c.post("/claims/summarize", json=summary_of(run))
+        r = c.post("/v1/claims/summarize", json=summary_of(run))
         assert r.status_code == 200
         done.append(json.loads(r.text.splitlines()[-1]))
     assert [d["cached"] for d in done] == [False, True, True]

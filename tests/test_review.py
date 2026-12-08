@@ -113,7 +113,7 @@ def test_quoted_text_cannot_open_or_close_a_tag():
 
 def test_the_endpoint_answers_and_a_refusal_is_a_422(claims_app):
     call, _ = openai([json.dumps(REVIEWED)])
-    r = TestClient(claims_app(call=call)).post("/claims/review", json=REQ)
+    r = TestClient(claims_app(call=call)).post("/v1/claims/review", json=REQ)
     assert r.status_code == 200 and r.json()["verdict"] == "Caution"
 
     def refuse(**kw):
@@ -127,5 +127,5 @@ def test_the_endpoint_answers_and_a_refusal_is_a_422(claims_app):
         )
 
     refusing = make_call(anthropic=None, openai=lambda: NS(responses=NS(create=refuse)))
-    r = TestClient(claims_app(call=refusing)).post("/claims/review", json=REQ | {"label": None})
+    r = TestClient(claims_app(call=refusing)).post("/v1/claims/review", json=REQ | {"label": None})
     assert r.status_code == 422 and "Cross validation declined" in r.json()["detail"]

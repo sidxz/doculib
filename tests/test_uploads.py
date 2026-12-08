@@ -83,7 +83,7 @@ def world(tmp_path, monkeypatch):
         )
 
     def ids(c, q):
-        return {r["paper"]["id"] for r in c.get("/search", params={"q": q}).json()["results"]}
+        return {r["paper"]["id"] for r in c.get("/v1/search", params={"q": q}).json()["results"]}
 
     w.app, w.points, w.ids = app, points, ids
     return w
@@ -126,16 +126,16 @@ def test_search_gives_the_uploader_full_text_and_others_the_abstract(world):
 def test_others_cannot_reach_an_upload(world):
     local, bob = world.app("local"), world.app("bob")
     uid = put(local, 111).json()["id"]
-    assert local.get(f"/papers/{uid}").status_code == 200
-    assert bob.get(f"/papers/{uid}").status_code == 404
-    assert local.get(f"/papers/{uid}", params={"edition": "public"}).status_code == 404
-    assert bob.get("/papers/111/pdf").json() == {
+    assert local.get(f"/v1/papers/{uid}").status_code == 200
+    assert bob.get(f"/v1/papers/{uid}").status_code == 404
+    assert local.get(f"/v1/papers/{uid}", params={"edition": "public"}).status_code == 404
+    assert bob.get("/v1/papers/111/pdf").json() == {
         "outcome": "abstract_only",
         "pmid": 111,
         "id": "PMID111",
         "title": "A title.",
     }
-    r = bob.delete("/papers/111/pdf")
+    r = bob.delete("/v1/papers/111/pdf")
     assert (r.status_code, r.json()["detail"]) == (
         409,
         "only a paper added from a PDF can be removed",
@@ -164,7 +164,7 @@ def test_guard_skips_a_vanished_folder(world):
     assert {h["paper_id"] for h in hits} == {uid}
     shutil.rmtree(world.uploads / uid)  # removed between the search and the read
     assert candidates(hits, "personal", world.db, world.papers, viewer="local") == []
-    r = local.get("/search", params={"q": "cells grew slowly"})
+    r = local.get("/v1/search", params={"q": "cells grew slowly"})
     assert r.status_code == 200 and r.json()["results"] == []
 
 
@@ -177,12 +177,12 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
         Settings(_env_file=None, user="../x")
     # by the dependency, should a bad one get past the settings
     c = world.app(viewer=None, settings=TEST.model_copy(update={"user": "../x"}))
-    assert c.get("/search", params={"q": "three"}).status_code == 403
-    assert c.get("/papers/PMID111").status_code == 403
-    assert c.get("/papers/111/pdf").status_code == 403
+    assert c.get("/v1/search", params={"q": "three"}).status_code == 403
+    assert c.get("/v1/papers/PMID111").status_code == 403
+    assert c.get("/v1/papers/111/pdf").status_code == 403
     assert put(c, 111).status_code == 403
-    assert c.delete("/papers/111/pdf").status_code == 403
-    assert c.post("/claims/support", json={"claim": "Is DnaN a target?"}).status_code == 403
+    assert c.delete("/v1/papers/111/pdf").status_code == 403
+    assert c.post("/v1/claims/support", json={"claim": "Is DnaN a target?"}).status_code == 403
     # and by the inbox itself
     with pytest.raises(ValueError):
         add_pdf(
@@ -202,7 +202,7 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
 def test_remove_puts_the_abstract_back_for_the_uploader(world):
     local = world.app("local")
     uid = put(local, 111).json()["id"]
-    out = local.delete("/papers/111/pdf").json()
+    out = local.delete("/v1/papers/111/pdf").json()
     assert out == {"outcome": "removed", "pmid": 111, "id": uid, "now": "abstract"}
     assert not (world.uploads / uid).exists() and world.db.uploads.find_one(uid) is None
     assert world.points(uid) == []
@@ -217,10 +217,10 @@ def test_a_new_pmid_is_an_upload_only(world):
     assert out["was_abstract"] is False and out["ranking"] == {"citations": True, "design": True}
     assert not (world.papers / "PMID555").exists() and world.db.papers.count_documents({}) == 1
     assert read_meta(out["id"], world.papers)["anyway"] == ["not_tb"]
-    assert local.get("/papers/555/pdf").json()["removable"] is True
-    assert bob.get("/papers/555/pdf").json()["outcome"] == "not_tb"  # PubMed's answer, as before
-    assert bob.delete("/papers/555/pdf").status_code == 404
-    assert local.delete("/papers/555/pdf").json()["now"] == "gone"
+    assert local.get("/v1/papers/555/pdf").json()["removable"] is True
+    assert bob.get("/v1/papers/555/pdf").json()["outcome"] == "not_tb"  # PubMed's answer, as before
+    assert bob.delete("/v1/papers/555/pdf").status_code == 404
+    assert local.delete("/v1/papers/555/pdf").json()["now"] == "gone"
 
 
 def test_rebuild_leaves_uploads(world, tmp_path):
@@ -257,11 +257,11 @@ def test_repeating_finishes_a_half_done_add_and_remove(world, monkeypatch):
         "doculib.inbox.put_paper",
         lambda *a, **k: (_ for _ in ()).throw(AutoReconnect("the database went away")),
     )
-    assert local.delete("/papers/111/pdf").status_code == 503
+    assert local.delete("/v1/papers/111/pdf").status_code == 503
     assert not (world.uploads / uid).exists() and world.db.uploads.find_one(uid) is not None
     assert world.points(uid) == []  # the points went first
     monkeypatch.setattr("doculib.inbox.put_paper", real)
-    assert local.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert local.delete("/v1/papers/111/pdf").json()["now"] == "abstract"
     assert world.db.uploads.find_one(uid) is None and world.points(uid) == []
     assert world.ids(local, "three") == {"PMID111"}
 
@@ -274,9 +274,9 @@ def test_a_remove_whose_points_failed_is_finished_by_removing_again(world):
         raise RuntimeError("qdrant down")
 
     with pytest.raises(RuntimeError):
-        world.app("local", indexer=down).delete("/papers/111/pdf")
+        world.app("local", indexer=down).delete("/v1/papers/111/pdf")
     assert world.db.uploads.find_one(uid) is not None  # the handle the next remove finds
-    assert local.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert local.delete("/v1/papers/111/pdf").json()["now"] == "abstract"
     assert world.points(uid) == [] and not (world.uploads / uid).exists()
     assert world.db.uploads.find_one(uid) is None
     assert world.ids(local, "three") == {"PMID111"}
@@ -290,10 +290,10 @@ def test_claims_search_as_the_viewer(world):
         return [HIT]
 
     bob = world.app("bob", search_fn=search, http=keeping_jev())
-    r = bob.post("/claims/support", json={"claim": "Is DnaN a target?"})
+    r = bob.post("/v1/claims/support", json={"claim": "Is DnaN a target?"})
     assert r.status_code == 200 and r.json()["supports"]
-    bob.post("/claims/support/stream", json={"claim": "Is DnaN a target?"})
-    bob.get("/search", params={"q": "DnaN"})
+    bob.post("/v1/claims/support/stream", json={"claim": "Is DnaN a target?"})
+    bob.get("/v1/search", params={"q": "DnaN"})
     assert asked == ["bob", "bob", "bob"]
 
 
@@ -391,13 +391,13 @@ def test_remove_by_one_keeps_it_for_the_other(world):
     local, bob = world.app("local"), world.app("bob")
     uid = put(local, 111).json()["id"]
     put(bob, 111)
-    out = local.delete("/papers/111/pdf").json()
+    out = local.delete("/v1/papers/111/pdf").json()
     assert out == {"outcome": "removed", "pmid": 111, "id": uid, "now": "abstract"}
     assert owners(world, uid) == (["bob"], ["bob"], {("bob",)})
     assert world.ids(bob, "cells grew slowly") == {uid}
     assert world.ids(local, "three") == {"PMID111"}
-    assert local.get(f"/papers/{uid}").status_code == 404
-    assert bob.get(f"/papers/{uid}").status_code == 200
+    assert local.get(f"/v1/papers/{uid}").status_code == 404
+    assert bob.get(f"/v1/papers/{uid}").status_code == 200
     assert (world.inbox / "local" / "111.pdf").exists()
 
 
@@ -409,7 +409,7 @@ def test_last_owner_removes_everything(world):
     for v in ("local", "carol"):  # carol's verdicts are on the abstract
         assert (
             world.app(v, call=fake, http=keeping_jev())
-            .post("/claims/support", json=CLAIM_Q)
+            .post("/v1/claims/support", json=CLAIM_Q)
             .status_code
             == 200
         )
@@ -420,9 +420,9 @@ def test_last_owner_removes_everything(world):
     rest = [d for d in world.db.decisions.find() if not d["passage_id"].startswith(f"{uid}:")]
     assert mine() and any(d["passage_id"].startswith("PMID111:") for d in rest)
     calls = world.db.calls.count_documents({})
-    assert local.delete("/papers/111/pdf").json()["now"] == "abstract"
+    assert local.delete("/v1/papers/111/pdf").json()["now"] == "abstract"
     assert mine()  # bob still holds the copy
-    assert bob.delete("/papers/111/pdf").json() == {
+    assert bob.delete("/v1/papers/111/pdf").json() == {
         "outcome": "removed",
         "pmid": 111,
         "id": uid,
@@ -439,7 +439,7 @@ def test_co_owners_share_verdicts(world):
     fake = FakeClaude(answer)
 
     def ask(v):
-        r = world.app(v, call=fake, http=keeping_jev()).post("/claims/support", json=CLAIM_Q)
+        r = world.app(v, call=fake, http=keeping_jev()).post("/v1/claims/support", json=CLAIM_Q)
         return {e["passage_id"] for e in r.json()["supports"]}
 
     uid = put(world.app("local"), 111).json()["id"]
@@ -486,8 +486,8 @@ def test_a_join_that_stopped_is_finished_by_adding_again(world, monkeypatch, bou
     granted = boundary == "points"  # the record, which decides who sees it, was written
     assert world.db.uploads.find_one(uid)["owners"] == (["local", "bob"] if granted else ["local"])
     assert all("bob" not in o for _, o in world.points(uid))  # no tag the record does not grant
-    assert bob.get(f"/papers/{uid}").status_code == (200 if granted else 404)
-    assert carol.get(f"/papers/{uid}").status_code == 404
+    assert bob.get(f"/v1/papers/{uid}").status_code == (200 if granted else 404)
+    assert carol.get(f"/v1/papers/{uid}").status_code == 404
     assert world.ids(carol, "cells grew slowly") == {"PMID111"}
 
     again = put(bob, 111, body=OTHER).json()
@@ -507,14 +507,14 @@ def test_a_leave_that_stopped_is_finished_by_removing_again(world, monkeypatch, 
     put(world.app("bob"), 111)
     with monkeypatch.context() as m:
         stop_at(m, boundary)
-        assert world.app("local").delete("/papers/111/pdf").status_code == 503
+        assert world.app("local").delete("/v1/papers/111/pdf").status_code == 503
     local, bob, carol = world.app("local"), world.app("bob"), world.app("carol")
     assert world.db.uploads.find_one(uid)["owners"] == ["local", "bob"]  # the handle
     assert world.ids(bob, "cells grew slowly") == {uid}
-    assert bob.get(f"/papers/{uid}").status_code == 200
-    assert carol.get(f"/papers/{uid}").status_code == 404
+    assert bob.get(f"/v1/papers/{uid}").status_code == 200
+    assert carol.get(f"/v1/papers/{uid}").status_code == 404
 
-    assert local.delete("/papers/111/pdf").json() == {
+    assert local.delete("/v1/papers/111/pdf").json() == {
         "outcome": "removed",
         "pmid": 111,
         "id": uid,
@@ -522,7 +522,7 @@ def test_a_leave_that_stopped_is_finished_by_removing_again(world, monkeypatch, 
     }
     assert owners(world, uid) == (["bob"], ["bob"], {("bob",)})
     assert world.ids(local, "three") == {"PMID111"} and world.ids(bob, "cells grew slowly") == {uid}
-    assert local.get(f"/papers/{uid}").status_code == 404
+    assert local.get(f"/v1/papers/{uid}").status_code == 404
 
 
 def test_adding_again_after_a_stopped_leave_mends_the_copy(world, monkeypatch):
@@ -532,7 +532,7 @@ def test_adding_again_after_a_stopped_leave_mends_the_copy(world, monkeypatch):
     put(world.app("bob"), 111)
     with monkeypatch.context() as m:
         stop_at(m, "record")
-        assert world.app("local").delete("/papers/111/pdf").status_code == 503
+        assert world.app("local").delete("/v1/papers/111/pdf").status_code == 503
     assert read_meta(uid, world.papers)["owners"] == ["bob"]
     local = world.app("local")
     assert put(local, 111).json()["outcome"] == "already_full_text"
@@ -547,7 +547,7 @@ def test_a_copy_being_taken_down_is_not_joined(world):
     fake = FakeClaude(answer)
 
     def ask(v):
-        r = world.app(v, call=fake, http=keeping_jev()).post("/claims/support", json=CLAIM_Q)
+        r = world.app(v, call=fake, http=keeping_jev()).post("/v1/claims/support", json=CLAIM_Q)
         assert r.status_code == 200
 
     uid = put(world.app("local"), 111).json()["id"]
@@ -556,7 +556,7 @@ def test_a_copy_being_taken_down_is_not_joined(world):
     assert world.db.decisions.count_documents(on_copy)
     with pytest.raises(RuntimeError):
         world.app("local", indexer=lambda *a: (_ for _ in ()).throw(RuntimeError("down"))).delete(
-            "/papers/111/pdf"
+            "/v1/papers/111/pdf"
         )
     assert world.db.uploads.find_one(uid)["passages"] == []
     bob = world.app("bob")
@@ -586,7 +586,7 @@ def test_bytes_added_past_a_refusal_the_copy_lacks_are_checked_again(world):
     assert world.db.uploads.find_one(uid)["owners"] == ["local", "bob"]
     carol = put(world.app("carol", read_pdf=stamped("carol")), 111, body=OTHER).json()
     assert carol["outcome"] == "mismatch" and carol["first_lines"][0] == "Downloaded by carol"
-    assert bob.delete("/papers/111/pdf").json()["outcome"] == "removed"
+    assert bob.delete("/v1/papers/111/pdf").json()["outcome"] == "removed"
     again = put(bob, 111, body=OTHER).json()
     assert again["outcome"] == "mismatch" and again["first_lines"][0] == "Downloaded by bob"
     assert world.db.uploads.find_one(uid)["owners"] == ["local"]

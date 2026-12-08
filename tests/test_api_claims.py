@@ -33,7 +33,7 @@ LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 
 def lines(c: TestClient, body: dict) -> list[dict]:
     """The stream's lines after the first, which names the run (tests/test_runs.py)."""
-    r = c.post("/claims/support/stream", json=body)
+    r = c.post("/v1/claims/support/stream", json=body)
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
     run, *events = [json.loads(x) for x in r.text.splitlines()]
     assert run["event"] == "run"
@@ -55,7 +55,7 @@ def refusing_verdicts(claims_app, db, claim=CLAIM, **jev):
 
 
 def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
-    r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
+    r = TestClient(claims_app()).post("/v1/claims/support", json=ASK).json()
     assert set(r) == {
         "id",
         "object",
@@ -111,7 +111,7 @@ def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
 
 
 def test_the_answer_names_the_model_of_each_step(claims_app):
-    r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
+    r = TestClient(claims_app()).post("/v1/claims/support", json=ASK).json()
     assert r["model_version"] == "gpt-6-luna"
     assert r["models"] == {
         "claim": "claude-opus-5-5",
@@ -123,7 +123,7 @@ def test_the_answer_names_the_model_of_each_step(claims_app):
 def test_a_request_chooses_its_claim_and_judge_models(claims_app):
     fake = FakeClaude(answer)
     r = TestClient(claims_app(call=fake)).post(
-        "/claims/support",
+        "/v1/claims/support",
         json=ASK | {"claim_model": "claude-haiku-5-5", "judge_model": "gpt-6-luna"},
     )
     assert r.status_code == 200
@@ -140,21 +140,23 @@ def test_a_request_chooses_its_claim_and_judge_models(claims_app):
 @pytest.mark.parametrize("field", ["claim_model", "judge_model"])
 def test_a_model_doculib_cannot_run_is_refused_before_any_call(claims_app, field):
     fake = FakeClaude(answer)
-    r = TestClient(claims_app(call=fake)).post("/claims/support", json=ASK | {field: "gpt-9-mega"})
+    r = TestClient(claims_app(call=fake)).post(
+        "/v1/claims/support", json=ASK | {field: "gpt-9-mega"}
+    )
     assert r.status_code == 422 and "cannot run gpt-9-mega" in r.text and fake.calls == []
 
 
 def test_a_model_its_step_does_not_offer_is_refused(claims_app):
     fake = FakeClaude(answer)
     r = TestClient(claims_app(call=fake)).post(
-        "/claims/support", json=ASK | {"judge_model": "gpt-6.2-astra"}
+        "/v1/claims/support", json=ASK | {"judge_model": "gpt-6.2-astra"}
     )
     assert r.status_code == 422 and "cannot run gpt-6.2-astra for the judge" in r.text
     assert fake.calls == []
 
 
 def test_the_models_a_page_may_choose_are_listed(claims_app):
-    r = TestClient(claims_app()).get("/models").json()
+    r = TestClient(claims_app()).get("/v1/models").json()
     assert {m["id"] for m in r["models"]} == {
         "claude-opus-5-5",
         "claude-haiku-5-5",
@@ -210,7 +212,7 @@ def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
         raise AssertionError("an Anthropic client was built")
 
     call = make_call(anthropic=no_anthropic, openai=lambda: NS(responses=NS(create=create)))
-    r = TestClient(claims_app(call=call, settings=all_luna)).post("/claims/support", json=ASK)
+    r = TestClient(claims_app(call=call, settings=all_luna)).post("/v1/claims/support", json=ASK)
     assert r.status_code == 200
     body = r.json()
     assert body["counts"]["supports"] == 1 and body["counts"]["claude_failed"] == 0
@@ -219,13 +221,13 @@ def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
 
 
 def test_include_context_returns_the_passage(claims_app):
-    r = TestClient(claims_app()).post("/claims/support", json=ASK | {"include_context": True})
+    r = TestClient(claims_app()).post("/v1/claims/support", json=ASK | {"include_context": True})
     assert r.json()["supports"][0]["context"] == ["BACKGROUND: One.", "Two.", "RESULTS: Three."]
 
 
 def test_a_second_ask_costs_nothing_and_answers_the_same(claims_app):
     c = TestClient(claims_app())
-    first, second = (c.post("/claims/support", json=ASK).json() for _ in range(2))
+    first, second = (c.post("/v1/claims/support", json=ASK).json() for _ in range(2))
     assert [second[k] for k in LISTS] == [first[k] for k in LISTS]
     assert second["cost"]["usd"] == 0 and second["cost"]["usd_if_uncached"] == first["cost"]["usd"]
     assert second["id"] != first["id"]
@@ -237,14 +239,14 @@ def test_the_stream_ends_with_the_same_answer(claims_app):
     assert [e["event"] for e in events] == ["claim", "provisional", "verdict", "done"]
     assert events[2]["item"]["evidence"] == "Two."
     assert (events[2]["bucket"], events[2]["passage_id"]) == ("supports", "PMID111:2-4")
-    streamed, plain = events[-1]["response"], c.post("/claims/support", json=ASK).json()
+    streamed, plain = events[-1]["response"], c.post("/v1/claims/support", json=ASK).json()
     for r in (streamed, plain):
         del r["id"], r["timing_ms"], r["cost"]
     assert streamed == plain
 
 
 def test_nothing_retrieved_is_an_empty_answer(claims_app):
-    r = TestClient(claims_app()).post("/claims/support", json=ASK | {"edition": "public"}).json()
+    r = TestClient(claims_app()).post("/v1/claims/support", json=ASK | {"edition": "public"}).json()
     assert [r[k] for k in LISTS] == [[]] * len(LISTS)
     assert set(r["counts"].values()) == {0}
     by_stage = r["cost"]["by_stage"]
@@ -254,7 +256,7 @@ def test_nothing_retrieved_is_an_empty_answer(claims_app):
 
 def test_a_refused_claim_is_a_422_and_an_error_event(claims_app):
     c = TestClient(claims_app(call=FakeClaude(answer, refusal="bio")))
-    r = c.post("/claims/support", json=ASK)
+    r = c.post("/v1/claims/support", json=ASK)
     assert r.status_code == 422 and "refused" in r.json()["detail"]
     [event] = lines(c, ASK)
     assert (event["event"], event["status"]) == ("error", 422) and "refused" in event["detail"]
@@ -265,7 +267,7 @@ def test_a_model_service_failure_is_a_502_and_an_error_event(claims_app):
         raise ModelError("RateLimitError: slow down")
 
     c = TestClient(claims_app(call=failing))
-    r = c.post("/claims/support", json=ASK)
+    r = c.post("/v1/claims/support", json=ASK)
     assert r.status_code == 502 and "RateLimitError" in r.json()["detail"]
     [event] = lines(c, ASK)
     assert (event["event"], event["status"]) == ("error", 502)
@@ -274,7 +276,7 @@ def test_a_model_service_failure_is_a_502_and_an_error_event(claims_app):
 def test_a_missing_key_is_a_503(claims_app, monkeypatch):
     c = TestClient(claims_app())
     monkeypatch.delenv("OPENROUTER_API_KEY")
-    r = c.post("/claims/support", json=ASK)
+    r = c.post("/v1/claims/support", json=ASK)
     assert r.status_code == 503 and "OPENROUTER_API_KEY" in r.json()["detail"]
     events = lines(c, ASK)
     assert [e["event"] for e in events] == ["claim", "error"] and events[1]["status"] == 503
@@ -292,7 +294,7 @@ def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(
     )  # and no `ant auth login` profile either
     # the claim typed on a fake Claude, as it needs no key here
     c = TestClient(claims_app(settings=TEST.model_copy(update={"judge_model": model})))
-    r = c.post("/claims/support", json=ASK)
+    r = c.post("/v1/claims/support", json=ASK)
     assert r.status_code == 503 and key in r.json()["detail"]
     assert lines(c, ASK)[-1]["status"] == 503
 
@@ -306,7 +308,7 @@ def test_bad_requests_are_rejected_before_any_call(claims_app):
         ASK | {"limit": 0},
         ASK | {"edition": "secret"},
     ):
-        for path in ("/claims/support", "/claims/support/stream"):
+        for path in ("/v1/claims/support", "/v1/claims/support/stream"):
             assert c.post(path, json=bad).status_code == 422
     assert fake.calls == []
 
@@ -314,7 +316,7 @@ def test_bad_requests_are_rejected_before_any_call(claims_app):
 def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
     papers, db = corpus(tmp_path / "two", REC, REC | {"pmid": 222})
     app = claims_app(search_fn=lambda q, e, n, v: hits_on(111, 222), db=db, root=papers)
-    r = TestClient(app).post("/claims/support", json=ASK | {"limit": 1}).json()
+    r = TestClient(app).post("/v1/claims/support", json=ASK | {"limit": 1}).json()
     assert len(r["supports"]) == 1 and r["counts"]["supports"] == 2
 
 
@@ -389,7 +391,7 @@ def test_jevs_organism_answer_shows_only_when_the_claim_names_one(
 ):
     claim = CLAIM.model_copy(update={"organism": organism})
     c = TestClient(refusing_verdicts(claims_app, tiny_corpus[1], claim, same_organism="no"))
-    [item] = c.post("/claims/support", json=ASK).json()["provisional"]
+    [item] = c.post("/v1/claims/support", json=ASK).json()["provisional"]
     assert (item["decided_by"], item["organism_match"]) == ("jev", shown)
     [verdict] = [e for e in lines(c, ASK) if e["event"] == "verdict"]
     assert verdict["item"]["organism_match"] == shown
@@ -408,10 +410,10 @@ def test_a_search_index_that_does_not_answer_is_a_503_that_says_what_to_start(cl
 
     detail = "the search index is not reachable; start the doculib-qdrant container"
     c = TestClient(claims_app(search_fn=search))
-    r = c.post("/claims/support", json=ASK)
+    r = c.post("/v1/claims/support", json=ASK)
     assert (r.status_code, r.json()["detail"]) == (503, detail)
     assert lines(c, ASK)[-1] == {"event": "error", "status": 503, "detail": detail}
-    r = c.get("/search", params={"q": "DnaN"})
+    r = c.get("/v1/search", params={"q": "DnaN"})
     assert (r.status_code, r.json()["detail"]) == (503, detail)
 
 
@@ -423,25 +425,25 @@ def test_fresh_asks_every_step_again_and_its_answers_replace_the_stored_ones(cla
         return httpx.Response(200, json=jev_reply(0.9))
 
     http = httpx.Client(transport=httpx.MockTransport(jev))
-    assert TestClient(claims_app(http=http)).post("/claims/support", json=ASK).json()["supports"]
+    assert TestClient(claims_app(http=http)).post("/v1/claims/support", json=ASK).json()["supports"]
     asked = len(posts)
     neutral = FakeClaude(partial(answer, verdict=VERDICT | {"label": "neutral"}))
     c = TestClient(claims_app(call=neutral, http=http))
-    assert c.post("/claims/support", json=ASK).json()["supports"]  # from the cache
+    assert c.post("/v1/claims/support", json=ASK).json()["supports"]  # from the cache
     assert neutral.calls == [] and len(posts) == asked
-    assert not c.post("/claims/support", json=ASK | {"fresh": True}).json()["supports"]
+    assert not c.post("/v1/claims/support", json=ASK | {"fresh": True}).json()["supports"]
     assert len(posts) == 2 * asked and verdict_calls(neutral)
     assert len([p for p in neutral.calls if p not in verdict_calls(neutral)]) == 1  # the claim too
-    assert not c.post("/claims/support", json=ASK).json()["supports"]  # stored in its place
+    assert not c.post("/v1/claims/support", json=ASK).json()["supports"]  # stored in its place
 
 
 def test_fresh_refuses_an_experiment_claim_whose_answers_are_its_yardstick(claims_app, monkeypatch):
     monkeypatch.setattr("doculib.judge.reference_shas", lambda path: {claim_sha(CLAIM)})
     c = TestClient(claims_app())
-    r = c.post("/claims/support", json=ASK | {"fresh": True})
+    r = c.post("/v1/claims/support", json=ASK | {"fresh": True})
     assert r.status_code == 409 and "experiment" in r.json()["detail"]
     assert lines(c, ASK | {"fresh": True})[-1]["status"] == 409
-    assert c.post("/claims/support", json=ASK).status_code == 200  # an ordinary ask is answered
+    assert c.post("/v1/claims/support", json=ASK).status_code == 200  # an ordinary ask is answered
 
 
 def _flagging(p):
@@ -491,7 +493,7 @@ def doubting_jev() -> httpx.Client:
 @pytest.mark.parametrize(("threshold", "dropped"), [(None, 1), (0.5, 1), (0.2, 0), (0, 0)])
 def test_the_jev_threshold_decides_what_reaches_the_judge(claims_app, threshold, dropped):
     ask = ASK | ({} if threshold is None else {"jev_threshold": threshold})
-    r = TestClient(claims_app(http=doubting_jev())).post("/claims/support", json=ask).json()
+    r = TestClient(claims_app(http=doubting_jev())).post("/v1/claims/support", json=ask).json()
     assert r["counts"]["dropped"] == dropped
     assert r["gate"]["threshold"] == (0.67 if threshold is None else threshold)
 
@@ -499,14 +501,14 @@ def test_the_jev_threshold_decides_what_reaches_the_judge(claims_app, threshold,
 def test_a_jev_threshold_outside_zero_to_one_is_refused(claims_app):
     c = TestClient(claims_app())
     for bad in (-0.1, 1.5):
-        assert c.post("/claims/support", json=ASK | {"jev_threshold": bad}).status_code == 422
+        assert c.post("/v1/claims/support", json=ASK | {"jev_threshold": bad}).status_code == 422
 
 
 def test_without_settings_the_server_keeps_its_jev_threshold(claims_app):
     site = Site(settings=False)
     r = (
         TestClient(claims_app(http=doubting_jev(), site=site))
-        .post("/claims/support", json=ASK | {"jev_threshold": 0})
+        .post("/v1/claims/support", json=ASK | {"jev_threshold": 0})
         .json()
     )
     assert r["counts"]["dropped"] == 1 and r["gate"]["threshold"] == 0.67

@@ -20,7 +20,7 @@ def client(tmp_path):
 
 
 def test_search_joins_the_text_and_the_paper(client):
-    r = client.get("/search", params={"q": "one", "limit": 7}).json()
+    r = client.get("/v1/search", params={"q": "one", "limit": 7}).json()
     assert client.asked == [("one", "personal", 7, "local")]
     assert (r["query"], r["edition"]) == ("one", "personal") and set(r["timing_ms"]) == {
         "search",
@@ -49,20 +49,20 @@ def test_search_joins_the_text_and_the_paper(client):
 
 
 def test_bad_input_is_rejected(client):
-    assert client.get("/search", params={"q": "x", "edition": "secret"}).status_code == 422
-    assert client.get("/search", params={"q": "x", "limit": 5000}).status_code == 422
-    assert client.get("/search", params={"q": ""}).status_code == 422
+    assert client.get("/v1/search", params={"q": "x", "edition": "secret"}).status_code == 422
+    assert client.get("/v1/search", params={"q": "x", "limit": 5000}).status_code == 422
+    assert client.get("/v1/search", params={"q": ""}).status_code == 422
     assert client.asked == []
 
 
 def test_paper_lookup_respects_the_edition_and_rejects_odd_ids(client):
-    paper = client.get("/papers/PMID111").json()
+    paper = client.get("/v1/papers/PMID111").json()
     assert paper["lines"][0] == "A title."
     assert (paper["meta"]["design_source"], paper["meta"]["citations"]) == (None, None)
-    assert client.get("/papers/PMID111", params={"edition": "public"}).status_code == 404
-    assert client.get("/papers/PMC404").status_code == 404
-    assert client.get("/papers/..%2F..%2Fetc").status_code == 404
-    assert client.get("/papers/PMID111x").status_code == 404
+    assert client.get("/v1/papers/PMID111", params={"edition": "public"}).status_code == 404
+    assert client.get("/v1/papers/PMC404").status_code == 404
+    assert client.get("/v1/papers/..%2F..%2Fetc").status_code == 404
+    assert client.get("/v1/papers/PMID111x").status_code == 404
 
 
 def test_search_serves_no_hit_that_the_database_does_not_back(tmp_path):
@@ -71,8 +71,8 @@ def test_search_serves_no_hit_that_the_database_does_not_back(tmp_path):
     c = TestClient(
         make_app(search_fn=lambda q, edition, limit, viewer: [HIT, ghost], db=db, root=papers)
     )
-    assert c.get("/search", params={"q": "x", "edition": "public"}).json()["results"] == []
-    assert [h["passage_id"] for h in c.get("/search", params={"q": "x"}).json()["results"]] == [
+    assert c.get("/v1/search", params={"q": "x", "edition": "public"}).json()["results"] == []
+    assert [h["passage_id"] for h in c.get("/v1/search", params={"q": "x"}).json()["results"]] == [
         "PMID111:2-4"
     ]
 
@@ -89,9 +89,9 @@ def test_database_down_is_a_503(tiny_corpus, monkeypatch):
     )
     took = {}
     for method, path, body in (
-        ("GET", "/papers/PMID111", None),
-        ("GET", "/search?q=x", None),
-        ("POST", "/claims/support", {"claim": "Is DnaN a target?"}),
+        ("GET", "/v1/papers/PMID111", None),
+        ("GET", "/v1/search?q=x", None),
+        ("POST", "/v1/claims/support", {"claim": "Is DnaN a target?"}),
     ):
         t = time.perf_counter()
         r = c.request(method, path, json=body)

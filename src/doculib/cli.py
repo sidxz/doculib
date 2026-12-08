@@ -118,7 +118,7 @@ def ask(client: httpx.Client, a: argparse.Namespace, include_context: bool) -> d
     }
     tty, judged, to_judge = sys.stderr.isatty(), 0, 0
     try:
-        for ev in events(client, "/claims/support/stream", body):
+        for ev in events(client, "/v1/claims/support/stream", body):
             if ev["event"] == "claim":
                 say(f"typed: {ev['typed_claim']['claim']}")
             elif ev["event"] == "provisional":
@@ -255,7 +255,7 @@ def summarize(a: argparse.Namespace, client: httpx.Client) -> None:
     }
     wrote = False
     try:
-        for ev in events(client, "/claims/summarize", body):
+        for ev in events(client, "/v1/claims/summarize", body):
             if ev["event"] == "label":
                 print(clean(ev["label"]) + "\n", flush=True)
             elif ev["event"] == "delta" and ev["text"]:
@@ -282,7 +282,7 @@ def summarize(a: argparse.Namespace, client: httpx.Client) -> None:
 
 
 def search(a: argparse.Namespace, client: httpx.Client) -> None:
-    body = get(client, "/search", q=a.query, edition=a.edition, limit=a.limit)
+    body = get(client, "/v1/search", q=a.query, edition=a.edition, limit=a.limit)
     if a.json:
         print(json.dumps(body))
         return
@@ -303,7 +303,7 @@ def search(a: argparse.Namespace, client: httpx.Client) -> None:
 
 
 def paper(a: argparse.Namespace, client: httpx.Client) -> None:
-    body = get(client, f"/papers/{quote(a.id, safe='')}", edition=a.edition)
+    body = get(client, f"/v1/papers/{quote(a.id, safe='')}", edition=a.edition)
     if a.json:
         print(json.dumps(body))
         return

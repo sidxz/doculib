@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from pydantic import SecretStr
 from pymongo.errors import PyMongoError
 
@@ -265,6 +266,20 @@ def keeping_jev() -> httpx.Client:
     return httpx.Client(
         transport=httpx.MockTransport(lambda r: httpx.Response(200, json=jev_reply(0.9)))
     )
+
+
+ROOT_PATHS = {"/", "/health", "/auth/orcid", "/auth/orcid/callback", "/auth/signout"}
+
+
+def served(app: FastAPI) -> set[tuple[str, str]]:
+    """(method, path) of each route the app serves but its docs and schema, included routers'
+    among them: FastAPI 0.165 holds an included router whole in app.routes."""
+    return {
+        (m, c.path)
+        for c in iter_route_contexts(app.routes)
+        if isinstance(c.original_route, APIRoute)
+        for m in c.methods or ()
+    }
 
 
 PROVIDERS = {

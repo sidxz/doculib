@@ -765,7 +765,7 @@ async function ask(claim) {
   render();
   let ended = false;
   try {
-    const response = await fetch("/claims/support/stream", {
+    const response = await fetch("/v1/claims/support/stream", {
       method: "POST", headers: JSON_HEADERS,
       body: JSON.stringify({ claim, include_context: true, limit: 200,
         claim_model: chosen("claim"), judge_model: chosen("judge"), fresh: $("fresh").checked,
@@ -1215,7 +1215,7 @@ async function openPdf(pmid) {
   pdfNotes.set(pmid, { text: "Finding the PDF.", bad: false });
   render();
   try {
-    const r = await fetch(`/papers/${pmid}/pdf-link`);
+    const r = await fetch(`/v1/papers/${pmid}/pdf-link`);
     if (!r.ok) throw new Error(await replyDetail(r));
     const link = await r.json();
     if (tab) {
@@ -1492,7 +1492,7 @@ async function summarize() {
   render();
   let ended = false, finished = false;
   try {
-    const response = await fetch("/claims/summarize", {
+    const response = await fetch("/v1/claims/summarize", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
       body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary"),
         effort: effortOf("summary"), fresh: $("fresh").checked, run_id: runId,
@@ -1577,7 +1577,7 @@ async function reviewAnswer() {
   render();
   let next;
   try {
-    const response = await fetch("/claims/review", {
+    const response = await fetch("/v1/claims/review", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
       body: JSON.stringify({ claim: answer.claim, typed_claim: answer.typed_claim,
         counts: answer.counts, passages: reviewPassages(), label: summaryLabel,
@@ -1733,7 +1733,7 @@ async function loadModels() {
   $("cross-validate").checked = site.review && saved.crossValidate === true;  // off unless ticked
   if (!site.settings) return;  // the server's choices apply
   try {
-    const response = await fetch("/models");
+    const response = await fetch("/v1/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
     const { models, defaults, steps } = await response.json();
     for (const box of modelBoxes) {
@@ -1783,7 +1783,7 @@ $("jev-threshold").addEventListener("input", showThreshold);
 
 async function loadSite() {
   try {
-    const response = await fetch("/me");
+    const response = await fetch("/v1/me");
     if (response.ok) applySite(await response.json());
   } catch (e) {
     console.error(e);  // the page as it was
@@ -1997,7 +1997,7 @@ async function addPdf(pmid, file) {
   showAdd(STEP_LABEL.upload, { title: addTitle });
   let out = null, failure = null;
   try {
-    const r = await fetch(`/papers/${pmid}/pdf/stream?${params}`,
+    const r = await fetch(`/v1/papers/${pmid}/pdf/stream?${params}`,
       { method: "PUT", headers: { "content-type": "application/pdf" }, body: file });
     if (!r.ok) {
       failure = await replyDetail(r);
@@ -2037,7 +2037,7 @@ async function inboxCall(method, pmid) {  // Check (GET) and Remove (DELETE)
   $("add-steps").hidden = true;
   showAdd(method === "GET" ? "Checking" : "Removing", { title: addTitle });
   try {
-    const r = await fetch(`/papers/${pmid}/pdf`, { method });
+    const r = await fetch(`/v1/papers/${pmid}/pdf`, { method });
     if (r.ok) showAnswer(await r.json(), pmid, false);
     else showAdd(await replyDetail(r), { tone: "bad" });
   } catch (e) {
