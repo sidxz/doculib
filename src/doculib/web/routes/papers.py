@@ -12,12 +12,13 @@ from doculib.retrieve import candidates, paper_dict, visible
 from doculib.web.answers import Edition
 from doculib.web.deps import DbDep, RootDep, SearchDep, Viewer
 from doculib.web.errors import INDEX_DOWN, failure
+from doculib.web.schemas import PaperText, SearchAnswer
 
 _ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
 router = APIRouter()
 
 
-@router.get("/search")
+@router.get("/search", response_model=SearchAnswer, response_model_exclude_unset=True)
 def search_endpoint(
     q: Annotated[str, Query(min_length=1)],
     viewer: Viewer,
@@ -56,7 +57,7 @@ def search_endpoint(
     }
 
 
-@router.get("/papers/{paper_id}")
+@router.get("/papers/{paper_id}", response_model=PaperText, response_model_exclude_unset=True)
 def paper_endpoint(
     paper_id: str, viewer: Viewer, db: DbDep, root: RootDep, edition: Edition = "personal"
 ) -> dict[str, Any]:

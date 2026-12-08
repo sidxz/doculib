@@ -10,11 +10,12 @@ from doculib import runs
 from doculib.review import ReviewError, ReviewRequest, review
 from doculib.web.deps import CallDep, DbDep, SettingsDep, Viewer
 from doculib.web.errors import FAILURES, error_of, failure
+from doculib.web.schemas import ReviewAnswer
 
 router = APIRouter()
 
 
-@router.post("/claims/review")
+@router.post("/claims/review", response_model=ReviewAnswer, response_model_exclude_unset=True)
 def review_endpoint(
     req: ReviewRequest, viewer: Viewer, settings: SettingsDep, db: DbDep, call: CallDep
 ) -> dict[str, Any]:

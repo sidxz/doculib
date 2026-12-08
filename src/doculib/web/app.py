@@ -6,6 +6,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Any
 
 import structlog
@@ -18,7 +19,9 @@ from doculib.settings import Settings, env_file, get_settings
 from doculib.web import page
 from doculib.web.deps import DbDep
 from doculib.web.errors import failure
+from doculib.web.openapi import openapi_with_events
 from doculib.web.routes import account, claims, models, papers, pdfs, review
+from doculib.web.schemas import Health
 from doculib.web.site import Site
 
 API = "/v1"
@@ -41,6 +44,8 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
     # a public site does not describe its API
     no_docs: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="doculib", lifespan=lifespan, **(no_docs if site.signin else {}))
+    # FastAPI's documented way to extend its schema: replace the method on the app
+    app.openapi = partial(openapi_with_events, app)  # type: ignore[method-assign]
     app.state.settings = settings
     app.state.site = site
     app.state.policy = page.page_policy(page.PAGE.read_text(encoding="utf-8"), site.analytics)
@@ -64,7 +69,7 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
         status, detail = failure(e)
         return JSONResponse({"detail": detail}, status)
 
-    @app.get("/health")
+    @app.get("/health", response_model=Health)
     def health(db: DbDep) -> dict[str, Any]:
         db.command("ping")  # a database that does not answer is the 503 above
         return {"status": "ok"}

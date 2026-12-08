@@ -271,15 +271,19 @@ def keeping_jev() -> httpx.Client:
 ROOT_PATHS = {"/", "/health", "/auth/orcid", "/auth/orcid/callback", "/auth/signout"}
 
 
-def served(app: FastAPI) -> set[tuple[str, str]]:
-    """(method, path) of each route the app serves but its docs and schema, included routers'
+def api_routes(app: FastAPI) -> list[tuple[str, APIRoute]]:
+    """(path, route) of each route the app serves but its docs and schema, included routers'
     among them: FastAPI 0.165 holds an included router whole in app.routes."""
-    return {
-        (m, c.path)
+    return [
+        (c.path, c.original_route)
         for c in iter_route_contexts(app.routes)
         if isinstance(c.original_route, APIRoute)
-        for m in c.methods or ()
-    }
+    ]
+
+
+def served(app: FastAPI) -> set[tuple[str, str]]:
+    """(method, path) of each route the app serves but its docs and schema."""
+    return {(m, path) for path, r in api_routes(app) for m in r.methods}
 
 
 PROVIDERS = {

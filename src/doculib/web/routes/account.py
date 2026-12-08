@@ -10,13 +10,14 @@ from fastapi.responses import RedirectResponse, Response
 
 from doculib.web import orcid
 from doculib.web.deps import HttpDep, SiteDep, get_db, resolved
+from doculib.web.schemas import Me
 from doculib.web.site import SignIn, Site, allowance, per_day
 
 router = APIRouter()
 auth = APIRouter(include_in_schema=False)
 
 
-@router.get("/me")
+@router.get("/me", response_model=Me, response_model_exclude_unset=True)
 def me(request: Request, site: SiteDep) -> dict[str, Any]:
     """What this site lets the page offer, and who is signed in."""
     cookie = request.cookies.get(orcid.SESSION_COOKIE)

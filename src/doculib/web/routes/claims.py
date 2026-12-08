@@ -30,6 +30,7 @@ from doculib.web.deps import (
     Viewer,
 )
 from doculib.web.errors import FAILURES, error_of, failure
+from doculib.web.schemas import SupportAnswer, ndjson
 from doculib.web.site import Site, allowance, wait_text
 from doculib.web.streams import summary_lines, support_lines
 
@@ -60,7 +61,7 @@ def admitted(
         return start()
 
 
-@direct.post("/claims/support")
+@direct.post("/claims/support", response_model=SupportAnswer, response_model_exclude_unset=True)
 def support_endpoint(
     req: SupportRequest,
     viewer: Viewer,
@@ -99,7 +100,7 @@ def support_endpoint(
     return body
 
 
-@router.post("/claims/support/stream")
+@router.post("/claims/support/stream", **ndjson("SupportEvent"))
 def support_stream(
     req: SupportRequest,
     request: Request,
@@ -139,7 +140,7 @@ def support_stream(
     )
 
 
-@router.post("/claims/summarize")
+@router.post("/claims/summarize", **ndjson("SummaryEvent"))
 def summarize_endpoint(
     req: SummaryRequest,
     viewer: Viewer,

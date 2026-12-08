@@ -6,11 +6,12 @@ from fastapi import APIRouter
 
 from doculib.config import DROP, EFFORT, PRICE, STEP_MODELS
 from doculib.web.deps import SettingsDep
+from doculib.web.schemas import ModelsAnswer
 
 router = APIRouter()
 
 
-@router.get("/models")
+@router.get("/models", response_model=ModelsAnswer, response_model_exclude_unset=True)
 def models_endpoint(settings: SettingsDep) -> dict[str, Any]:
     """The models a request may choose, their price, and the server's settings."""
     return {

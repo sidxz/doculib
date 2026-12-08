@@ -28,7 +28,17 @@ from doculib.web.deps import (
     Viewer,
 )
 from doculib.web.errors import failure
-from doculib.web.streams import _line
+from doculib.web.schemas import (
+    AddDone,
+    PdfAdded,
+    PdfCheck,
+    PdfLink,
+    PdfRemoved,
+    StepEvent,
+    StreamError,
+    ndjson,
+)
+from doculib.web.streams import INTERNAL, _line
 
 MAX_PDF_BYTES = 100 * 2**20
 BUSY = "another paper is being added or removed; try again when it is done"
@@ -52,7 +62,7 @@ def one_at_a_time(request: Request, db: Db, work: Callable[[Db], dict[str, Any]]
         one_paper.release()
 
 
-@router.get("/papers/{pmid}/pdf")
+@router.get("/papers/{pmid}/pdf", response_model=PdfCheck, response_model_exclude_unset=True)
 def check_pdf_endpoint(pmid: PMID, viewer: Viewer, db: DbDep, http: HttpDep) -> dict[str, Any]:
     """What we hold for paper `pmid`, before a PDF is chosen; not held up by an add."""
     try:
@@ -92,7 +102,7 @@ async def adding(
     )
 
 
-@router.put("/papers/{pmid}/pdf")
+@router.put("/papers/{pmid}/pdf", response_model=PdfAdded, response_model_exclude_unset=True)
 async def add_pdf_endpoint(
     pmid: PMID,
     request: Request,
@@ -111,7 +121,7 @@ async def add_pdf_endpoint(
     return await run_in_threadpool(await adding(pmid, request, anyway, viewer, db, kw))
 
 
-@router.put("/papers/{pmid}/pdf/stream")
+@router.put("/papers/{pmid}/pdf/stream", **ndjson("AddPdfEvent"))
 async def add_pdf_stream(
     pmid: PMID,
     request: Request,
@@ -136,22 +146,20 @@ async def add_pdf_stream(
         viewer,
         db,
         kw,
-        step=lambda name: events.put(_line(event="step", step=name)),
+        step=lambda name: events.put(_line(StepEvent(event="step", step=name))),
     )
 
     def run() -> None:
         try:
-            events.put(_line(event="done", **work()))
+            events.put(_line(AddDone(event="done", **work())))
         except HTTPException as e:
-            events.put(_line(event="error", status=e.status_code, detail=e.detail))
+            events.put(_line(StreamError(event="error", status=e.status_code, detail=e.detail)))
         except PyMongoError as e:
             status, detail = failure(e)
-            events.put(_line(event="error", status=status, detail=detail))
+            events.put(_line(StreamError(event="error", status=status, detail=detail)))
         except Exception as e:  # the contract's last line; the cause goes to the log  # noqa: BLE001 - logged with its cause
             slog.error("add pdf stream failed", **cause(e))
-            events.put(
-                _line(event="error", status=500, detail="internal error; see the server log")
-            )
+            events.put(_line(INTERNAL))
         finally:
             events.put(None)
 
@@ -159,7 +167,7 @@ async def add_pdf_stream(
     return StreamingResponse(iter(events.get, None), media_type="application/x-ndjson")
 
 
-@router.delete("/papers/{pmid}/pdf")
+@router.delete("/papers/{pmid}/pdf", response_model=PdfRemoved, response_model_exclude_unset=True)
 def remove_pdf_endpoint(
     pmid: PMID,
     request: Request,
@@ -178,7 +186,7 @@ def remove_pdf_endpoint(
     )
 
 
-@link.get("/papers/{pmid}/pdf-link")
+@link.get("/papers/{pmid}/pdf-link", response_model=PdfLink, response_model_exclude_unset=True)
 def pdf_link_endpoint(pmid: PMID, viewer: Viewer, db: DbDep, http: HttpDep) -> dict[str, Any]:
     """Where paper `pmid`'s PDF can be found, for the reader's browser to open with their own
     access; doculib downloads nothing."""

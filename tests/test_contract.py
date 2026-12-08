@@ -14,14 +14,17 @@ from conftest import (
     QDRANT,
     REC,
     SIGNIN_SITE,
+    TEST,
     FakeClaude,
     answer,
+    api_routes,
     corpus,
     keeping_jev,
     make_app,
     no_sleep,
 )
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, TypeAdapter
 from qdrant_client import QdrantClient
 from test_api_claims import ASK
 from test_api_inbox import PDF, by_doi, put, web
@@ -33,7 +36,9 @@ from test_summary import REQ as SUMMARY_REQ
 
 from doculib.index import ensure_collection, index_passages
 from doculib.retrieve import real_indexer
-from doculib.web import orcid
+from doculib.web import orcid, schemas
+from doculib.web.app import create_app
+from doculib.web.site import Site
 
 FIXTURE = Path(__file__).parent / "fixtures" / "contract.json"
 IRIS = "0000-0002-1825-0097"
@@ -99,9 +104,11 @@ def inbox(tmp_path, monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-def _pdf_stream(c: TestClient) -> dict:
-    r = c.put("/v1/papers/111/pdf/stream", content=PDF, headers={"content-type": "application/pdf"})
-    return by_event(r.text)
+def _pdf_stream(tmp_path, monkeypatch) -> str:
+    c = inbox(tmp_path, monkeypatch)
+    return c.put(
+        "/v1/papers/111/pdf/stream", content=PDF, headers={"content-type": "application/pdf"}
+    ).text
 
 
 def _pdf_remove(c: TestClient) -> dict:
@@ -115,15 +122,19 @@ def _signed_in_me(tmp_path, monkeypatch) -> dict:
     return c.get("/v1/me").json()
 
 
-def _summary(tmp_path, monkeypatch) -> dict:
+def _summary(tmp_path, monkeypatch) -> str:
     c = claims(tmp_path, monkeypatch, stream_call=FakeStream("Yes\n\nSupported [1].", INFO))
-    return by_event(c.post("/v1/claims/summarize", json=SUMMARY_REQ).text)
+    return c.post("/v1/claims/summarize", json=SUMMARY_REQ).text
 
 
-def _support_error(tmp_path, monkeypatch) -> dict:
+def _support(tmp_path, monkeypatch) -> str:
+    return claims(tmp_path, monkeypatch).post("/v1/claims/support/stream", json=ASK).text
+
+
+def _support_error(tmp_path, monkeypatch) -> str:
     c = claims(tmp_path, monkeypatch)
     monkeypatch.delenv("OPENROUTER_API_KEY")  # Jev's key: the claim is typed, then a 503
-    return by_event(c.post("/v1/claims/support/stream", json=ASK).text)
+    return c.post("/v1/claims/support/stream", json=ASK).text
 
 
 def _pdf_link(tmp_path, monkeypatch) -> dict:
@@ -132,15 +143,27 @@ def _pdf_link(tmp_path, monkeypatch) -> dict:
     return c.get("/v1/papers/111/pdf-link").json()
 
 
+STREAM_CASES = {  # name -> (the stream's text, the union each of its lines is)
+    "support_stream": (_support, "SupportEvent"),
+    "support_stream_error": (_support_error, "SupportEvent"),
+    "summarize_stream": (_summary, "SummaryEvent"),
+    "pdf_add_stream": (_pdf_stream, "AddPdfEvent"),
+}
+STREAMS = {  # path -> (method, the union of its events)
+    "/v1/claims/support/stream": ("post", "SupportEvent"),
+    "/v1/claims/summarize": ("post", "SummaryEvent"),
+    "/v1/papers/{pmid}/pdf/stream": ("put", "AddPdfEvent"),
+}
+
+
+def _first_lines(text):
+    return lambda t, m: by_event(text(t, m))
+
+
 CASES = {
     "search": lambda t, m: claims(t, m).get("/v1/search", params={"q": "x"}).json(),
     "paper": lambda t, m: claims(t, m).get("/v1/papers/PMID111").json(),
     "support": lambda t, m: claims(t, m).post("/v1/claims/support", json=ASK).json(),
-    "support_stream": lambda t, m: by_event(
-        claims(t, m).post("/v1/claims/support/stream", json=ASK).text
-    ),
-    "support_stream_error": _support_error,
-    "summarize_stream": _summary,
     "review": lambda t, m: (
         claims(t, m, call=openai([json.dumps(REVIEWED)])[0])
         .post("/v1/claims/review", json=REVIEW_REQ)
@@ -148,7 +171,6 @@ CASES = {
     ),
     "pdf_check": lambda t, m: inbox(t, m).get("/v1/papers/111/pdf").json(),
     "pdf_add": lambda t, m: put(inbox(t, m), 111).json(),
-    "pdf_add_stream": lambda t, m: _pdf_stream(inbox(t, m)),
     "pdf_remove": lambda t, m: _pdf_remove(inbox(t, m)),
     "pdf_link": _pdf_link,
     "models": lambda t, m: claims(t, m).get("/v1/models").json(),
@@ -156,7 +178,7 @@ CASES = {
     "me_signed_in": _signed_in_me,
     "health": lambda t, m: claims(t, m).get("/health").json(),
     "not_found": lambda t, m: claims(t, m).get("/v1/papers/PMC404").json(),
-}
+} | {name: _first_lines(text) for name, (text, _) in STREAM_CASES.items()}
 
 
 def _record(out: str, name: str, got) -> None:
@@ -172,3 +194,29 @@ def test_a_response_keeps_todays_shape(name, tmp_path, monkeypatch):
         _record(out, name, got)
         return
     assert got == json.loads(FIXTURE.read_text())[name]
+
+
+def test_every_json_route_declares_its_model():
+    for path, r in api_routes(create_app(TEST, Site())):
+        if path not in STREAMS and path != "/":  # the page is HTML
+            m = r.response_model
+            assert isinstance(m, type) and issubclass(m, BaseModel), path
+
+
+def test_every_stream_declares_its_events():
+    schema = create_app(TEST, Site()).openapi()
+    for path, (method, union) in STREAMS.items():
+        content = schema["paths"][path][method]["responses"]["200"]["content"]
+        assert content["application/x-ndjson"]["schema"] == {
+            "$ref": f"#/components/schemas/{union}"
+        }
+        assert union in schema["components"]["schemas"]
+
+
+@pytest.mark.parametrize("name", STREAM_CASES)
+def test_each_stream_line_is_one_of_its_events(name, tmp_path, monkeypatch):
+    text, union = STREAM_CASES[name]
+    events = TypeAdapter(getattr(schemas, union))
+    for line in text(tmp_path, monkeypatch).splitlines():  # each line, its fields and no more
+        got = events.validate_json(line)
+        assert events.dump_python(got, mode="json", exclude_unset=True) == json.loads(line)
