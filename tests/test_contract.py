@@ -1,0 +1,174 @@
+"""The API's contract: every response keeps the shape it has today (tests/fixtures/contract.json),
+each declares its model, and each stream line is one of its stream's events.
+
+Re-record the shapes only for a change meant to alter the contract:
+CONTRACT_RECORD=data/contract.json uv run pytest tests/test_contract.py, then copy the file over."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from conftest import (
+    HIT,
+    QDRANT,
+    REC,
+    SIGNIN_SITE,
+    FakeClaude,
+    answer,
+    corpus,
+    keeping_jev,
+    make_app,
+    no_sleep,
+)
+from fastapi.testclient import TestClient
+from qdrant_client import QdrantClient
+from test_api_claims import ASK
+from test_api_inbox import PDF, by_doi, put, web
+from test_index import dense, sparse
+from test_review import REQ as REVIEW_REQ
+from test_review import REVIEWED, openai
+from test_summary import INFO, FakeStream
+from test_summary import REQ as SUMMARY_REQ
+
+from doculib.index import ensure_collection, index_passages
+from doculib.retrieve import real_indexer
+from doculib.web import orcid
+
+FIXTURE = Path(__file__).parent / "fixtures" / "contract.json"
+IRIS = "0000-0002-1825-0097"
+
+
+def shape(x):
+    """`x` with each value replaced by its JSON type, a list by its first item's shape."""
+    if isinstance(x, dict):
+        return {k: shape(v) for k, v in sorted(x.items())}
+    if isinstance(x, list):
+        return [shape(x[0])] if x else []
+    if isinstance(x, bool):
+        return "bool"
+    if isinstance(x, int | float):
+        return "number"
+    return "str" if isinstance(x, str) else "null"
+
+
+def by_event(text: str) -> dict:
+    """A stream's lines, the first of each event, by event."""
+    first: dict = {}
+    for line in map(json.loads, text.splitlines()):
+        first.setdefault(line["event"], line)
+    return first
+
+
+def claims(tmp_path, monkeypatch, **kw) -> TestClient:
+    """As claims_app: PMID111, hits [HIT], FakeClaude(answer) and a Jev that keeps every passage."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    papers, db = corpus(tmp_path, REC)
+    defaults = {
+        "search_fn": lambda q, e, n, v: [HIT],
+        "db": db,
+        "root": papers,
+        "call": FakeClaude(answer),
+        "http": keeping_jev(),
+    }
+    return TestClient(make_app(**defaults | kw), base_url="https://testserver")
+
+
+def inbox(tmp_path, monkeypatch) -> TestClient:
+    """As test_api_inbox's world: PMID111 abstract-only and indexed, the real indexer over an
+    in-memory Qdrant, PubMed and iCite faked, and a PDF that carries its paper's DOI."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")
+    papers, db = corpus(tmp_path, REC)
+    client = QdrantClient(":memory:")
+    ensure_collection(client)
+    index_passages(client, db, dense, sparse, papers)
+    monkeypatch.setattr(
+        "doculib.retrieve._real", {"client": client, "dense": dense, "sparse": sparse}
+    )
+    app = make_app(
+        search_fn=lambda q, e, n, v: [],
+        db=db,
+        root=papers,
+        call=FakeClaude(answer),
+        http=web(),
+        indexer=real_indexer(**QDRANT),
+        read_pdf=by_doi,
+        inbox=tmp_path / "inbox",
+    )
+    return TestClient(app)
+
+
+def _pdf_stream(c: TestClient) -> dict:
+    r = c.put("/v1/papers/111/pdf/stream", content=PDF, headers={"content-type": "application/pdf"})
+    return by_event(r.text)
+
+
+def _pdf_remove(c: TestClient) -> dict:
+    assert put(c, 111).status_code == 200
+    return c.delete("/v1/papers/111/pdf").json()
+
+
+def _signed_in_me(tmp_path, monkeypatch) -> dict:
+    c = claims(tmp_path, monkeypatch, site=SIGNIN_SITE)
+    c.cookies.set(orcid.SESSION_COOKIE, orcid.make_session(SIGNIN_SITE.signin.secret, IRIS))
+    return c.get("/v1/me").json()
+
+
+def _summary(tmp_path, monkeypatch) -> dict:
+    c = claims(tmp_path, monkeypatch, stream_call=FakeStream("Yes\n\nSupported [1].", INFO))
+    return by_event(c.post("/v1/claims/summarize", json=SUMMARY_REQ).text)
+
+
+def _support_error(tmp_path, monkeypatch) -> dict:
+    c = claims(tmp_path, monkeypatch)
+    monkeypatch.delenv("OPENROUTER_API_KEY")  # Jev's key: the claim is typed, then a 503
+    return by_event(c.post("/v1/claims/support/stream", json=ASK).text)
+
+
+def _pdf_link(tmp_path, monkeypatch) -> dict:
+    papers, db = corpus(tmp_path, REC | {"pmcid": "PMC123"})
+    c = TestClient(make_app(search_fn=lambda q, e, n, v: [], db=db, root=papers))
+    return c.get("/v1/papers/111/pdf-link").json()
+
+
+CASES = {
+    "search": lambda t, m: claims(t, m).get("/v1/search", params={"q": "x"}).json(),
+    "paper": lambda t, m: claims(t, m).get("/v1/papers/PMID111").json(),
+    "support": lambda t, m: claims(t, m).post("/v1/claims/support", json=ASK).json(),
+    "support_stream": lambda t, m: by_event(
+        claims(t, m).post("/v1/claims/support/stream", json=ASK).text
+    ),
+    "support_stream_error": _support_error,
+    "summarize_stream": _summary,
+    "review": lambda t, m: (
+        claims(t, m, call=openai([json.dumps(REVIEWED)])[0])
+        .post("/v1/claims/review", json=REVIEW_REQ)
+        .json()
+    ),
+    "pdf_check": lambda t, m: inbox(t, m).get("/v1/papers/111/pdf").json(),
+    "pdf_add": lambda t, m: put(inbox(t, m), 111).json(),
+    "pdf_add_stream": lambda t, m: _pdf_stream(inbox(t, m)),
+    "pdf_remove": lambda t, m: _pdf_remove(inbox(t, m)),
+    "pdf_link": _pdf_link,
+    "models": lambda t, m: claims(t, m).get("/v1/models").json(),
+    "me_signed_out": lambda t, m: claims(t, m, site=SIGNIN_SITE).get("/v1/me").json(),
+    "me_signed_in": _signed_in_me,
+    "health": lambda t, m: claims(t, m).get("/health").json(),
+    "not_found": lambda t, m: claims(t, m).get("/v1/papers/PMC404").json(),
+}
+
+
+def _record(out: str, name: str, got) -> None:
+    path = Path(out)
+    recorded = json.loads(path.read_text()) if path.exists() else {}
+    path.write_text(json.dumps(recorded | {name: got}, indent=1, sort_keys=True) + "\n")
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_a_response_keeps_todays_shape(name, tmp_path, monkeypatch):
+    got = shape(CASES[name](tmp_path, monkeypatch))
+    if out := os.environ.get("CONTRACT_RECORD"):
+        _record(out, name, got)
+        return
+    assert got == json.loads(FIXTURE.read_text())[name]

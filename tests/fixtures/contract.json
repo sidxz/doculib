@@ -1,0 +1,700 @@
+{
+ "health": {
+  "status": "str"
+ },
+ "me_signed_in": {
+  "add_paper": "bool",
+  "analytics": "null",
+  "footer_links": [],
+  "left": "number",
+  "name": "null",
+  "orcid": "str",
+  "per_day": "number",
+  "review": "bool",
+  "settings": "bool",
+  "signin": "bool"
+ },
+ "me_signed_out": {
+  "add_paper": "bool",
+  "analytics": "null",
+  "footer_links": [],
+  "left": "null",
+  "name": "null",
+  "orcid": "null",
+  "per_day": "null",
+  "review": "bool",
+  "settings": "bool",
+  "signin": "bool"
+ },
+ "models": {
+  "defaults": {
+   "claim": "str",
+   "jev_threshold": "number",
+   "judge": "str",
+   "review": "str",
+   "summary": "str"
+  },
+  "models": [
+   {
+    "id": "str",
+    "usd_per_million": {
+     "input": "number",
+     "output": "number"
+    }
+   }
+  ],
+  "steps": {
+   "claim": [
+    "str"
+   ],
+   "judge": [
+    "str"
+   ],
+   "review": [
+    "str"
+   ],
+   "summary": [
+    "str"
+   ]
+  }
+ },
+ "not_found": {
+  "detail": "str"
+ },
+ "paper": {
+  "blocks": [
+   {
+    "first": "number",
+    "kind": "str",
+    "label": "str",
+    "last": "number",
+    "section": []
+   }
+  ],
+  "lines": [
+   "str"
+  ],
+  "meta": {
+   "citations": "null",
+   "date": "str",
+   "design": "null",
+   "design_source": "null",
+   "doi": "null",
+   "has_fulltext": "bool",
+   "id": "str",
+   "is_retracted": "bool",
+   "journal": "str",
+   "license_code": "null",
+   "pmcid": "null",
+   "pmid": "number",
+   "pub_types": [
+    "str"
+   ],
+   "source": "str",
+   "title": "str",
+   "year": "number"
+  }
+ },
+ "pdf_add": {
+  "id": "str",
+  "lines": "number",
+  "outcome": "str",
+  "passages": "number",
+  "pmid": "number",
+  "ranking": {
+   "citations": "bool",
+   "design": "bool"
+  },
+  "title": "str",
+  "was_abstract": "bool"
+ },
+ "pdf_add_stream": {
+  "done": {
+   "event": "str",
+   "id": "str",
+   "lines": "number",
+   "outcome": "str",
+   "passages": "number",
+   "pmid": "number",
+   "ranking": {
+    "citations": "bool",
+    "design": "bool"
+   },
+   "title": "str",
+   "was_abstract": "bool"
+  },
+  "step": {
+   "event": "str",
+   "step": "str"
+  }
+ },
+ "pdf_check": {
+  "id": "str",
+  "outcome": "str",
+  "pmid": "number",
+  "title": "str"
+ },
+ "pdf_link": {
+  "pmid": "number",
+  "source": "str",
+  "url": "str"
+ },
+ "pdf_remove": {
+  "id": "str",
+  "now": "str",
+  "outcome": "str",
+  "pmid": "number"
+ },
+ "review": {
+  "answer": "str",
+  "cached": "bool",
+  "cost_usd": "number",
+  "model": "str",
+  "reason": "str",
+  "searches": "number",
+  "verdict": "str"
+ },
+ "search": {
+  "edition": "str",
+  "query": "str",
+  "results": [
+   {
+    "kind": "str",
+    "lines": [
+     "number"
+    ],
+    "paper": {
+     "citations": "null",
+     "date": "str",
+     "design": "null",
+     "design_source": "null",
+     "doi": "null",
+     "has_fulltext": "bool",
+     "id": "str",
+     "is_retracted": "bool",
+     "journal": "str",
+     "license_code": "null",
+     "pmcid": "null",
+     "pmid": "number",
+     "pub_types": [
+      "str"
+     ],
+     "source": "str",
+     "title": "str",
+     "year": "number"
+    },
+    "passage_id": "str",
+    "score": "number",
+    "section": "str",
+    "text": [
+     "str"
+    ]
+   }
+  ],
+  "timing_ms": {
+   "search": "number",
+   "total": "number"
+  }
+ },
+ "summarize_stream": {
+  "delta": {
+   "event": "str",
+   "text": "str"
+  },
+  "done": {
+   "cached": "bool",
+   "cost_usd": "number",
+   "event": "str",
+   "model": "str"
+  },
+  "label": {
+   "event": "str",
+   "label": "str"
+  }
+ },
+ "support": {
+  "claim": "str",
+  "cost": {
+   "by_stage": {
+    "claim": {
+     "cached": "number",
+     "cached_at": "null",
+     "calls": "number",
+     "model": "str",
+     "served": {
+      "claude-opus-5-5": {
+       "calls": "number",
+       "usd": "number"
+      }
+     },
+     "usd": "number",
+     "usd_if_uncached": "number"
+    },
+    "jev": {
+     "cached": "number",
+     "cached_at": "null",
+     "calls": "number",
+     "model": "str",
+     "served": {
+      "typesafe/jev-1.13-20260917": {
+       "calls": "number",
+       "usd": "number"
+      }
+     },
+     "usd": "number",
+     "usd_if_uncached": "number"
+    },
+    "judge": {
+     "cached": "number",
+     "cached_at": "null",
+     "calls": "number",
+     "model": "str",
+     "served": {
+      "gpt-6-luna": {
+       "calls": "number",
+       "usd": "number"
+      }
+     },
+     "usd": "number",
+     "usd_if_uncached": "number"
+    }
+   },
+   "usd": "number",
+   "usd_if_uncached": "number"
+  },
+  "counts": {
+   "claude_failed": "number",
+   "dropped": "number",
+   "jev_failed": "number",
+   "near_misses": "number",
+   "neutral": "number",
+   "provisional": "number",
+   "refused": "number",
+   "refutes": "number",
+   "refutes_retracted": "number",
+   "retrieved": "number",
+   "supports": "number",
+   "supports_retracted": "number"
+  },
+  "edition": "str",
+  "gate": {
+   "dropped": "number",
+   "threshold": "number",
+   "validated": "bool"
+  },
+  "id": "str",
+  "model_version": "str",
+  "models": {
+   "claim": "str",
+   "judge": "str",
+   "summary": "str"
+  },
+  "near_misses": [],
+  "neutral": [],
+  "object": "str",
+  "provisional": [],
+  "refutes": [],
+  "supports": [
+   {
+    "bucket": "str",
+    "condition_match": "str",
+    "context": "null",
+    "decided_by": "str",
+    "entity_match": "str",
+    "evidence": "str",
+    "evidence_kind": "str",
+    "evidence_lines": [
+     "number"
+    ],
+    "flagged": "bool",
+    "kind": "str",
+    "lines": [
+     "number"
+    ],
+    "note": "str",
+    "organism_match": "str",
+    "paper": {
+     "authors": [],
+     "citations": "null",
+     "date": "str",
+     "design": "null",
+     "design_source": "null",
+     "doi": "null",
+     "has_fulltext": "bool",
+     "id": "str",
+     "is_retracted": "bool",
+     "journal": "str",
+     "license_code": "null",
+     "pmcid": "null",
+     "pmid": "number",
+     "pub_types": [
+      "str"
+     ],
+     "source": "str",
+     "title": "str",
+     "year": "number"
+    },
+    "passage_id": "str",
+    "provisional": "bool",
+    "reason": "null",
+    "reread": "null",
+    "section": "str",
+    "strength": "str",
+    "weight": "number"
+   }
+  ],
+  "timing_ms": {
+   "claim": "number",
+   "jev": "number",
+   "judge": "number",
+   "search": "number",
+   "total": "number"
+  },
+  "typed_claim": {
+   "claim": "str",
+   "conditions": [
+    "str"
+   ],
+   "entities": [
+    {
+     "name": "str",
+     "synonyms": [
+      "str"
+     ]
+    }
+   ],
+   "exclusions": [
+    "str"
+   ],
+   "is_question": "bool",
+   "organism": "str"
+  }
+ },
+ "support_stream": {
+  "claim": {
+   "event": "str",
+   "typed_claim": {
+    "claim": "str",
+    "conditions": [
+     "str"
+    ],
+    "entities": [
+     {
+      "name": "str",
+      "synonyms": [
+       "str"
+      ]
+     }
+    ],
+    "exclusions": [
+     "str"
+    ],
+    "is_question": "bool",
+    "organism": "str"
+   }
+  },
+  "done": {
+   "event": "str",
+   "response": {
+    "claim": "str",
+    "cost": {
+     "by_stage": {
+      "claim": {
+       "cached": "number",
+       "cached_at": "null",
+       "calls": "number",
+       "model": "str",
+       "served": {
+        "claude-opus-5-5": {
+         "calls": "number",
+         "usd": "number"
+        }
+       },
+       "usd": "number",
+       "usd_if_uncached": "number"
+      },
+      "jev": {
+       "cached": "number",
+       "cached_at": "null",
+       "calls": "number",
+       "model": "str",
+       "served": {
+        "typesafe/jev-1.13-20260917": {
+         "calls": "number",
+         "usd": "number"
+        }
+       },
+       "usd": "number",
+       "usd_if_uncached": "number"
+      },
+      "judge": {
+       "cached": "number",
+       "cached_at": "null",
+       "calls": "number",
+       "model": "str",
+       "served": {
+        "gpt-6-luna": {
+         "calls": "number",
+         "usd": "number"
+        }
+       },
+       "usd": "number",
+       "usd_if_uncached": "number"
+      }
+     },
+     "usd": "number",
+     "usd_if_uncached": "number"
+    },
+    "counts": {
+     "claude_failed": "number",
+     "dropped": "number",
+     "jev_failed": "number",
+     "near_misses": "number",
+     "neutral": "number",
+     "provisional": "number",
+     "refused": "number",
+     "refutes": "number",
+     "refutes_retracted": "number",
+     "retrieved": "number",
+     "supports": "number",
+     "supports_retracted": "number"
+    },
+    "edition": "str",
+    "gate": {
+     "dropped": "number",
+     "threshold": "number",
+     "validated": "bool"
+    },
+    "id": "str",
+    "model_version": "str",
+    "models": {
+     "claim": "str",
+     "judge": "str",
+     "summary": "str"
+    },
+    "near_misses": [],
+    "neutral": [],
+    "object": "str",
+    "provisional": [],
+    "refutes": [],
+    "supports": [
+     {
+      "bucket": "str",
+      "condition_match": "str",
+      "context": "null",
+      "decided_by": "str",
+      "entity_match": "str",
+      "evidence": "str",
+      "evidence_kind": "str",
+      "evidence_lines": [
+       "number"
+      ],
+      "flagged": "bool",
+      "kind": "str",
+      "lines": [
+       "number"
+      ],
+      "note": "str",
+      "organism_match": "str",
+      "paper": {
+       "authors": [],
+       "citations": "null",
+       "date": "str",
+       "design": "null",
+       "design_source": "null",
+       "doi": "null",
+       "has_fulltext": "bool",
+       "id": "str",
+       "is_retracted": "bool",
+       "journal": "str",
+       "license_code": "null",
+       "pmcid": "null",
+       "pmid": "number",
+       "pub_types": [
+        "str"
+       ],
+       "source": "str",
+       "title": "str",
+       "year": "number"
+      },
+      "passage_id": "str",
+      "provisional": "bool",
+      "reason": "null",
+      "reread": "null",
+      "section": "str",
+      "strength": "str",
+      "weight": "number"
+     }
+    ],
+    "timing_ms": {
+     "claim": "number",
+     "jev": "number",
+     "judge": "number",
+     "search": "number",
+     "total": "number"
+    },
+    "typed_claim": {
+     "claim": "str",
+     "conditions": [
+      "str"
+     ],
+     "entities": [
+      {
+       "name": "str",
+       "synonyms": [
+        "str"
+       ]
+      }
+     ],
+     "exclusions": [
+      "str"
+     ],
+     "is_question": "bool",
+     "organism": "str"
+    }
+   }
+  },
+  "provisional": {
+   "dropped": "number",
+   "event": "str",
+   "items": [
+    {
+     "bucket": "str",
+     "condition_match": "str",
+     "context": "null",
+     "decided_by": "str",
+     "entity_match": "str",
+     "evidence": "null",
+     "evidence_kind": "str",
+     "evidence_lines": [],
+     "flagged": "bool",
+     "kind": "str",
+     "lines": [
+      "number"
+     ],
+     "note": "null",
+     "organism_match": "str",
+     "paper": {
+      "authors": [],
+      "citations": "null",
+      "date": "str",
+      "design": "null",
+      "design_source": "null",
+      "doi": "null",
+      "has_fulltext": "bool",
+      "id": "str",
+      "is_retracted": "bool",
+      "journal": "str",
+      "license_code": "null",
+      "pmcid": "null",
+      "pmid": "number",
+      "pub_types": [
+       "str"
+      ],
+      "source": "str",
+      "title": "str",
+      "year": "number"
+     },
+     "passage_id": "str",
+     "provisional": "bool",
+     "reason": "str",
+     "reread": "null",
+     "section": "str",
+     "strength": "null",
+     "weight": "number"
+    }
+   ],
+   "retrieved": "number",
+   "to_judge": "number"
+  },
+  "run": {
+   "event": "str",
+   "id": "str"
+  },
+  "verdict": {
+   "bucket": "str",
+   "event": "str",
+   "item": {
+    "bucket": "str",
+    "condition_match": "str",
+    "context": "null",
+    "decided_by": "str",
+    "entity_match": "str",
+    "evidence": "str",
+    "evidence_kind": "str",
+    "evidence_lines": [
+     "number"
+    ],
+    "flagged": "bool",
+    "kind": "str",
+    "lines": [
+     "number"
+    ],
+    "note": "str",
+    "organism_match": "str",
+    "paper": {
+     "authors": [],
+     "citations": "null",
+     "date": "str",
+     "design": "null",
+     "design_source": "null",
+     "doi": "null",
+     "has_fulltext": "bool",
+     "id": "str",
+     "is_retracted": "bool",
+     "journal": "str",
+     "license_code": "null",
+     "pmcid": "null",
+     "pmid": "number",
+     "pub_types": [
+      "str"
+     ],
+     "source": "str",
+     "title": "str",
+     "year": "number"
+    },
+    "passage_id": "str",
+    "provisional": "bool",
+    "reason": "null",
+    "reread": "null",
+    "section": "str",
+    "strength": "str",
+    "weight": "number"
+   },
+   "passage_id": "str"
+  }
+ },
+ "support_stream_error": {
+  "claim": {
+   "event": "str",
+   "typed_claim": {
+    "claim": "str",
+    "conditions": [
+     "str"
+    ],
+    "entities": [
+     {
+      "name": "str",
+      "synonyms": [
+       "str"
+      ]
+     }
+    ],
+    "exclusions": [
+     "str"
+    ],
+    "is_question": "bool",
+    "organism": "str"
+   }
+  },
+  "error": {
+   "detail": "str",
+   "event": "str",
+   "status": "number"
+  },
+  "run": {
+   "event": "str",
+   "id": "str"
+  }
+ }
+}
