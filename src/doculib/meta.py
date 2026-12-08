@@ -22,7 +22,8 @@ from doculib.rank import DESIGNS, design_from_types
 DESIGN_QUESTION = {
     "design": {
         "type": "choice",
-        "instructions": "What is the study design of this paper, judged from its title and abstract?",
+        "instructions": "What is the study design of this paper, judged from its title and"
+        " abstract?",
         "criteria": {
             "meta_analysis": "A meta-analysis or pooled analysis of several studies.",
             "rct": "A randomized controlled trial in humans.",
@@ -32,9 +33,10 @@ DESIGN_QUESTION = {
             "cross_sectional": "A cross-sectional study or survey in humans, including diagnostic"
             " accuracy studies.",
             "ecological": "A population-level or modelling study without individual-level data.",
-            "surveillance": "Routine surveillance, programme or registry data reported descriptively.",
-            "review": "A narrative or systematic review, guideline or book chapter that reports no new"
-            " data.",
+            "surveillance": "Routine surveillance, programme or registry data reported"
+            " descriptively.",
+            "review": "A narrative or systematic review, guideline or book chapter that reports"
+            " no new data.",
             "animal": "Experiments in animals, such as mouse, guinea pig, rabbit, zebrafish or"
             " non-human primate infection models.",
             "in_vitro": "Laboratory experiments on bacteria, cells, enzymes or molecules, including"

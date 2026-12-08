@@ -318,7 +318,7 @@ def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
 
 def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, caplog):
     def search(q, edition, limit, viewer):
-        raise Exception("boom")  # noqa: TRY002 - any failure outside the mapped classes
+        raise Exception("boom")  # any failure outside the mapped classes
 
     events = lines(TestClient(claims_app(search_fn=search)), ASK)
     assert [e["event"] for e in events] == ["claim", "error"]

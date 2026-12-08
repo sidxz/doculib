@@ -70,7 +70,7 @@ def sample_roster(
     seed: int,
 ) -> dict[str, list[int]]:
     """A stratified, repeatable sample. A stratum smaller than its n is taken whole."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - a repeatable sample, not a secret
     oa, pmc = set(ids_oa), set(ids_pmc)
     strata = {
         "oa": sorted(oa),
@@ -172,7 +172,9 @@ def harvest(
     log(f"efetch: {len(ids)} ids")
     for n in range(0, len(ids), EFETCH_BATCH):
         batch = ids[n : n + EFETCH_BATCH]
-        name = hashlib.sha1(",".join(map(str, batch)).encode()).hexdigest()[:16]
+        name = hashlib.sha1(",".join(map(str, batch)).encode(), usedforsecurity=False).hexdigest()[
+            :16
+        ]
         f = raw / "pubmed" / f"{name}.xml.gz"
         if f.exists():
             continue
@@ -439,7 +441,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     client = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300)
     points = client.count(COLLECTION).count
     du = subprocess.run(
-        ["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],
+        ["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],  # noqa: S607 - docker from PATH
         capture_output=True,
         text=True,
         check=True,
@@ -537,7 +539,7 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     )
     s.append(f"## Verdict\n\n`{verdict}`")
 
-    shown = random.Random(1).sample(passages, min(10, len(passages)))
+    shown = random.Random(1).sample(passages, min(10, len(passages)))  # noqa: S311 - a repeatable sample, not a secret
     s.append(
         "## Ten random passages\n\n"
         + "\n\n".join(

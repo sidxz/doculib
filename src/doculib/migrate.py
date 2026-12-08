@@ -52,24 +52,24 @@ PROBE = "probe"  # a viewer who owns nothing
 
 
 def _decision(row: tuple) -> dict:
-    return dict(zip(_DECISION, row)) | {"response": json.loads(row[6])}
+    return dict(zip(_DECISION, row, strict=True)) | {"response": json.loads(row[6])}
 
 
 # SQLite table and Mongo collection: (its rows, one row as a record, how to find that record)
 TABLES = {
     "decisions": (
-        f"SELECT {', '.join(_DECISION)} FROM decisions",
+        f"SELECT {', '.join(_DECISION)} FROM decisions",  # noqa: S608 - the names are this module's constants
         _decision,
         lambda d: {k: d[k] for k in _KEY},
     ),
     "calls": (
-        f"SELECT rowid, {', '.join(_CALL)} FROM calls",
-        lambda r: {"_id": f"sqlite-{r[0]}", **dict(zip(_CALL, r[1:]))},
+        f"SELECT rowid, {', '.join(_CALL)} FROM calls",  # noqa: S608 - the names are this module's constants
+        lambda r: {"_id": f"sqlite-{r[0]}", **dict(zip(_CALL, r[1:], strict=True))},
         lambda d: {"_id": d["_id"]},
     ),
     "paper_meta": (
         "SELECT pmid, design, design_p, citations FROM paper_meta",
-        lambda r: dict(zip(("_id", "design", "design_p", "citations"), r)),
+        lambda r: dict(zip(("_id", "design", "design_p", "citations"), r, strict=True)),
         lambda d: {"_id": d["_id"]},
     ),
 }
@@ -102,7 +102,7 @@ def _counts(con: sqlite3.Connection, db: Db) -> list[tuple[str, int, int]]:
     return [
         (
             name,
-            con.execute(f"SELECT count(*) FROM {name}").fetchone()[0],
+            con.execute(f"SELECT count(*) FROM {name}").fetchone()[0],  # noqa: S608 - the names are this module's constants
             db[name].count_documents(_NOT_UP if name == "decisions" else {}),
         )
         for name in TABLES
@@ -271,7 +271,8 @@ def check(con: sqlite3.Connection, db: Db, user: str, data: Path, search_fn: Sea
     """Counts against SQLite and the folders, and each copy seen by `user` and by no one else,
     not even through search; prints a table."""
     root, id_map = data / "papers", _id_map(data)
-    rows = _counts(con, db) + [
+    rows = [
+        *_counts(con, db),
         (
             "decisions carried to copies",
             sum(len(_carried(con, o, n, root)) for o, n in id_map.items()),

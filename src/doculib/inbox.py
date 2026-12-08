@@ -159,7 +159,7 @@ def to_blocks(items: list[Item], record: dict) -> list[Block]:
                 continue
             front, back = False, bool(_BACK.match(head))
             if text:
-                path = path[: max(it["level"], 1) - 1] + (text,)
+                path = (*path[: max(it["level"], 1) - 1], text)
         elif back:
             continue
         elif label in _TEXT and text:

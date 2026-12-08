@@ -107,7 +107,7 @@ def old(tmp_path):
     for pid in ("PMID111", "PMID222", "PMID444"):
         m = read_meta(pid, papers)
         con.execute(
-            f"INSERT INTO documents VALUES ({','.join('?' * 16)})",
+            f"INSERT INTO documents VALUES ({','.join('?' * 16)})",  # noqa: S608 - placeholders only
             [m[k] for k in DOC]
             + [json.dumps(m["pub_types"]), json.dumps(m["editions"]), m["n_lines"]],
         )

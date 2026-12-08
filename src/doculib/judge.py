@@ -341,9 +341,9 @@ def judge_events(
     if tally is not None:
         counts["reread"] = {"passages": len(flagged), "papers": len(papers), **tally}
     ms = [round((b - a) * 1000) for a, b in itertools.pairwise(t)]
-    timing = dict(zip(("claim", "search", "jev", "judge", "reread"), ms)) | {
-        "total": round((t[-1] - t[0]) * 1000)
-    }
+    # with no re-read there is no last interval, and the zip stops short
+    stages = ("claim", "search", "jev", "judge", "reread")
+    timing = dict(zip(stages, ms, strict=False)) | {"total": round((t[-1] - t[0]) * 1000)}
     by_stage = {
         "claim": costs(db, [claim_key(text, claim_model)], since),
         "jev": costs(db, [jev_key(cs, c) for c in cands], since),

@@ -34,7 +34,7 @@ def make_passages(paper_id: str, blocks: list[dict], lines: list[str]) -> list[P
                 " > ".join(section),
                 kind,
                 sum(len(x.split()) for x in text),
-                hashlib.sha1("\n".join(text).encode()).hexdigest()[:16],
+                hashlib.sha1("\n".join(text).encode(), usedforsecurity=False).hexdigest()[:16],
             )
         )
 

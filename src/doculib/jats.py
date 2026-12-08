@@ -106,7 +106,7 @@ def parse_jats(xml: bytes) -> list[Block]:
 
     Raises xml.etree.ElementTree.ParseError on malformed XML.
     """
-    root = ET.fromstring(xml)
+    root = ET.fromstring(xml)  # noqa: S314 - NCBI's own XML; expat bounds entity expansion
     out: list[Block] = []
     if (t := root.find("front//article-title")) is not None and (text := text_of(t)):
         out.append(Block("title", (), text))
@@ -121,7 +121,7 @@ def parse_jats(xml: bytes) -> list[Block]:
         for c in el:
             if c.tag == "sec":
                 title = _title(c)
-                walk(c, path + (title,) if title else path)
+                walk(c, (*path, title) if title else path)
             elif c.tag in ("boxed-text", "disp-quote"):
                 walk(c, path)
             else:

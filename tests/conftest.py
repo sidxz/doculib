@@ -110,7 +110,10 @@ def no_sleep(monkeypatch, *modules: str) -> None:
 
 def mongo_db(tmp_path) -> Db:
     """The database of the test that owns `tmp_path`."""
-    name = "doculib_test_" + hashlib.sha1(str(tmp_path).encode()).hexdigest()[:12]
+    name = (
+        "doculib_test_"
+        + hashlib.sha1(str(tmp_path).encode(), usedforsecurity=False).hexdigest()[:12]
+    )
     _made.add(name)
     return connect(name=name)
 

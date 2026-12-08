@@ -57,7 +57,7 @@ finding most relevant to the claim.
 - strength: "strong" for a direct measurement of the claim, "moderate" for indirect or partial
   evidence, "weak" for a finding stated with little support in the passage, and for a neutral
   label.
-- note: the reason for the label in one short sentence, shown to the reader with the passage.""".replace(
+- note: the reason for the label in one short sentence, shown to the reader with the passage.""".replace(  # noqa: E501 - the prompt's text is part of its cache key
     "{NEIGHBOUR}", NEIGHBOUR
 )
 USER_LAYOUT = CLAIM_LAYOUT + "\n\n" + PASSAGE_HEADER + "\n{numbered_lines}"  # "[N] sentence"

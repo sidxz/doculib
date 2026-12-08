@@ -204,21 +204,26 @@ def test_a_journal_layout_keeps_the_science_and_drops_title_authors_history_and_
             item(
                 "text",
                 "Shaojun Pei a,g *, Jian Wang c *, Nyima Nyima d *, Jichun Wang e *, Bing Zhao b, "
-                "Eryong Liu b, Cai Li f, Wei Chen a, Ming Zhou h, Lin Yang a, Hui Xu c, Fang Li d, Jun Ma e, "
+                "Eryong Liu b, Cai Li f, Wei Chen a, Ming Zhou h, Lin Yang a, Hui Xu c, Fang Li d, "
+                "Jun Ma e, "
                 "Qing Sun g, Yan Wu b, Tao Hu f, Lei Zhang h, Xin Liu a and Bo Wang c",
             ),
             item(
                 "text",
                 "a School of Public Health, Peking University, Beijing, People's Republic of "
-                "China; b National Key Laboratory of Intelligent Tracking and Forecasting for Infectious "
-                "Diseases, Beijing, People's Republic of China; c Tibet Center for Disease Control and "
-                "Prevention, Lhasa, People's Republic of China; d Qinghai Provincial People's Hospital",
+                "China; b National Key Laboratory of Intelligent Tracking and Forecasting for "
+                "Infectious "
+                "Diseases, Beijing, People's Republic of China; c Tibet Center for Disease Control "
+                "and "
+                "Prevention, Lhasa, People's Republic of China; d Qinghai Provincial People's "
+                "Hospital",
             ),
             item("section_header", "ABSTRACT", level=1),
             item("text", REAL["abstract"]),
             item(
                 "text",
-                "ARTICLE HISTORY Received 13 July 2026; Revised 8 October 2026; Accepted 8 November 2026",
+                "ARTICLE HISTORY Received 13 July 2026; Revised 8 October 2026; Accepted 8 "
+                "November 2026",
             ),
             item(
                 "text",

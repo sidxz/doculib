@@ -629,7 +629,7 @@ def bands(rows: list[Row]) -> list[dict]:
 def handcheck_sample(rows: list[Row], n: int = 40, seed: int = 0) -> list[tuple[Row, str]]:
     """n/4 each of supports, refutes, near misses and Jev-relevant neutrals, plus every kept
     passage the lowest-half threshold would drop; seeded, so a rerun draws the same rows."""
-    rng, k = random.Random(seed), n // 4
+    rng, k = random.Random(seed), n // 4  # noqa: S311 - a repeatable sample, not a secret
     t = lowest_half(rows)
     picked = [
         (r, f"kept by the reference, dropped at {t:g}")
@@ -973,40 +973,59 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
         else []
     )
     if mark is not None and mark not in shown:
-        shown = sorted(shown[:14] + [mark])
+        shown = sorted([*shown[:14], mark])
     scores = {x: at(scored, x) for x in shown}
-    md += ["", "## Per threshold", ""] + _table(
-        ["t", "recall", "recall_near", "removal", "claims_failed", "passes"],
-        [
+    md += [
+        "",
+        "## Per threshold",
+        "",
+        *_table(
+            ["t", "recall", "recall_near", "removal", "claims_failed", "passes"],
             [
-                x,
-                s["recall"],
-                s["recall_near"],
-                s["removal"],
-                ", ".join(s["claims_failed"]) or "-",
-                s["passes"],
-            ]
-            for x, s in scores.items()
-        ],
-    )
+                [
+                    x,
+                    s["recall"],
+                    s["recall_near"],
+                    s["removal"],
+                    ", ".join(s["claims_failed"]) or "-",
+                    s["passes"],
+                ]
+                for x, s in scores.items()
+            ],
+        ),
+    ]
     claims = sorted({r.claim_id for r in scored})
-    md += ["## Per-claim recall", ""] + _table(
-        ["claim"] + [f"{x:g}" for x in shown],
-        [[cid] + [scores[x]["per_claim"][cid] for x in shown] for cid in claims],
-    )
+    md += [
+        "## Per-claim recall",
+        "",
+        *_table(
+            ["claim"] + [f"{x:g}" for x in shown],
+            [[cid] + [scores[x]["per_claim"][cid] for x in shown] for cid in claims],
+        ),
+    ]
     held = (
         ho["why"]
         or f"recall {ho['recall']:.3f};"
         f" failing: {', '.join(ho['failed']) or 'none'}; passes: {ho['passes']}"
     )
-    md += ["## Held out (each claim at the threshold chosen on the others)", "", held, ""] + _table(
-        ["claim", "threshold"],
-        [[c, x if x is not None else "none"] for c, x in ho["thresholds"].items()],
-    )
-    md += ["## Jev score bands", ""] + _table(
-        ["band", "n", "reference keeps", "stance agreement"],
-        [[b["band"], b["n"], b["kept_share"], b["stance_agreement"]] for b in bands(scored)],
-    )
+    md += [
+        "## Held out (each claim at the threshold chosen on the others)",
+        "",
+        held,
+        "",
+        *_table(
+            ["claim", "threshold"],
+            [[c, x if x is not None else "none"] for c, x in ho["thresholds"].items()],
+        ),
+    ]
+    md += [
+        "## Jev score bands",
+        "",
+        *_table(
+            ["band", "n", "reference keeps", "stance agreement"],
+            [[b["band"], b["n"], b["kept_share"], b["stance_agreement"]] for b in bands(scored)],
+        ),
+    ]
     lost = [r for r in scored if mark is not None and r.ref_bucket in KEPT and _lost(r, mark)]
     md += [f"## Kept passages lost at {mark if mark is None else f'{mark:g}'}", ""]
     md += (
@@ -1025,13 +1044,21 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
         f"bucket agreement {agree:.3f} on {len(both)} rows; shared evidence lines on"
         f" agreeing supports/refutes rows {overlap or 0:.3f}"
     )
-    md += [f"## {CANDIDATE_MODEL} against {REFERENCE_MODEL}", "", pair, ""] + _table(
-        ["reference", "candidate", "n"],
-        [
-            [a, b, n]
-            for (a, b), n in sorted(Counter((r.ref_bucket, r.cand_bucket) for r in both).items())
-        ],
-    )
+    md += [
+        f"## {CANDIDATE_MODEL} against {REFERENCE_MODEL}",
+        "",
+        pair,
+        "",
+        *_table(
+            ["reference", "candidate", "n"],
+            [
+                [a, b, n]
+                for (a, b), n in sorted(
+                    Counter((r.ref_bucket, r.cand_bucket) for r in both).items()
+                )
+            ],
+        ),
+    ]
     where = _in(run)
     jl = [
         d["latency_s"]
@@ -1043,10 +1070,20 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
         f"call median {median(jl) if jl else 0:.2f} s, 90th percentile"
         f" {_pct(jl, 0.9) or 0:.2f} s over {len(jl)} calls"
     )
-    md += ["## Jev latency", "", jev_line, ""] + _table(
-        ["claim", "wall s (parallel, cached calls included)", "Jev failed"],
-        [[c["id"], c.get("jev_wall_s"), c.get("jev_failed")] for c in run["claims"] if "hits" in c],
-    )
+    md += [
+        "## Jev latency",
+        "",
+        jev_line,
+        "",
+        *_table(
+            ["claim", "wall s (parallel, cached calls included)", "Jev failed"],
+            [
+                [c["id"], c.get("jev_wall_s"), c.get("jev_failed")]
+                for c in run["claims"]
+                if "hits" in c
+            ],
+        ),
+    ]
     md += ["## Claude latency (live, uncached, on the surviving passages)", ""]
     md += (
         _table(
@@ -1067,17 +1104,26 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
         " fallback answers under its own name. This is the model each claim's"
         " reference came from."
     )
-    md += ["## Reference verdicts by the model that served them", "", why_blend, ""] + _table(
-        ["claim", *ref_models, "not answered"],
-        [
+    md += [
+        "## Reference verdicts by the model that served them",
+        "",
+        why_blend,
+        "",
+        *_table(
+            ["claim", *ref_models, "not answered"],
             [
-                cid,
-                *[sum(r.claim_id == cid and r.ref_served == m for r in scored) for m in ref_models],
-                sum(r.claim_id == cid and r.ref_served is None for r in scored),
-            ]
-            for cid in claims
-        ],
-    )
+                [
+                    cid,
+                    *[
+                        sum(r.claim_id == cid and r.ref_served == m for r in scored)
+                        for m in ref_models
+                    ],
+                    sum(r.claim_id == cid and r.ref_served is None for r in scored),
+                ]
+                for cid in claims
+            ],
+        ),
+    ]
     md += ["## Failures", ""]
     for m in MODELS:
         now = Counter(
@@ -1111,13 +1157,18 @@ def report_md(rows: list[Row], run: dict, db: Db, hc: dict, lat: dict | None) ->
         {"$or": [where, {"stage": "claim"}]}, {"stage": 1, "model": 1, "cost_usd": 1}
     ):
         groups.setdefault((d["stage"], d["model"]), []).append(d.get("cost_usd"))
-    md += ["", "## Cost", ""] + _table(
-        ["stage", "model", "decisions", "$"],
-        [
-            [stage, model, len(usd), round(_sum(usd), 2)]
-            for (stage, model), usd in sorted(groups.items())
-        ],
-    )
+    md += [
+        "",
+        "## Cost",
+        "",
+        *_table(
+            ["stage", "model", "decisions", "$"],
+            [
+                [stage, model, len(usd), round(_sum(usd), 2)]
+                for (stage, model), usd in sorted(groups.items())
+            ],
+        ),
+    ]
     return "\n".join(md)
 
 

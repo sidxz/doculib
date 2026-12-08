@@ -356,7 +356,7 @@ def test_rows_from_and_the_handcheck_csv_read_the_stored_decisions(corpus, tmp_p
     run, db, papers = corpus
     raw = json.loads((Path(__file__).parent / "fixtures" / "jev.json").read_text())
     cands = frozen(run, 0, db, papers)
-    for c, score in zip(cands, (0.9, 0.4, 0.1)):
+    for c, score in zip(cands, (0.9, 0.4, 0.1), strict=True):
         reply = json.loads(json.dumps(raw))
         reply["answers"]["relevant"]["noul"] = score
         put(
@@ -620,11 +620,11 @@ def keep(db, model, cs, c, served=None, latency=None, **v):
 def tables(md):
     """Each markdown table: its header, then its rows, as lists of cells."""
     out, cur = [], []
-    for ln in md.splitlines() + [""]:
+    for ln in [*md.splitlines(), ""]:
         if ln.startswith("|"):
             cur.append([c.strip() for c in ln.strip("|").split("|")])
         elif cur:
-            out, cur = out + [[cur[0], *cur[2:]]], []
+            out, cur = [*out, [cur[0], *cur[2:]]], []
     return out
 
 

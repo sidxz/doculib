@@ -104,7 +104,7 @@ def index_passages(
             str(x.id): x.payload.get("sha")
             for x in client.retrieve(COLLECTION, ids, with_payload=["sha"], with_vectors=False)
         }
-        todo = [(i, d, p) for i, (d, p) in zip(ids, chunk) if have.get(i) != p["sha"]]
+        todo = [(i, d, p) for i, (d, p) in zip(ids, chunk, strict=True) if have.get(i) != p["sha"]]
         if not todo:
             continue
         texts = [
@@ -132,7 +132,7 @@ def index_passages(
                     **({"owners": d["owners"]} if "owners" in d else {}),
                 },
             )
-            for (i, d, p), dv, s in zip(todo, dense(texts), sparse(texts))
+            for (i, d, p), dv, s in zip(todo, dense(texts), sparse(texts), strict=True)
         ]
         client.upsert(COLLECTION, points=points)
         added += len(points)

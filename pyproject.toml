@@ -45,6 +45,20 @@ line-length = 100
 target-version = "py312"
 extend-exclude = ["internal-docs", "data"]
 
+[tool.ruff.lint]
+# Daikon gen3's rules, and BLE: every blind except already says why it is one
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "S", "BLE"]
+# S101: an assert in src/ narrows a type after a check; none stands on a trust boundary
+ignore = ["S101"]
+# the dashes, the minus sign and the gamma are the text being normalised or tested
+allowed-confusables = ["–", "−", "γ"]
+
+[tool.ruff.lint.per-file-ignores]
+# tests do what these describe: fake keys, partial paths, swallowed probe errors
+"tests/**" = ["S105", "S106", "S110", "S607", "S314"]  # and S314: they parse their own fixtures
+# the environment is set before doculib is imported, as config reads it at import
+"tests/conftest.py" = ["E402"]
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",

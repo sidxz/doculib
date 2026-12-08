@@ -315,8 +315,8 @@ def test_the_page_shows_who_is_signed_in():
 def test_the_page_says_it_is_a_research_preview():
     html = PAGE.read_text(encoding="utf-8")
     assert (
-        "This application is a research preview. Submitted questions are stored and processed by large language models (LLMs) for analysis."
-        in html
+        "This application is a research preview. Submitted questions are stored and processed by"
+        " large language models (LLMs) for analysis." in html
     )
     assert "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered." not in html
     assert 'id="site-foot"' in html

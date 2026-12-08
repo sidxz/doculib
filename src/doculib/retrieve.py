@@ -88,7 +88,9 @@ def candidates(
             lines = read_lines(h["paper_id"], h["first"], h["last"], root)
         except FileNotFoundError:
             continue  # an upload removed since the search
-        sha = hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16]  # passages.py's formula
+        sha = hashlib.sha1("\n".join(lines).encode(), usedforsecurity=False).hexdigest()[
+            :16
+        ]  # passages.py's formula
         if sha != p["sha"]:
             continue  # the text on disk is not the text the database recorded
         out.append(

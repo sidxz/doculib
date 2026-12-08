@@ -379,7 +379,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
     url = a.url or os.environ.get("DOCULIB_URL") or DEFAULT_URL
     try:
         if a.command != "serve":
-            client = client or httpx.Client(base_url=url, timeout=None)
+            client = client or httpx.Client(base_url=url, timeout=None)  # noqa: S113 - an answer streams as long as the judge takes
         a.run(a, client)
         sys.stdout.flush()  # here, so a closed pipe is caught below and not at shutdown
     except Failed as e:

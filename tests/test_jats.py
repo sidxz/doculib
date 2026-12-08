@@ -27,7 +27,10 @@ def test_blocks_in_order_with_citations_and_back_matter_removed():
 
 
 def test_an_article_with_no_body_gives_only_what_it_has():
-    xml = b"<article><front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front></article>"
+    xml = (
+        b"<article><front><article-meta><title-group><article-title>T</article-title>"
+        b"</title-group></article-meta></front></article>"
+    )
     assert parse_jats(xml) == [Block("title", (), "T")]
 
 

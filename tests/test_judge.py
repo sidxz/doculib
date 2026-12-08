@@ -76,7 +76,7 @@ def test_a_candidate_below_the_threshold_is_dropped(world):
 
 
 def test_a_threshold_calibrated_on_another_model_or_prompt_drops_nothing(world):
-    for d in (CAL[:2] + ("typesafe/jev-1.14",), (0.5, "other", CAL[2])):
+    for d in ((*CAL[:2], "typesafe/jev-1.14"), (0.5, "other", CAL[2])):
         assert world["run"](drop=d).counts["dropped"] == 0
 
 

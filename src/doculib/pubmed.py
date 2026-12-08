@@ -117,7 +117,7 @@ def _date(pubdate) -> tuple[str | None, int | None]:
 def parse_records(xml: bytes) -> list[dict]:
     """PubmedArticle and PubmedBookArticle records. Ids come from the record's own id list only."""
     out = []
-    for rec in ET.fromstring(xml):
+    for rec in ET.fromstring(xml):  # noqa: S314 - NCBI's own XML; expat bounds entity expansion
         if rec.tag == "PubmedArticle":
             cit = rec.find("MedlineCitation")
             art = cit.find("Article")

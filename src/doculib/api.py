@@ -420,7 +420,8 @@ def create_app(
 
     real: dict = {}
     lock = threading.Lock()
-    # ponytail: one in-process lock, as the API is one process; a counter in MongoDB if it ever runs more
+    # ponytail: one in-process lock, as the API is one process; a counter in MongoDB if it ever
+    # runs more
     counting = threading.Lock()
     one_paper = threading.Lock()  # one add or remove at a time
 
@@ -595,16 +596,22 @@ def create_app(
 
     @app.put("/papers/{pmid}/pdf")
     async def add_pdf_endpoint(
-        pmid: Annotated[int, PathParam(ge=1)], request: Request, viewer: Viewer, anyway: Anyway = []
-    ) -> dict:  # noqa: B006 - FastAPI copies it
+        pmid: Annotated[int, PathParam(ge=1)],
+        request: Request,
+        viewer: Viewer,
+        anyway: Anyway = [],  # noqa: B006 - FastAPI copies it
+    ) -> dict:
         """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
         user ticked "Add anyway" for."""
         return await run_in_threadpool(await adding(pmid, request, anyway, viewer))
 
     @app.put("/papers/{pmid}/pdf/stream")
     async def add_pdf_stream(
-        pmid: Annotated[int, PathParam(ge=1)], request: Request, viewer: Viewer, anyway: Anyway = []
-    ) -> StreamingResponse:  # noqa: B006
+        pmid: Annotated[int, PathParam(ge=1)],
+        request: Request,
+        viewer: Viewer,
+        anyway: Anyway = [],  # noqa: B006 - FastAPI copies it
+    ) -> StreamingResponse:
         """As PUT /papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),
         then `done` with the answer, or `error` with a status and a detail. The add runs to the
         end even if the reader leaves."""
@@ -655,7 +662,7 @@ def create_app(
         """The models a request may choose, their price, and the server's settings."""
         return {
             "models": [
-                {"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m]))}
+                {"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m], strict=True))}
                 for m in EFFORT
             ],
             "steps": STEP_MODELS,

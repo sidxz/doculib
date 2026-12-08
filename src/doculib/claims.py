@@ -55,7 +55,7 @@ Preserve the logical scope of each exclusion. Do not turn an exclusion that appl
 
 Negative scientific findings, absence of an effect, unsuccessful experiments and numerical thresholds are not evidence-scope exclusions merely because they express negation or a limit.
 
-Return only the fields defined by the output schema. Use empty arrays for absent list-valued fields and null for an unspecified organism."""
+Return only the fields defined by the output schema. Use empty arrays for absent list-valued fields and null for an unspecified organism."""  # noqa: E501 - the prompt's text is part of its cache key
 
 
 class Entity(BaseModel):
