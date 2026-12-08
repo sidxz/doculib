@@ -631,7 +631,7 @@ let reviewAbort = null, reviewRuns = [];  // reviewRuns as summaryRuns, one per 
 let runId = null;                 // the server's id for this ask, also in the URL
 const landing = new URLSearchParams(location.search);  // read before reset() clears the URL
 let site = { signin: false, orcid: null, name: null, per_day: null, left: null, settings: true,
-  add_paper: true, review: true, footer_links: [] };  // GET /me: what this site allows
+  add_paper: true, review: true, footer_links: [], analytics: null };  // GET /me: what this site allows
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
@@ -1813,6 +1813,9 @@ function applySite(me) {
       : me.left === 1 ? "1 credit left today" : `${me.left} credits left today`;
   }
   claimBox.disabled = out;
+  if (me.analytics && !$("analytics"))  // Umami; ?run= ids stay out of it
+    document.head.append(el("script", { id: "analytics", src: me.analytics.src,
+      "data-website-id": me.analytics.website_id, "data-exclude-search": "true" }));
   const siteFoot = $("site-foot");
   siteFoot.replaceChildren(...[
     me.footer_links.length ? el("p", {}, me.footer_links.flatMap((l, i) =>

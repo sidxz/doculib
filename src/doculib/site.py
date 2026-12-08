@@ -37,6 +37,7 @@ class Site:
     open_per_day_total: int = 15
     collaborators: frozenset[str] = frozenset()
     footer_links: tuple[dict, ...] = ()  # each {"label": str, "url": str}
+    analytics: dict | None = None  # Umami's {"src": …, "website_id": …}; None counts no visit
 
     @classmethod
     def from_settings(cls) -> "Site":
@@ -48,7 +49,8 @@ class Site:
                    collaborator_per_day=_count("DOCULIB_COLLABORATOR_PER_DAY",
                                                cls.collaborator_per_day),
                    open_per_day_total=_count("DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
-                   collaborators=_collaborators(), footer_links=_footer_links())
+                   collaborators=_collaborators(), footer_links=_footer_links(),
+                   analytics=_analytics())
         if site.signin and site.review:  # it reads the browser's text and no allowance counts it
             raise ValueError("DOCULIB_REVIEW must be off when ORCID sign-in is on")
         return site
@@ -164,3 +166,13 @@ def _footer_links() -> tuple[dict, ...]:
         raise ValueError('DOCULIB_FOOTER_LINKS must be a JSON list of {"label": …, "url": '
                          '"https://…"}')
     return tuple({"label": x["label"], "url": x["url"]} for x in links)
+
+
+def _analytics() -> dict | None:
+    src, website_id = _get("DOCULIB_UMAMI_SRC"), _get("DOCULIB_UMAMI_WEBSITE_ID")
+    if not (src or website_id):
+        return None
+    if not (src.startswith("https://") and website_id):
+        raise ValueError("Umami needs both DOCULIB_UMAMI_SRC (an https:// address) and "
+                         "DOCULIB_UMAMI_WEBSITE_ID")
+    return {"src": src, "website_id": website_id}

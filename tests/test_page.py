@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import re
 from pathlib import Path
 
@@ -5,6 +7,7 @@ from conftest import mongo_db
 from fastapi.testclient import TestClient
 
 from doculib.api import create_app
+from doculib.site import Site
 
 PAGE = Path(__file__).parent.parent / "src" / "doculib" / "static" / "index.html"
 
@@ -14,6 +17,24 @@ def test_the_page_is_served(tmp_path):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     for hook in ('id="claim"', "/claims/support/stream", "/claims/summarize", 'role="tab"'):
         assert hook in r.text
+
+
+def test_the_page_runs_its_own_script_and_umami_only_where_it_is_set(tmp_path):
+    html = PAGE.read_text(encoding="utf-8")
+    assert html.count("<script") == 1  # the policy lets in one inline script, by its hash
+    script = re.search(r"<script>(.*?)</script>", html, re.DOTALL).group(1)
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+
+    def policy(site):
+        app = create_app(lambda q, e, n, v: [], mongo_db(tmp_path), tmp_path, site=site)
+        return TestClient(app).get("/").headers["content-security-policy"]
+
+    plain = policy(Site())
+    assert f"script-src 'sha256-{digest}';" in plain and "connect-src 'self';" in plain
+    assert "frame-ancestors 'none'" in plain
+    counted = policy(Site(analytics={"src": "https://stats.example.org/s.js", "website_id": "w"}))
+    assert f"script-src 'sha256-{digest}' https://stats.example.org;" in counted
+    assert "connect-src 'self' https://stats.example.org;" in counted
 
 
 def test_the_page_never_parses_api_text_as_html():

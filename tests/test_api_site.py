@@ -74,11 +74,11 @@ def test_me_says_which_panels_exist(claims_app):
     assert TestClient(claims_app(site=site)).get("/me").json() == {
         "signin": False, "orcid": None, "name": None, "per_day": None, "left": None,
         "settings": False,
-        "add_paper": False, "review": False, "footer_links": [link]}
+        "add_paper": False, "review": False, "footer_links": [link], "analytics": None}
     assert TestClient(claims_app(site=Site())).get("/me").json() | {"footer_links": []} == {
         "signin": False, "orcid": None, "name": None, "per_day": None, "left": None,
         "settings": True,
-        "add_paper": True, "review": True, "footer_links": []}
+        "add_paper": True, "review": True, "footer_links": [], "analytics": None}
 
 
 def test_health_pings_the_database(claims_app):

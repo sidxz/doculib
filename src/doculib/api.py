@@ -4,6 +4,8 @@ GET, PUT and DELETE /papers/{pmid}/pdf and PUT /papers/{pmid}/pdf/stream (the us
 GET /papers/{pmid}/pdf-link (where to find a PDF); GET /me (what this site lets the page do) and
 /health. The Site decides which of them are served (site.py)."""
 
+import base64
+import hashlib
 import json
 import math
 import queue
@@ -16,6 +18,7 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import anthropic
 import httpx
@@ -78,6 +81,21 @@ FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic
             ModelError, *INDEX_DOWN, PyMongoError)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
+
+
+def page_policy(html: str, analytics: dict | None) -> str:
+    """The page's Content-Security-Policy: its one inline script, by hash, Umami's host only where
+    the site counts visits, and everything else from this site alone."""
+    script = re.search(r"<script>(.*?)</script>", html, re.DOTALL).group(1)
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    umami = ""
+    if analytics:
+        src = urlsplit(analytics["src"])
+        umami = f" {src.scheme}://{src.netloc}"
+    # ponytail: inline styles allowed; hash the <style> and drop the svg's style= to tighten
+    return (f"default-src 'self'; script-src 'sha256-{digest}'{umami}; "
+            f"connect-src 'self'{umami}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 # the paths each part of the page needs, left out of an app whose Site turns that part off
 SETTINGS_PATHS = {"/models"}
 ADD_PAPER_PATHS = {"/papers/{pmid}/pdf", "/papers/{pmid}/pdf/stream"}
@@ -398,9 +416,12 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         finally:
             one_paper.release()
 
+    policy = page_policy(PAGE.read_text(encoding="utf-8"), site.analytics)
+
     @app.get("/", include_in_schema=False)
     def page() -> FileResponse:  # no-cache: a redeployed page is picked up on the next load
-        return FileResponse(PAGE, media_type="text/html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(PAGE, media_type="text/html",
+                            headers={"Cache-Control": "no-cache", "Content-Security-Policy": policy})
 
     @app.get("/search")
     def search_endpoint(q: Annotated[str, Query(min_length=1)], viewer: Viewer,
@@ -543,7 +564,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 "per_day": per_day(site, who) if who else None,
                 "left": allowance(store(), site, who).left if who else None,
                 "settings": site.settings, "add_paper": site.add_paper, "review": site.review,
-                "footer_links": list(site.footer_links)}
+                "footer_links": list(site.footer_links), "analytics": site.analytics}
 
     @app.get("/health")
     def health() -> dict:

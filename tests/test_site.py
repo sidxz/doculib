@@ -79,7 +79,8 @@ def test_allowances_are_positive_whole_numbers(monkeypatch, name, value):
 
 def test_an_empty_setting_is_an_unset_one(monkeypatch):  # as a blank line in an env file reads
     setenv(monkeypatch, DOCULIB_ASK_PER_DAY="", DOCULIB_REVIEW="", DOCULIB_SECRET="",
-           DOCULIB_COLLABORATORS="", DOCULIB_FOOTER_LINKS="")
+           DOCULIB_COLLABORATORS="", DOCULIB_FOOTER_LINKS="", DOCULIB_UMAMI_SRC="",
+           DOCULIB_UMAMI_WEBSITE_ID="")
     assert Site.from_settings() == Site()
 
 
@@ -99,6 +100,18 @@ def test_footer_links_are_a_json_list_of_https_links(monkeypatch):
                 '[{"label": "", "url": "https://example.org"}]'):
         monkeypatch.setenv("DOCULIB_FOOTER_LINKS", bad)
         with pytest.raises(ValueError, match="DOCULIB_FOOTER_LINKS"):
+            Site.from_settings()
+
+
+def test_umami_needs_an_https_script_and_a_website_id(monkeypatch):
+    setenv(monkeypatch, DOCULIB_UMAMI_SRC="https://stats.example.org/s.js",
+           DOCULIB_UMAMI_WEBSITE_ID="site-1")
+    assert Site.from_settings().analytics == {"src": "https://stats.example.org/s.js",
+                                              "website_id": "site-1"}
+    for src, website_id in (("https://stats.example.org/s.js", ""), ("", "site-1"),
+                            ("http://stats.example.org/s.js", "site-1")):
+        setenv(monkeypatch, DOCULIB_UMAMI_SRC=src, DOCULIB_UMAMI_WEBSITE_ID=website_id)
+        with pytest.raises(ValueError, match="DOCULIB_UMAMI"):
             Site.from_settings()
 
 
