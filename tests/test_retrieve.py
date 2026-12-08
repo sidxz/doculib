@@ -30,7 +30,11 @@ def test_a_paper_carries_its_design_and_citations(tiny_corpus):
     assert c.paper["source"] == "pubmed"
     db.paper_meta.insert_one({"_id": 111, "design": "in_vitro", "design_p": 0.9, "citations": 42})
     c = candidates([HIT], "personal", db, papers)[0]
-    assert (c.paper["design"], c.paper["design_source"], c.paper["citations"]) == ("in_vitro", "jev", 42)
+    assert (c.paper["design"], c.paper["design_source"], c.paper["citations"]) == (
+        "in_vitro",
+        "jev",
+        42,
+    )
 
 
 def test_pubmed_types_outrank_a_jev_label(tiny_corpus):
@@ -41,7 +45,10 @@ def test_pubmed_types_outrank_a_jev_label(tiny_corpus):
     hit = HIT | {"passage_id": "PMID222:2-4", "paper_id": "PMID222"}
     c = candidates([hit], "personal", db, papers)[0]
     assert (c.paper["design"], c.paper["design_source"], c.paper["citations"]) == (
-        "review", "pubmed", 3)
+        "review",
+        "pubmed",
+        3,
+    )
 
 
 def test_rebuild_keeps_the_ranking_metadata(tiny_corpus):

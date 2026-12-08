@@ -11,8 +11,12 @@ from doculib.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 OFF = Site(settings=False, add_paper=False, review=False)
-PDF = {("GET", "/papers/{pmid}/pdf"), ("PUT", "/papers/{pmid}/pdf"),
-       ("DELETE", "/papers/{pmid}/pdf"), ("PUT", "/papers/{pmid}/pdf/stream")}
+PDF = {
+    ("GET", "/papers/{pmid}/pdf"),
+    ("PUT", "/papers/{pmid}/pdf"),
+    ("DELETE", "/papers/{pmid}/pdf"),
+    ("PUT", "/papers/{pmid}/pdf/stream"),
+}
 
 
 def routes(app) -> set[tuple[str, str]]:
@@ -28,9 +32,16 @@ def test_todays_site_serves_every_route(claims_app):
 def test_settings_off_serves_no_models_and_pins_every_choice(claims_app, tiny_corpus):
     c = TestClient(claims_app(site=Site(settings=False)))
     assert c.get("/models").status_code == 404
-    r = c.post("/claims/support/stream", json=ASK | {
-        "claim_model": "claude-haiku-5-5", "judge_model": "claude-haiku-5-5", "fresh": True,
-        "reread_flagged": False})
+    r = c.post(
+        "/claims/support/stream",
+        json=ASK
+        | {
+            "claim_model": "claude-haiku-5-5",
+            "judge_model": "claude-haiku-5-5",
+            "fresh": True,
+            "reread_flagged": False,
+        },
+    )
     assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
     request = tiny_corpus[1].runs.find_one()["request"]
     assert (request["claim_model"], request["judge_model"]) == (CLAIM_MODEL, JUDGE_MODEL)
@@ -46,8 +57,9 @@ def test_settings_on_keeps_the_requests_choices(claims_app, tiny_corpus):
 def test_settings_off_pins_the_summary(claims_app):
     fake = FakeStream("Yes\n\nSupported [1].", INFO)
     r = TestClient(claims_app(site=Site(settings=False), stream_call=fake)).post(
-        "/claims/summarize", json=REQ | {"model": "claude-haiku-5-5", "effort": "high",
-                                        "fresh": True})
+        "/claims/summarize",
+        json=REQ | {"model": "claude-haiku-5-5", "effort": "high", "fresh": True},
+    )
     assert r.status_code == 200
     [params] = fake.calls
     assert params["model"] == SUMMARY_MODEL
@@ -58,27 +70,49 @@ def test_add_paper_off_serves_no_pdf_routes(claims_app):
     app = claims_app(site=Site(add_paper=False))
     assert not PDF & routes(app) and ("GET", "/papers/{pmid}/pdf-link") in routes(app)
     c = TestClient(app)
-    for r in (c.get("/papers/111/pdf"), c.put("/papers/111/pdf", content=b"%PDF"),
-              c.delete("/papers/111/pdf"), c.put("/papers/111/pdf/stream", content=b"%PDF")):
+    for r in (
+        c.get("/papers/111/pdf"),
+        c.put("/papers/111/pdf", content=b"%PDF"),
+        c.delete("/papers/111/pdf"),
+        c.put("/papers/111/pdf/stream", content=b"%PDF"),
+    ):
         assert r.status_code in (404, 405)
 
 
 def test_review_off_serves_no_review(claims_app):
-    assert TestClient(claims_app(site=Site(review=False))).post(
-        "/claims/review", json={}).status_code == 404
+    assert (
+        TestClient(claims_app(site=Site(review=False))).post("/claims/review", json={}).status_code
+        == 404
+    )
 
 
 def test_me_says_which_panels_exist(claims_app):
     link = {"label": "P", "url": "https://e.org"}
     site = Site(settings=False, add_paper=False, review=False, footer_links=(link,))
     assert TestClient(claims_app(site=site)).get("/me").json() == {
-        "signin": False, "orcid": None, "name": None, "per_day": None, "left": None,
+        "signin": False,
+        "orcid": None,
+        "name": None,
+        "per_day": None,
+        "left": None,
         "settings": False,
-        "add_paper": False, "review": False, "footer_links": [link], "analytics": None}
+        "add_paper": False,
+        "review": False,
+        "footer_links": [link],
+        "analytics": None,
+    }
     assert TestClient(claims_app(site=Site())).get("/me").json() | {"footer_links": []} == {
-        "signin": False, "orcid": None, "name": None, "per_day": None, "left": None,
+        "signin": False,
+        "orcid": None,
+        "name": None,
+        "per_day": None,
+        "left": None,
         "settings": True,
-        "add_paper": True, "review": True, "footer_links": [], "analytics": None}
+        "add_paper": True,
+        "review": True,
+        "footer_links": [],
+        "analytics": None,
+    }
 
 
 def test_health_pings_the_database(claims_app):

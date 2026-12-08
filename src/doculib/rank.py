@@ -2,24 +2,72 @@
 
 import math
 
-DESIGNS = ("meta_analysis", "rct", "cohort", "case_control", "cross_sectional", "ecological",
-           "surveillance", "review", "animal", "in_vitro", "case_report", "opinion", "other")
+DESIGNS = (
+    "meta_analysis",
+    "rct",
+    "cohort",
+    "case_control",
+    "cross_sectional",
+    "ecological",
+    "surveillance",
+    "review",
+    "animal",
+    "in_vitro",
+    "case_report",
+    "opinion",
+    "other",
+)
 
 _RULES = [  # first match wins
     ({"Meta-Analysis"}, "meta_analysis"),
     ({"Randomized Controlled Trial"}, "rct"),
     ({"Case Reports"}, "case_report"),
-    ({"Review", "Systematic Review", "Scoping Review", "Practice Guideline", "Guideline",
-      "Consensus Statement"}, "review"),
-    ({"Editorial", "Comment", "Letter", "News", "Newspaper Article", "Biography",
-      "Historical Article", "Portrait", "Interview", "Personal Narrative", "Lecture", "Address"},
-     "opinion"),
+    (
+        {
+            "Review",
+            "Systematic Review",
+            "Scoping Review",
+            "Practice Guideline",
+            "Guideline",
+            "Consensus Statement",
+        },
+        "review",
+    ),
+    (
+        {
+            "Editorial",
+            "Comment",
+            "Letter",
+            "News",
+            "Newspaper Article",
+            "Biography",
+            "Historical Article",
+            "Portrait",
+            "Interview",
+            "Personal Narrative",
+            "Lecture",
+            "Address",
+        },
+        "opinion",
+    ),
     ({"Published Erratum", "Retraction Notice"}, "other"),
 ]
 _STRENGTH = {"strong": 1.0, "moderate": 0.7, "weak": 0.4}
-_DESIGN = {"meta_analysis": 1.00, "rct": 0.96, "cohort": 0.92, "case_control": 0.89,
-           "cross_sectional": 0.86, "review": 0.83, "ecological": 0.83, "surveillance": 0.83,
-           "other": 0.83, "animal": 0.75, "in_vitro": 0.71, "case_report": 0.67, "opinion": 0.67}
+_DESIGN = {
+    "meta_analysis": 1.00,
+    "rct": 0.96,
+    "cohort": 0.92,
+    "case_control": 0.89,
+    "cross_sectional": 0.86,
+    "review": 0.83,
+    "ecological": 0.83,
+    "surveillance": 0.83,
+    "other": 0.83,
+    "animal": 0.75,
+    "in_vitro": 0.71,
+    "case_report": 0.67,
+    "opinion": 0.67,
+}
 
 
 def design_from_types(pub_types: list[str]) -> str | None:
@@ -28,8 +76,9 @@ def design_from_types(pub_types: list[str]) -> str | None:
     return next((design for names, design in _RULES if types & names), None)
 
 
-def weight(strength: str | None, design: str | None, citations: int | None,
-           retracted: bool) -> float:
+def weight(
+    strength: str | None, design: str | None, citations: int | None, retracted: bool
+) -> float:
     if retracted:
         return 0.0
     c = 0.75 + 0.25 * min(1, math.log10(1 + (citations or 0)) / 4)

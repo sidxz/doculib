@@ -6,8 +6,12 @@ from conftest import mongo_db
 
 from doculib.site import SignIn, Site, allowance, per_day, wait_text
 
-SIGNIN = {"DOCULIB_SECRET": "s", "DOCULIB_ORCID_CLIENT_ID": "id",
-          "DOCULIB_ORCID_CLIENT_SECRET": "secret", "DOCULIB_PUBLIC_URL": "https://doculib.example/"}
+SIGNIN = {
+    "DOCULIB_SECRET": "s",
+    "DOCULIB_ORCID_CLIENT_ID": "id",
+    "DOCULIB_ORCID_CLIENT_SECRET": "secret",
+    "DOCULIB_PUBLIC_URL": "https://doculib.example/",
+}
 
 
 def setenv(monkeypatch, **values: str) -> None:
@@ -38,8 +42,9 @@ def test_signin_is_on_with_all_four_settings(monkeypatch):
 
 
 def test_signin_reads_another_orcid_base(monkeypatch):
-    setenv(monkeypatch, **SIGNIN, DOCULIB_REVIEW="off",
-           DOCULIB_ORCID_BASE="https://sandbox.orcid.org/")
+    setenv(
+        monkeypatch, **SIGNIN, DOCULIB_REVIEW="off", DOCULIB_ORCID_BASE="https://sandbox.orcid.org/"
+    )
     assert Site.from_settings().signin.orcid_base == "https://sandbox.orcid.org"
 
 
@@ -61,15 +66,17 @@ def test_signin_with_some_settings_missing_stops_the_start(monkeypatch):
 def test_collaborators_are_trimmed_orcid_ids(monkeypatch):
     monkeypatch.setenv("DOCULIB_COLLABORATORS", " 0000-0002-1825-0097 , 0000-0001-5109-376X")
     assert Site.from_settings().collaborators == frozenset(
-        {"0000-0002-1825-0097", "0000-0001-5109-376X"})
+        {"0000-0002-1825-0097", "0000-0001-5109-376X"}
+    )
     for typo in ("0000-0002-1825-009x", "0000-0002-1825-0098", "0000-0002-1852-0097"):
         monkeypatch.setenv("DOCULIB_COLLABORATORS", typo)  # its case, a digit, two swapped
         with pytest.raises(ValueError, match="DOCULIB_COLLABORATORS"):
             Site.from_settings()
 
 
-@pytest.mark.parametrize("name", ["DOCULIB_ASK_PER_DAY", "DOCULIB_COLLABORATOR_PER_DAY",
-                                  "DOCULIB_OPEN_PER_DAY_TOTAL"])
+@pytest.mark.parametrize(
+    "name", ["DOCULIB_ASK_PER_DAY", "DOCULIB_COLLABORATOR_PER_DAY", "DOCULIB_OPEN_PER_DAY_TOTAL"]
+)
 @pytest.mark.parametrize("value", ["0", "-1", "five", "1.5"])
 def test_allowances_are_positive_whole_numbers(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
@@ -78,38 +85,63 @@ def test_allowances_are_positive_whole_numbers(monkeypatch, name, value):
 
 
 def test_an_empty_setting_is_an_unset_one(monkeypatch):  # as a blank line in an env file reads
-    setenv(monkeypatch, DOCULIB_ASK_PER_DAY="", DOCULIB_REVIEW="", DOCULIB_SECRET="",
-           DOCULIB_COLLABORATORS="", DOCULIB_FOOTER_LINKS="", DOCULIB_UMAMI_SRC="",
-           DOCULIB_UMAMI_WEBSITE_ID="")
+    setenv(
+        monkeypatch,
+        DOCULIB_ASK_PER_DAY="",
+        DOCULIB_REVIEW="",
+        DOCULIB_SECRET="",
+        DOCULIB_COLLABORATORS="",
+        DOCULIB_FOOTER_LINKS="",
+        DOCULIB_UMAMI_SRC="",
+        DOCULIB_UMAMI_WEBSITE_ID="",
+    )
     assert Site.from_settings() == Site()
 
 
 def test_allowances_are_read(monkeypatch):
-    setenv(monkeypatch, DOCULIB_ASK_PER_DAY="3", DOCULIB_COLLABORATOR_PER_DAY="40",
-           DOCULIB_OPEN_PER_DAY_TOTAL="9")
+    setenv(
+        monkeypatch,
+        DOCULIB_ASK_PER_DAY="3",
+        DOCULIB_COLLABORATOR_PER_DAY="40",
+        DOCULIB_OPEN_PER_DAY_TOTAL="9",
+    )
     s = Site.from_settings()
     assert (s.ask_per_day, s.collaborator_per_day, s.open_per_day_total) == (3, 40, 9)
 
 
 def test_footer_links_are_a_json_list_of_https_links(monkeypatch):
-    monkeypatch.setenv("DOCULIB_FOOTER_LINKS",
-                       '[{"label": "Site policies", "url": "https://example.org/p"}]')
+    monkeypatch.setenv(
+        "DOCULIB_FOOTER_LINKS", '[{"label": "Site policies", "url": "https://example.org/p"}]'
+    )
     assert Site.from_settings().footer_links == (
-        {"label": "Site policies", "url": "https://example.org/p"},)
-    for bad in ("not json", '[{"label": "x", "url": "http://example.org"}]', '{"label": "x"}',
-                '[{"label": "", "url": "https://example.org"}]'):
+        {"label": "Site policies", "url": "https://example.org/p"},
+    )
+    for bad in (
+        "not json",
+        '[{"label": "x", "url": "http://example.org"}]',
+        '{"label": "x"}',
+        '[{"label": "", "url": "https://example.org"}]',
+    ):
         monkeypatch.setenv("DOCULIB_FOOTER_LINKS", bad)
         with pytest.raises(ValueError, match="DOCULIB_FOOTER_LINKS"):
             Site.from_settings()
 
 
 def test_umami_needs_an_https_script_and_a_website_id(monkeypatch):
-    setenv(monkeypatch, DOCULIB_UMAMI_SRC="https://stats.example.org/s.js",
-           DOCULIB_UMAMI_WEBSITE_ID="site-1")
-    assert Site.from_settings().analytics == {"src": "https://stats.example.org/s.js",
-                                              "website_id": "site-1"}
-    for src, website_id in (("https://stats.example.org/s.js", ""), ("", "site-1"),
-                            ("http://stats.example.org/s.js", "site-1")):
+    setenv(
+        monkeypatch,
+        DOCULIB_UMAMI_SRC="https://stats.example.org/s.js",
+        DOCULIB_UMAMI_WEBSITE_ID="site-1",
+    )
+    assert Site.from_settings().analytics == {
+        "src": "https://stats.example.org/s.js",
+        "website_id": "site-1",
+    }
+    for src, website_id in (
+        ("https://stats.example.org/s.js", ""),
+        ("", "site-1"),
+        ("http://stats.example.org/s.js", "site-1"),
+    ):
         setenv(monkeypatch, DOCULIB_UMAMI_SRC=src, DOCULIB_UMAMI_WEBSITE_ID=website_id)
         with pytest.raises(ValueError, match="DOCULIB_UMAMI"):
             Site.from_settings()
@@ -121,8 +153,12 @@ ALLOW = Site(collaborators=frozenset({PAL}))
 
 
 def ran(db, viewer: str, ago: timedelta = timedelta(hours=1), n: int = 1) -> None:
-    db.runs.insert_many([{"_id": str(uuid.uuid4()), "viewer": viewer,
-                          "started_at": (NOW - ago).isoformat()} for _ in range(n)])
+    db.runs.insert_many(
+        [
+            {"_id": str(uuid.uuid4()), "viewer": viewer, "started_at": (NOW - ago).isoformat()}
+            for _ in range(n)
+        ]
+    )
 
 
 def stranger(i: int) -> str:
@@ -178,8 +214,17 @@ def test_the_window_is_the_last_24_hours(db):
     assert allowance(db, ALLOW, ME, now=NOW).left == 4
 
 
-@pytest.mark.parametrize(("seconds", "text"), [
-    (0.2, "1 min"), (60, "1 min"), (61, "2 min"), (3540, "59 min"), (3541, "1 h 0 min"),
-    (3 * 3600 + 5 * 60, "3 h 5 min"), (86399.5, "24 h 0 min")])
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0.2, "1 min"),
+        (60, "1 min"),
+        (61, "2 min"),
+        (3540, "59 min"),
+        (3541, "1 h 0 min"),
+        (3 * 3600 + 5 * 60, "3 h 5 min"),
+        (86399.5, "24 h 0 min"),
+    ],
+)
 def test_the_wait_is_hours_and_minutes_rounded_up(seconds, text):
     assert wait_text(seconds) == text

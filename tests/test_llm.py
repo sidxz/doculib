@@ -38,10 +38,14 @@ def message(*parts, phase=None) -> NS:
 
 def response(*parts, status="completed", reason=None, error=None, usage=(1300, 900)) -> NS:
     """A Responses API reply: a reasoning item, then one message holding `parts`."""
-    return NS(model=LUNA, status=status, output=[NS(type="reasoning"), message(*parts)],
-              incomplete_details=NS(reason=reason) if reason else None,
-              error=NS(code=error, message="An error occurred.") if error else None,
-              usage=NS(input_tokens=usage[0], output_tokens=usage[1]))
+    return NS(
+        model=LUNA,
+        status=status,
+        output=[NS(type="reasoning"), message(*parts)],
+        incomplete_details=NS(reason=reason) if reason else None,
+        error=NS(code=error, message="An error occurred.") if error else None,
+        usage=NS(input_tokens=usage[0], output_tokens=usage[1]),
+    )
 
 
 def openai_answering(reply) -> NS:
@@ -59,8 +63,11 @@ def openai_answering(reply) -> NS:
 
 def api_error(code: str | None, cls=openai.BadRequestError, status=400) -> openai.APIStatusError:
     req = httpx2.Request("POST", "https://api.openai.com/v1/responses")
-    return cls(f"Error code: {status} ({code})", body={"code": code, "message": "x"},
-               response=httpx2.Response(status, request=req))
+    return cls(
+        f"Error code: {status} ({code})",
+        body={"code": code, "message": "x"},
+        response=httpx2.Response(status, request=req),
+    )
 
 
 def objects(node):
@@ -103,9 +110,17 @@ def test_a_request_is_translated():
 
 
 def test_an_answer_is_read():
-    assert read_response(response(text('{"a": 1}'))) == ('{"a": 1}', {
-        "input_tokens": 1300, "output_tokens": 900, "served_by": LUNA, "stop_reason": "end_turn",
-        "refusal": None, "attempts": []})
+    assert read_response(response(text('{"a": 1}'))) == (
+        '{"a": 1}',
+        {
+            "input_tokens": 1300,
+            "output_tokens": 900,
+            "served_by": LUNA,
+            "stop_reason": "end_turn",
+            "refusal": None,
+            "attempts": [],
+        },
+    )
 
 
 def test_a_refusal_part_is_a_refusal():
@@ -140,8 +155,9 @@ def test_a_dated_model_name_is_priced_as_the_model_asked(caplog):
     assert info["served_by"] == LUNA
     assert cost(LUNA, info) == pytest.approx((1300 * 0.10 + 900 * 0.50) / 1e6)
     assert "no price" not in caplog.text
-    client = NS(responses=NS(stream=lambda **kw: nullcontext(
-        [NS(type="response.completed", response=r)])))
+    client = NS(
+        responses=NS(stream=lambda **kw: nullcontext([NS(type="response.completed", response=r)]))
+    )
     assert list(stream_openai(client, p))[-1]["served_by"] == LUNA
     r.model = "gpt-6-luna-pro"  # another model, priced as itself (or dearest), never as luna
     assert call_openai(openai_answering(r), p)[1]["served_by"] == "gpt-6-luna-pro"
@@ -160,11 +176,14 @@ def test_a_policy_rejection_is_a_refusal(caplog):
     # the same policy, reported on a response that failed rather than as a 400
     t, info = read_response(response(status="failed", error="bio_policy"))
     assert (t, info["refusal"]) == (None, "openai:policy")
+
     # and a summary turned away as it opens ends on that refusal
     def refused(**kw):
         raise api_error("bio_policy")
 
-    [info] = stream_openai(NS(responses=NS(stream=refused)), summary_params(PROBE) | {"model": LUNA})
+    [info] = stream_openai(
+        NS(responses=NS(stream=refused)), summary_params(PROBE) | {"model": LUNA}
+    )
     assert info["refusal"] == "openai:policy"
 
 
@@ -179,15 +198,25 @@ def delta(t: str, index: int = 0) -> NS:
 
 
 def test_a_stream_yields_text_then_info():
-    events = [NS(type="response.created"), delta("Hel"), delta("lo"),
-              NS(type="response.completed", response=response(text("Hello")))]
+    events = [
+        NS(type="response.created"),
+        delta("Hel"),
+        delta("lo"),
+        NS(type="response.completed", response=response(text("Hello"))),
+    ]
     seen = []
     client = NS(responses=NS(stream=lambda **kw: seen.append(kw) or nullcontext(events)))
     p = summary_params(PROBE) | {"model": LUNA}
     out = list(stream_openai(client, p))
     assert out[:2] == ["Hel", "lo"] and seen == [openai_request(p)]
-    assert out[2] == {"input_tokens": 1300, "output_tokens": 900, "served_by": LUNA,
-                      "stop_reason": "end_turn", "refusal": None, "attempts": []}
+    assert out[2] == {
+        "input_tokens": 1300,
+        "output_tokens": 900,
+        "served_by": LUNA,
+        "stop_reason": "end_turn",
+        "refusal": None,
+        "attempts": [],
+    }
     cut = response(text("Hel"), status="incomplete", reason="max_output_tokens")
     events[-1] = NS(type="response.incomplete", response=cut)
     assert list(stream_openai(client, p))[-1]["stop_reason"] == "max_tokens"  # a cut-off ends too
@@ -198,16 +227,25 @@ def test_a_stream_yields_text_then_info():
 
 def test_only_the_final_answer_is_read():
     r = response()
-    r.output = [message(text("Checking the passage. "), phase="commentary"),
-                message(text('{"a": 1}'), phase="final_answer")]
+    r.output = [
+        message(text("Checking the passage. "), phase="commentary"),
+        message(text('{"a": 1}'), phase="final_answer"),
+    ]
     assert read_response(r)[0] == '{"a": 1}'
-    events = [NS(type="response.created"),
-              NS(type="response.output_item.added", output_index=0, item=r.output[0]),
-              delta("Checking the passage. ", 0),
-              NS(type="response.output_item.added", output_index=1, item=r.output[1]),
-              delta("Hel", 1), delta("lo", 1), NS(type="response.completed", response=r)]
+    events = [
+        NS(type="response.created"),
+        NS(type="response.output_item.added", output_index=0, item=r.output[0]),
+        delta("Checking the passage. ", 0),
+        NS(type="response.output_item.added", output_index=1, item=r.output[1]),
+        delta("Hel", 1),
+        delta("lo", 1),
+        NS(type="response.completed", response=r),
+    ]
     client = NS(responses=NS(stream=lambda **kw: nullcontext(events)))
-    assert list(stream_openai(client, summary_params(PROBE) | {"model": LUNA}))[:-1] == ["Hel", "lo"]
+    assert list(stream_openai(client, summary_params(PROBE) | {"model": LUNA}))[:-1] == [
+        "Hel",
+        "lo",
+    ]
 
 
 def never():
@@ -228,8 +266,13 @@ def test_the_router_never_builds_the_other_client(monkeypatch):
     monkeypatch.undo()
 
     seen = []
-    m = NS(stop_reason="end_turn", content=[NS(type="text", text='{"b": 2}')], stop_details=None,
-           model="claude-opus-5-5", usage=NS(input_tokens=10, output_tokens=5))
+    m = NS(
+        stop_reason="end_turn",
+        content=[NS(type="text", text='{"b": 2}')],
+        stop_details=None,
+        model="claude-opus-5-5",
+        usage=NS(input_tokens=10, output_tokens=5),
+    )
     claude = NS(beta=NS(messages=NS(create=lambda **kw: seen.append(kw) or m)))
     call = make_call(anthropic=lambda: claude, openai=never)
     assert call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict)))[0] == '{"b": 2}'

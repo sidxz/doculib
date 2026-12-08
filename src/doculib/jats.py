@@ -15,8 +15,15 @@ class Block:
 
 _DROP = {"tex-math", "fig", "table-wrap", "disp-formula", "fn", "supplementary-material"}
 _BLOCK = {"title", "p", "label", "list-item", "caption", "tr", "td", "th"}  # a space follows these
-_NOT_ABSTRACT = {"graphical", "teaser", "toc", "precis", "web-summary", "author-highlights",
-                 "key-points"}
+_NOT_ABSTRACT = {
+    "graphical",
+    "teaser",
+    "toc",
+    "precis",
+    "web-summary",
+    "author-highlights",
+    "key-points",
+}
 
 
 _CITE = "\x00"  # marks a removed citation until the brackets around it are cleaned up
@@ -25,6 +32,7 @@ _SEP = r"\s,;–\-"
 
 def text_of(el) -> str:
     """Text of an element, leaving out citations, formulas, figures and tables."""
+
     def walk(e):
         parts = [e.text or ""]
         for c in e:

@@ -42,9 +42,13 @@ from doculib.pmc import fetch_article, load_article, retrying_get, write_gz
 from doculib.pubmed import efetch, enumerate_pmids, parse_records
 
 PILOT = ROOT / "pilot"
-QUERIES = ["griselimycin DnaN sliding clamp", "isocitrate lyase persistence",
-           "bedaquiline ATP synthase", "vitamin D supplementation tuberculosis treatment outcome",
-           "non-replicating hypoxia Wayne model"]
+QUERIES = [
+    "griselimycin DnaN sliding clamp",
+    "isocitrate lyase persistence",
+    "bedaquiline ATP synthase",
+    "vitamin D supplementation tuberculosis treatment outcome",
+    "non-replicating hypoxia Wayne model",
+]
 MEASURED_2026_12_04 = {"all": 314_234, "pmc": 98_205, "oa": 66_636}
 STRATA = ("oa", "pmc_not_oa", "no_pmc")
 
@@ -56,22 +60,36 @@ def log(*a) -> None:
     _log.info(" ".join(map(str, a)))
 
 
-def sample_roster(ids_all: list[int], ids_pmc: list[int], ids_oa: list[int], n_oa: int,
-                  n_pmc: int, n_abs: int, seed: int) -> dict[str, list[int]]:
+def sample_roster(
+    ids_all: list[int],
+    ids_pmc: list[int],
+    ids_oa: list[int],
+    n_oa: int,
+    n_pmc: int,
+    n_abs: int,
+    seed: int,
+) -> dict[str, list[int]]:
     """A stratified, repeatable sample. A stratum smaller than its n is taken whole."""
     rng = random.Random(seed)
     oa, pmc = set(ids_oa), set(ids_pmc)
-    strata = {"oa": sorted(oa), "pmc_not_oa": sorted(pmc - oa),
-              "no_pmc": sorted(set(ids_all) - pmc - oa)}
+    strata = {
+        "oa": sorted(oa),
+        "pmc_not_oa": sorted(pmc - oa),
+        "no_pmc": sorted(set(ids_all) - pmc - oa),
+    }
     want = {"oa": n_oa, "pmc_not_oa": n_pmc, "no_pmc": n_abs}
-    return {k: sorted(v if len(v) <= want[k] else rng.sample(v, want[k]))
-            for k, v in strata.items()}
+    return {
+        k: sorted(v if len(v) <= want[k] else rng.sample(v, want[k])) for k, v in strata.items()
+    }
 
 
 def _records(raw: Path) -> dict[int, dict]:
     """Every record in every efetch batch on disk, by PMID."""
-    return {r["pmid"]: r for f in sorted((raw / "pubmed").glob("*.xml.gz"))
-            for r in parse_records(gzip.decompress(f.read_bytes()))}
+    return {
+        r["pmid"]: r
+        for f in sorted((raw / "pubmed").glob("*.xml.gz"))
+        for r in parse_records(gzip.decompress(f.read_bytes()))
+    }
 
 
 def _roster(raw: Path = RAW) -> dict:
@@ -85,8 +103,12 @@ def _hit_rates(raw: Path, sample: dict, records: dict) -> dict:
     for k in STRATA:
         pmcids = [records[i]["pmcid"] for i in sample[k] if i in records and records[i]["pmcid"]]
         found = sum((raw / "pmc" / f"{p}.json.gz").exists() for p in pmcids)
-        out[k] = {"sampled": len(sample[k]), "asked": len(pmcids), "found": found,
-                  "share": found / len(pmcids) if pmcids else 0.0}
+        out[k] = {
+            "sampled": len(sample[k]),
+            "asked": len(pmcids),
+            "found": found,
+            "share": found / len(pmcids) if pmcids else 0.0,
+        }
     return out
 
 
@@ -100,6 +122,7 @@ def _alloc(p: Path) -> int:
         return 0
     if p.is_file():
         return p.stat().st_blocks * 512
+
     def alloc(f: Path) -> int:
         try:
             return f.stat().st_blocks * 512  # follows links: the HF cache links into a shared store
@@ -109,8 +132,15 @@ def _alloc(p: Path) -> int:
     return sum(map(alloc, [p, *p.rglob("*")]))
 
 
-def harvest(client: httpx.Client, raw: Path = RAW, n_oa: int = 1400, n_pmc: int = 200,
-            n_abs: int = 400, seed: int = 20261204, everything: bool = False) -> dict:
+def harvest(
+    client: httpx.Client,
+    raw: Path = RAW,
+    n_oa: int = 1400,
+    n_pmc: int = 200,
+    n_abs: int = 400,
+    seed: int = 20261204,
+    everything: bool = False,
+) -> dict:
     """Roster, PubMed records, then bucket files. Nothing on disk is fetched again."""
     before = _size(raw)
     path = raw / ("roster-full.json.gz" if everything else "roster.json.gz")
@@ -122,11 +152,18 @@ def harvest(client: httpx.Client, raw: Path = RAW, n_oa: int = 1400, n_pmc: int 
         ids_pmc = enumerate_pmids(client, f"({TB_QUERY}) AND {PMC_FILTER}")
         ids_oa = enumerate_pmids(client, f"({TB_QUERY}) AND {OA_FILTER}")
         n = len(ids_all)
-        sample = (sample_roster(ids_all, ids_pmc, ids_oa, n, n, n, seed) if everything
-                  else sample_roster(ids_all, ids_pmc, ids_oa, n_oa, n_pmc, n_abs, seed))
-        roster = {"query": TB_QUERY, "date": date.today().isoformat(), "seed": seed,
-                  "counts": {"all": len(ids_all), "pmc": len(ids_pmc), "oa": len(ids_oa)},
-                  "sample": sample}
+        sample = (
+            sample_roster(ids_all, ids_pmc, ids_oa, n, n, n, seed)
+            if everything
+            else sample_roster(ids_all, ids_pmc, ids_oa, n_oa, n_pmc, n_abs, seed)
+        )
+        roster = {
+            "query": TB_QUERY,
+            "date": date.today().isoformat(),
+            "seed": seed,
+            "counts": {"all": len(ids_all), "pmc": len(ids_pmc), "oa": len(ids_oa)},
+            "sample": sample,
+        }
         raw.mkdir(parents=True, exist_ok=True)
         write_gz(path, json.dumps(roster).encode())
 
@@ -134,7 +171,7 @@ def harvest(client: httpx.Client, raw: Path = RAW, n_oa: int = 1400, n_pmc: int 
     (raw / "pubmed").mkdir(parents=True, exist_ok=True)
     log(f"efetch: {len(ids)} ids")
     for n in range(0, len(ids), EFETCH_BATCH):
-        batch = ids[n:n + EFETCH_BATCH]
+        batch = ids[n : n + EFETCH_BATCH]
         name = hashlib.sha1(",".join(map(str, batch)).encode()).hexdigest()[:16]
         f = raw / "pubmed" / f"{name}.xml.gz"
         if f.exists():
@@ -155,10 +192,12 @@ def harvest(client: httpx.Client, raw: Path = RAW, n_oa: int = 1400, n_pmc: int 
         for i, _ in enumerate(pool.map(lambda p: fetch_article(get, p, raw / "pmc"), pmcids), 1):
             if i % 5000 == 0:
                 log(f"bucket: {i} of {len(pmcids)}")
-    return {"counts": roster["counts"],
-            "sampled": {k: len(v) for k, v in roster["sample"].items()},
-            "hit_rate": _hit_rates(raw, roster["sample"], records),
-            "bytes_written": _size(raw) - before}
+    return {
+        "counts": roster["counts"],
+        "sampled": {k: len(v) for k, v in roster["sample"].items()},
+        "hit_rate": _hit_rates(raw, roster["sample"], records),
+        "bytes_written": _size(raw) - before,
+    }
 
 
 def build(raw: Path, root: Path, db: Db) -> dict:
@@ -179,9 +218,13 @@ def build(raw: Path, root: Path, db: Db) -> dict:
         pid = build_paper(rec, art[0] if art else None, blocks, root)
         (fulltext if art else abstract_only).add(pid)
     _, n_passages = rebuild(db, root)
-    return {"papers": len(fulltext | abstract_only), "fulltext": len(fulltext),
-            "abstract_only": len(abstract_only), "parse_failures": sorted(failures),
-            "passages": n_passages}
+    return {
+        "papers": len(fulltext | abstract_only),
+        "fulltext": len(fulltext),
+        "abstract_only": len(abstract_only),
+        "parse_failures": sorted(failures),
+        "passages": n_passages,
+    }
 
 
 def index(db: Db, root: Path = PAPERS) -> dict:
@@ -195,9 +238,12 @@ def index(db: Db, root: Path = PAPERS) -> dict:
     t = time.perf_counter()
     added = index_passages(client, db, dense, sparse, root, batch=256)
     seconds = time.perf_counter() - t
-    out = {"added": added, "seconds": round(seconds, 1),
-           "passages_per_second": round(added / seconds, 1) if seconds else 0.0,
-           "pruned": prune(client, db)}
+    out = {
+        "added": added,
+        "seconds": round(seconds, 1),
+        "passages_per_second": round(added / seconds, 1) if seconds else 0.0,
+        "pruned": prune(client, db),
+    }
     if added:  # the report reads the speed of the last run that embedded anything
         PILOT.mkdir(parents=True, exist_ok=True)
         (PILOT / "index.json").write_text(json.dumps(out))
@@ -219,10 +265,16 @@ def project(per: dict, counts: dict, fixed_bytes: int, budget_gb: float = DISK_B
     total = sum(parts.values())
     total_float16 = total - passages * 768 * 2
     total_gb, total_float16_gb = total / 1e9, total_float16 / 1e9
-    return {"fulltext": n_ft, "abstract_only": n_abs, "passages": passages,
-            "gb": {k: v / 1e9 for k, v in parts.items()},
-            "total_gb": total_gb, "total_float16_gb": total_float16_gb,
-            "fits": total_gb <= budget_gb, "fits_float16": total_float16_gb <= budget_gb}
+    return {
+        "fulltext": n_ft,
+        "abstract_only": n_abs,
+        "passages": passages,
+        "gb": {k: v / 1e9 for k, v in parts.items()},
+        "total_gb": total_gb,
+        "total_float16_gb": total_float16_gb,
+        "fits": total_gb <= budget_gb,
+        "fits_float16": total_float16_gb <= budget_gb,
+    }
 
 
 def _pct(xs: list, q: float):
@@ -243,37 +295,67 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     roster, records = _roster(), _records(RAW)
     sample, counts = roster["sample"], roster["counts"]
     docs = list(db.papers.find())
-    passages = sorted(({**p, "paper_id": d["_id"]} for d in docs for p in d["passages"]),
-                      key=lambda p: p["id"])
+    passages = sorted(
+        ({**p, "paper_id": d["_id"]} for d in docs for p in d["passages"]), key=lambda p: p["id"]
+    )
     ids = {d["id"] for d in docs}
     by_paper = Counter(p["paper_id"] for p in passages)
     s = []
 
-    s.append("## Counts\n\n" + _table(
-        ["", "all", "in PMC", "open access"],
-        [["enumerated " + roster["date"], *(f"{counts[k]:,}" for k in ("all", "pmc", "oa"))],
-         ["2026-12-04", *(f"{MEASURED_2026_12_04[k]:,}" for k in ("all", "pmc", "oa"))],
-         ["difference", *(f"{counts[k] / MEASURED_2026_12_04[k] - 1:+.1%}"
-                          for k in ("all", "pmc", "oa"))]])
-        + "\n\nSampled: " + ", ".join(f"{k} {len(sample[k]):,}" for k in STRATA)
-        + f"; {len(docs):,} papers in the database.")
+    s.append(
+        "## Counts\n\n"
+        + _table(
+            ["", "all", "in PMC", "open access"],
+            [
+                ["enumerated " + roster["date"], *(f"{counts[k]:,}" for k in ("all", "pmc", "oa"))],
+                ["2026-12-04", *(f"{MEASURED_2026_12_04[k]:,}" for k in ("all", "pmc", "oa"))],
+                [
+                    "difference",
+                    *(
+                        f"{counts[k] / MEASURED_2026_12_04[k] - 1:+.1%}"
+                        for k in ("all", "pmc", "oa")
+                    ),
+                ],
+            ],
+        )
+        + "\n\nSampled: "
+        + ", ".join(f"{k} {len(sample[k]):,}" for k in STRATA)
+        + f"; {len(docs):,} papers in the database."
+    )
 
     hits = _hit_rates(RAW, sample, records)
-    built = {k: sum(1 for i in sample[k] if i in records and records[i]["pmcid"] in ids)
-             for k in STRATA}
-    s.append("## Bucket hit rate\n\nAsked: sampled records with a PMCID. Full text: the share of "
-             "the stratum that became a full-text folder.\n\n" + _table(
-                 ["stratum", "sampled", "asked", "found", "share", "full text built", "share"],
-                 [[k, h["sampled"], h["asked"], h["found"], f"{h['share']:.1%}", built[k],
-                   f"{built[k] / h['sampled']:.1%}" if h["sampled"] else "-"]
-                  for k, h in hits.items()]))
+    built = {
+        k: sum(1 for i in sample[k] if i in records and records[i]["pmcid"] in ids) for k in STRATA
+    }
+    s.append(
+        "## Bucket hit rate\n\nAsked: sampled records with a PMCID. Full text: the share of "
+        "the stratum that became a full-text folder.\n\n"
+        + _table(
+            ["stratum", "sampled", "asked", "found", "share", "full text built", "share"],
+            [
+                [
+                    k,
+                    h["sampled"],
+                    h["asked"],
+                    h["found"],
+                    f"{h['share']:.1%}",
+                    built[k],
+                    f"{built[k] / h['sampled']:.1%}" if h["sampled"] else "-",
+                ]
+                for k, h in hits.items()
+            ],
+        )
+    )
 
     lic = Counter(d["license_code"] or "(none: abstract only)" for d in docs)
     public = {d["id"] for d in docs if "public" in d["editions"]}
-    s.append("## Licences and editions\n\n" + _table(["licence", "papers"], lic.most_common())
-             + f"\n\nPublic: {len(public) / max(len(docs), 1):.1%} of papers, "
-             f"{sum(p['paper_id'] in public for p in passages) / max(len(passages), 1):.1%}"
-             " of passages.")
+    s.append(
+        "## Licences and editions\n\n"
+        + _table(["licence", "papers"], lic.most_common())
+        + f"\n\nPublic: {len(public) / max(len(docs), 1):.1%} of papers, "
+        f"{sum(p['paper_id'] in public for p in passages) / max(len(passages), 1):.1%}"
+        " of passages."
+    )
 
     batch_files = list((RAW / "pubmed").glob("*.xml.gz"))
     raw_pubmed = sum(map(_alloc, batch_files)) / max(len(records), 1)
@@ -282,8 +364,11 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
     for d in docs:
         kind = "fulltext" if d["source"] == "pmc" else "abstract_only"
         lines = read_lines(d["id"], 1, d["n_lines"], PAPERS)
-        raw_b = raw_pubmed + (sum(_alloc(RAW / "pmc" / f"{d['pmcid']}.{x}")
-                                  for x in ("xml.gz", "json.gz")) if kind == "fulltext" else 0)
+        raw_b = raw_pubmed + (
+            sum(_alloc(RAW / "pmc" / f"{d['pmcid']}.{x}") for x in ("xml.gz", "json.gz"))
+            if kind == "fulltext"
+            else 0
+        )
         k = per_kind[kind]
         k["raw"].append(raw_b)
         k["folder"].append(_alloc(PAPERS / d["id"]))
@@ -293,45 +378,72 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
         for b in read_blocks(d["id"], PAPERS):
             if b["kind"] == "table":
                 continue
-            for line in lines[b["first"] - 1:b["last"]]:
+            for line in lines[b["first"] - 1 : b["last"]]:
                 lines_seen += 1
                 if line[:1].islower() or len(line.split()) < 3:
                     suspects += 1
                     if len(examples) < 15:
                         examples.append(f"{d['id']}: {line}")
     mean = {kind: {m: statistics.fmean(v) for m, v in k.items()} for kind, k in per_kind.items()}
-    s.append("## Per-paper sizes\n\nMeans. Raw and folder sizes are allocated bytes "
-             "(st_blocks * 512); raw includes the paper's share of its PubMed batch file.\n\n"
-             + _table(["", "papers", "raw bytes", "folder bytes", "lines", "passages", "words"],
-                      [[kind, len(per_kind[kind]["raw"]), *(f"{mean[kind][m]:,.0f}" for m in
-                        ("raw", "folder", "lines")), f"{mean[kind]['passages']:.1f}",
-                        f"{mean[kind]['words']:,.0f}"] for kind in mean]))
+    s.append(
+        "## Per-paper sizes\n\nMeans. Raw and folder sizes are allocated bytes "
+        "(st_blocks * 512); raw includes the paper's share of its PubMed batch file.\n\n"
+        + _table(
+            ["", "papers", "raw bytes", "folder bytes", "lines", "passages", "words"],
+            [
+                [
+                    kind,
+                    len(per_kind[kind]["raw"]),
+                    *(f"{mean[kind][m]:,.0f}" for m in ("raw", "folder", "lines")),
+                    f"{mean[kind]['passages']:.1f}",
+                    f"{mean[kind]['words']:,.0f}",
+                ]
+                for kind in mean
+            ],
+        )
+    )
 
     words = [p["n_words"] for p in passages]
     n = max(len(words), 1)
-    s.append("## Passages\n\n" + _table(["kind", "passages"],
-                                        Counter(p["kind"] for p in passages).most_common())
-             + f"\n\nTotal {len(passages):,}. Words at the 5th, 50th and 95th percentile: "
-             f"{_pct(words, .05)}, {_pct(words, .5)}, {_pct(words, .95)}. Under 50 words: "
-             f"{sum(w < 50 for w in words) / n:.1%}. Over 350: {sum(w > 350 for w in words) / n:.1%}.")
+    s.append(
+        "## Passages\n\n"
+        + _table(["kind", "passages"], Counter(p["kind"] for p in passages).most_common())
+        + f"\n\nTotal {len(passages):,}. Words at the 5th, 50th and 95th percentile: "
+        f"{_pct(words, 0.05)}, {_pct(words, 0.5)}, {_pct(words, 0.95)}. Under 50 words: "
+        f"{sum(w < 50 for w in words) / n:.1%}. Over 350: {sum(w > 350 for w in words) / n:.1%}."
+    )
 
-    s.append(f"## Sentence-split suspects\n\n{suspects:,} of {lines_seen:,} lines "
-             f"({suspects / max(lines_seen, 1):.2%}) start lowercase or have under 3 words "
-             "(table lines left out). Examples:\n\n" + "\n".join(f"- `{e}`" for e in examples))
+    s.append(
+        f"## Sentence-split suspects\n\n{suspects:,} of {lines_seen:,} lines "
+        f"({suspects / max(lines_seen, 1):.2%}) start lowercase or have under 3 words "
+        "(table lines left out). Examples:\n\n" + "\n".join(f"- `{e}`" for e in examples)
+    )
 
-    with_xml = {r["pmcid"] for r in records.values()
-                if r["pmcid"] and (RAW / "pmc" / f"{r['pmcid']}.json.gz").exists()}
+    with_xml = {
+        r["pmcid"]
+        for r in records.values()
+        if r["pmcid"] and (RAW / "pmc" / f"{r['pmcid']}.json.gz").exists()
+    }
     failures = sorted(with_xml - ids)
-    s.append(f"## Parse failures\n\n{len(failures)} of {len(with_xml)} papers with bucket files "
-             f"({len(failures) / max(len(with_xml), 1):.1%}) fell back to the abstract: "
-             + (", ".join(failures) or "none") + ".")
+    s.append(
+        f"## Parse failures\n\n{len(failures)} of {len(with_xml)} papers with bucket files "
+        f"({len(failures) / max(len(with_xml), 1):.1%}) fell back to the abstract: "
+        + (", ".join(failures) or "none")
+        + "."
+    )
 
     # measurements that need the models and Qdrant
-    speed = json.loads((PILOT / "index.json").read_text()) if (PILOT / "index.json").exists() else {}
+    speed = (
+        json.loads((PILOT / "index.json").read_text()) if (PILOT / "index.json").exists() else {}
+    )
     client = QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300)
     points = client.count(COLLECTION).count
-    du = subprocess.run(["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],
-                        capture_output=True, text=True, check=True)
+    du = subprocess.run(
+        ["docker", "exec", "doculib-qdrant", "du", "-sk", "/qdrant/storage"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     qdrant_bytes = int(du.stdout.split()[0]) * 1024
     st = next(db.papers.aggregate([{"$collStats": {"storageStats": {}}}]))["storageStats"]
     mongo_bytes = st["storageSize"] + st["totalIndexSize"]
@@ -346,52 +458,94 @@ def report(db: Db, out: Path = PILOT / "report.md") -> str:
 
     ft, ab = mean.get("fulltext", {}), mean.get("abstract_only", {})
     sampled = {k: len(sample[k]) for k in STRATA}
-    per = {"hit_oa": built["oa"] / max(sampled["oa"], 1),
-           "hit_pmc_not_oa": built["pmc_not_oa"] / max(sampled["pmc_not_oa"], 1),
-           "passages_ft": ft.get("passages", 0), "passages_abs": ab.get("passages", 0),
-           "raw_ft": ft.get("raw", 0) - raw_pubmed, "raw_pubmed": raw_pubmed,
-           "folder_ft": ft.get("folder", 0), "folder_abs": ab.get("folder", 0),
-           "mongo_per_passage": mongo_bytes / max(len(passages), 1),
-           "qdrant_per_passage": qdrant_bytes / max(points, 1)}
+    per = {
+        "hit_oa": built["oa"] / max(sampled["oa"], 1),
+        "hit_pmc_not_oa": built["pmc_not_oa"] / max(sampled["pmc_not_oa"], 1),
+        "passages_ft": ft.get("passages", 0),
+        "passages_abs": ab.get("passages", 0),
+        "raw_ft": ft.get("raw", 0) - raw_pubmed,
+        "raw_pubmed": raw_pubmed,
+        "folder_ft": ft.get("folder", 0),
+        "folder_abs": ab.get("folder", 0),
+        "mongo_per_passage": mongo_bytes / max(len(passages), 1),
+        "qdrant_per_passage": qdrant_bytes / max(points, 1),
+    }
     hf_home = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
-    fixed = {".venv": _alloc(Path(".venv")),
-             "granite model": _alloc(hf_home / "hub" / "models--ibm-granite--granite-embedding-english-r2"),
-             "bm25 model": _alloc(Path(os.environ.get(
-                 "FASTEMBED_CACHE_PATH", Path(tempfile.gettempdir()) / "fastembed_cache")))}
+    fixed = {
+        ".venv": _alloc(Path(".venv")),
+        "granite model": _alloc(
+            hf_home / "hub" / "models--ibm-granite--granite-embedding-english-r2"
+        ),
+        "bm25 model": _alloc(
+            Path(
+                os.environ.get(
+                    "FASTEMBED_CACHE_PATH", Path(tempfile.gettempdir()) / "fastembed_cache"
+                )
+            )
+        ),
+    }
     p = project(per, counts, sum(fixed.values()))
 
     pps = speed.get("passages_per_second", 0)
-    s.append(f"## Embedding speed\n\n{pps} passages a second ({speed.get('added', 0):,} passages "
-             f"in {speed.get('seconds', 0)} s, dense and BM25 together). At that speed the "
-             f"projected {p['passages']:,.0f} passages take "
-             + (f"{p['passages'] / pps / 3600:.1f} hours." if pps else "(no measurement)."))
-    s.append(f"## Index size\n\nQdrant storage {qdrant_bytes / 1e6:,.1f} MB for {points:,} points "
-             f"({per['qdrant_per_passage']:,.0f} bytes a passage, dense vectors stored as "
-             f"{DENSE_DATATYPE}; fixed overheads are spread over few points at pilot scale, so "
-             f"this overestimates). MongoDB's papers {mongo_bytes / 1e6:,.1f} MB "
-             f"({per['mongo_per_passage']:,.0f} bytes a passage).")
-    s.append("## Search latency\n\nFive queries, three runs each, in process (query embedding "
-             "and Qdrant), personal edition.\n\n" + _table(
-                 ["limit", "median ms", "slowest ms"],
-                 [[k, f"{statistics.median(v):.0f}", f"{max(v):.0f}"] for k, v in times.items()]))
-    s.append("## Projection to the full slice\n\n" + _table(
-        ["", "value"],
-        [["full-text papers", f"{p['fulltext']:,.0f}"], ["abstract-only", f"{p['abstract_only']:,.0f}"],
-         ["passages", f"{p['passages']:,.0f}"],
-         *[[f"{k} GB", f"{v:.2f}"] for k, v in p["gb"].items()],
-         ["total GB", f"{p['total_gb']:.2f}"], ["total GB, float16 vectors", f"{p['total_float16_gb']:.2f}"],
-         ["budget GB", DISK_BUDGET_GB]])
-        + "\n\nFixed costs: " + ", ".join(f"{k} {v / 1e9:.2f} GB" for k, v in fixed.items())
-        + ".\n\nPer-paper inputs: " + ", ".join(f"{k} {v:,.3f}" for k, v in per.items()) + ".")
-    verdict = ("fits at float32" if p["fits"] else
-               "fits only at float16" if p["fits_float16"] else "does not fit")
+    s.append(
+        f"## Embedding speed\n\n{pps} passages a second ({speed.get('added', 0):,} passages "
+        f"in {speed.get('seconds', 0)} s, dense and BM25 together). At that speed the "
+        f"projected {p['passages']:,.0f} passages take "
+        + (f"{p['passages'] / pps / 3600:.1f} hours." if pps else "(no measurement).")
+    )
+    s.append(
+        f"## Index size\n\nQdrant storage {qdrant_bytes / 1e6:,.1f} MB for {points:,} points "
+        f"({per['qdrant_per_passage']:,.0f} bytes a passage, dense vectors stored as "
+        f"{DENSE_DATATYPE}; fixed overheads are spread over few points at pilot scale, so "
+        f"this overestimates). MongoDB's papers {mongo_bytes / 1e6:,.1f} MB "
+        f"({per['mongo_per_passage']:,.0f} bytes a passage)."
+    )
+    s.append(
+        "## Search latency\n\nFive queries, three runs each, in process (query embedding "
+        "and Qdrant), personal edition.\n\n"
+        + _table(
+            ["limit", "median ms", "slowest ms"],
+            [[k, f"{statistics.median(v):.0f}", f"{max(v):.0f}"] for k, v in times.items()],
+        )
+    )
+    s.append(
+        "## Projection to the full slice\n\n"
+        + _table(
+            ["", "value"],
+            [
+                ["full-text papers", f"{p['fulltext']:,.0f}"],
+                ["abstract-only", f"{p['abstract_only']:,.0f}"],
+                ["passages", f"{p['passages']:,.0f}"],
+                *[[f"{k} GB", f"{v:.2f}"] for k, v in p["gb"].items()],
+                ["total GB", f"{p['total_gb']:.2f}"],
+                ["total GB, float16 vectors", f"{p['total_float16_gb']:.2f}"],
+                ["budget GB", DISK_BUDGET_GB],
+            ],
+        )
+        + "\n\nFixed costs: "
+        + ", ".join(f"{k} {v / 1e9:.2f} GB" for k, v in fixed.items())
+        + ".\n\nPer-paper inputs: "
+        + ", ".join(f"{k} {v:,.3f}" for k, v in per.items())
+        + "."
+    )
+    verdict = (
+        "fits at float32"
+        if p["fits"]
+        else "fits only at float16"
+        if p["fits_float16"]
+        else "does not fit"
+    )
     s.append(f"## Verdict\n\n`{verdict}`")
 
     shown = random.Random(1).sample(passages, min(10, len(passages)))
-    s.append("## Ten random passages\n\n" + "\n\n".join(
-        f"### {r['id']} ({r['kind']}, {r['section'] or 'no section'})\n\n"
-        + "\n".join(f"> {x}" for x in read_lines(r["paper_id"], r["first"], r["last"], PAPERS))
-        for r in shown))
+    s.append(
+        "## Ten random passages\n\n"
+        + "\n\n".join(
+            f"### {r['id']} ({r['kind']}, {r['section'] or 'no section'})\n\n"
+            + "\n".join(f"> {x}" for x in read_lines(r["paper_id"], r["first"], r["last"], PAPERS))
+            for r in shown
+        )
+    )
 
     text = f"# doculib pilot report, {date.today().isoformat()}\n\n" + "\n\n".join(s) + "\n"
     out.parent.mkdir(parents=True, exist_ok=True)

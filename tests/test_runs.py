@@ -17,7 +17,9 @@ ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 
 def test_a_run_is_recorded_from_its_first_line_to_its_answer(claims_app, tiny_corpus):
     _, db = tiny_corpus
-    r = TestClient(claims_app()).post("/claims/support/stream", json=ASK | {"include_context": True})
+    r = TestClient(claims_app()).post(
+        "/claims/support/stream", json=ASK | {"include_context": True}
+    )
     events = [json.loads(x) for x in r.text.splitlines()]
     assert events[0]["event"] == "run"
     run_id, answer_ = events[0]["id"], events[-1]["response"]
@@ -26,10 +28,19 @@ def test_a_run_is_recorded_from_its_first_line_to_its_answer(claims_app, tiny_co
     assert (rec["status"], rec["streamed"], rec["viewer"]) == ("done", True, "local")
     assert rec["request"]["claim"] == ASK["claim"]
     assert (rec["request"]["claim_model"], rec["request"]["judge_model"]) == (
-        "claude-opus-5-5", "gpt-6-luna")  # the server's, filled in
+        "claude-opus-5-5",
+        "gpt-6-luna",
+    )  # the server's, filled in
     assert rec["typed_claim"] == answer_["typed_claim"] and rec["query"]
-    assert rec["retrieved"] == [{"passage_id": "PMID111:2-4", "paper_id": "PMID111", "score": 0.5,
-                                 "relevant": 0.9, "dropped": False}]
+    assert rec["retrieved"] == [
+        {
+            "passage_id": "PMID111:2-4",
+            "paper_id": "PMID111",
+            "score": 0.5,
+            "relevant": 0.9,
+            "dropped": False,
+        }
+    ]
     assert rec["response"]["supports"][0]["context"] is None  # its passage id finds the text
     assert rec["response"]["counts"] == answer_["counts"]
     assert rec["finished_at"] >= rec["started_at"]
@@ -41,15 +52,22 @@ def test_a_failed_run_is_recorded_with_why(claims_app, tiny_corpus, path):
     TestClient(claims_app(call=FakeClaude(answer, refusal="bio"))).post(path, json=ASK)
     [rec] = db.runs.find()
     assert (rec["status"], rec["error"]["status"], rec["error"]["type"]) == (
-        "error", 422, "ClaimError")
+        "error",
+        422,
+        "ClaimError",
+    )
     assert rec["streamed"] == path.endswith("stream")
 
 
 def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
     _, db = tiny_corpus
     run_id = runs.start(db, "local", ASK, streamed=True)
-    c = TestClient(claims_app(call=openai([json.dumps(REVIEWED)])[0],
-                              stream_call=FakeStream("Yes\n\nSupported by ", "[1].", INFO)))
+    c = TestClient(
+        claims_app(
+            call=openai([json.dumps(REVIEWED)])[0],
+            stream_call=FakeStream("Yes\n\nSupported by ", "[1].", INFO),
+        )
+    )
     summary = SUMMARY_REQ | {"sources": [SOURCE | {"passage_id": "PMID111:2-4"}], "run_id": run_id}
     assert c.post("/claims/summarize", json=summary).status_code == 200
     assert c.post("/claims/review", json=REVIEW_REQ | {"run_id": run_id}).status_code == 200
@@ -61,7 +79,8 @@ def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
     assert (v["outcome"], v["verdict"], v["request"]["web"]) == ("answer", "Caution", True)
     # neither the run nor the passage ids are in the summary's cache key
     assert db.decisions.find_one({"stage": "summary"})["claim_sha"] == sha(
-        SummaryRequest(**SUMMARY_REQ).model_dump_json())
+        SummaryRequest(**SUMMARY_REQ).model_dump_json()
+    )
 
 
 def test_a_run_allows_two_summary_attempts(tiny_corpus):

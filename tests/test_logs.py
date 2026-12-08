@@ -54,7 +54,10 @@ def test_a_503_logs_its_cause(claims_app, capsys):
     def search(q, edition, limit, viewer):
         raise UnexpectedResponse(404, "Not Found", b"", httpx.Headers())
 
-    assert TestClient(claims_app(search_fn=search)).post("/claims/support", json=ASK).status_code == 503
+    assert (
+        TestClient(claims_app(search_fn=search)).post("/claims/support", json=ASK).status_code
+        == 503
+    )
     [r] = [r for r in records(capsys) if r["event"] == "request failed"]
     assert (r["status"], r["response"], r["level"]) == (404, 503, "error")
 
@@ -64,8 +67,9 @@ SECRET = "SECRETTEXT"
 
 def test_the_access_log_does_not_carry_a_query(capsys):
     configure()
-    logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET",
-                                             f"/search?q={SECRET}", "1.1", 200)
+    logging.getLogger("uvicorn.access").info(
+        '%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", f"/search?q={SECRET}", "1.1", 200
+    )
     assert SECRET not in capsys.readouterr().err
 
 

@@ -21,10 +21,27 @@ from doculib.index import (
 )
 from doculib.jats import Block, parse_jats
 
-REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
-       "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.", "journal": "J Test", "date": "2021-07-15",
-       "year": 2021, "authors": [], "pub_types": [], "mesh": [], "is_book": False}
-PMC = {"pmcid": "PMC999", "version": 1, "license_code": "CC BY", "is_manuscript": False, "is_retracted": False}
+REC = {
+    "pmid": 111,
+    "pmcid": None,
+    "doi": None,
+    "title": "A title.",
+    "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.",
+    "journal": "J Test",
+    "date": "2021-07-15",
+    "year": 2021,
+    "authors": [],
+    "pub_types": [],
+    "mesh": [],
+    "is_book": False,
+}
+PMC = {
+    "pmcid": "PMC999",
+    "version": 1,
+    "license_code": "CC BY",
+    "is_manuscript": False,
+    "is_retracted": False,
+}
 
 
 def words(t):
@@ -63,9 +80,18 @@ def setup(tmp_path):
 
 def add_upload(db, papers, owners=("local",)):
     """An upload of PMID111 with a body of its own, recorded: (its id, its passage count)."""
-    uid = build_upload(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")],
-                       {"owners": list(owners), "pdf_shas": [], "anyway": [], "added_at": "t",
-                        "was_abstract": True}, papers)
+    uid = build_upload(
+        REC,
+        [Block("para", ("Results",), " ".join(["word"] * 200) + ".")],
+        {
+            "owners": list(owners),
+            "pdf_shas": [],
+            "anyway": [],
+            "added_at": "t",
+            "was_abstract": True,
+        },
+        papers,
+    )
     return uid, put_paper(db, uid, papers)
 
 
@@ -112,7 +138,9 @@ def test_changed_text_is_embedded_again_and_vanished_passages_pruned(tmp_path):
     assert search(client, dense, sparse, "uno", "personal", 5)[0]["paper_id"] == "PMID111"
     assert prune(client, db) == n_pmc
     assert prune(client, db) == 0
-    assert {h["paper_id"] for h in search(client, dense, sparse, "isoniazid", "personal", 50)} == {"PMID111"}
+    assert {h["paper_id"] for h in search(client, dense, sparse, "isoniazid", "personal", 50)} == {
+        "PMID111"
+    }
 
 
 POINTS = [(0.5, "P9:1-1"), (0.25, "P8:1-1"), (0.25, "P2:1-1"), (0.2, "P3:1-1")]
@@ -126,15 +154,30 @@ class Stub:
 
     def query_points(self, collection, **kwargs):
         self.kwargs = kwargs
-        return SimpleNamespace(points=[SimpleNamespace(score=s, payload={
-            "passage_id": p, "paper_id": p.split(":")[0], "first": 1, "last": 1, "section": "",
-            "kind": "text"}) for s, p in self.points])
+        return SimpleNamespace(
+            points=[
+                SimpleNamespace(
+                    score=s,
+                    payload={
+                        "passage_id": p,
+                        "paper_id": p.split(":")[0],
+                        "first": 1,
+                        "last": 1,
+                        "section": "",
+                        "kind": "text",
+                    },
+                )
+                for s, p in self.points
+            ]
+        )
 
 
 def test_ties_at_the_cut_are_broken_by_passage_id():
     client = Stub(POINTS)
     assert [h["passage_id"] for h in search(client, dense, sparse, "q", limit=2)] == [
-        "P9:1-1", "P2:1-1"]
+        "P9:1-1",
+        "P2:1-1",
+    ]
     assert client.kwargs["limit"] == 2 + SEARCH_MARGIN
     assert [p.limit for p in client.kwargs["prefetch"]] == [100, 100]  # the depth answers rest on
     search(client, dense, sparse, "q", limit=120)
@@ -155,14 +198,19 @@ def test_one_paper_is_indexed_and_pruned_alone(tmp_path):
     assert {p.payload["paper_id"] for p in pts} == {uid}
     assert all(p.payload["owners"] == ["local"] for p in pts)
     index_passages(client, db, dense, sparse, papers)  # now the corpus too, never the upload
-    assert all("owners" not in p.payload for p in client.scroll("passages", limit=100)[0]
-               if p.payload["paper_id"] != uid)
+    assert all(
+        "owners" not in p.payload
+        for p in client.scroll("passages", limit=100)[0]
+        if p.payload["paper_id"] != uid
+    )
     assert prune(client, db) == 0  # the whole-collection prune keeps the upload
     shutil.rmtree(tmp_path / "uploads" / uid)
     put_paper(db, uid, papers)
     assert prune(client, db, paper_id=uid) == n
     assert {p.payload["paper_id"] for p in client.scroll("passages", limit=100)[0]} == {
-        "PMID111", "PMC999"}
+        "PMID111",
+        "PMC999",
+    }
 
 
 def test_the_whole_prune_leaves_an_upload_it_has_no_record_of(tmp_path):
@@ -182,11 +230,13 @@ def test_the_search_shows_a_viewer_its_own_uploads_in_place_of_their_abstracts(t
 
     def papers_found(**kw):
         return {h["paper_id"] for h in search(client, dense, sparse, "three", "personal", 50, **kw)}
+
     assert papers_found() == {"PMID111", "PMC999"}  # no viewer: the corpus only
     assert papers_found(viewer="bob") == {"PMID111", "PMC999"}
     assert papers_found(viewer="local", hidden=["PMID111"]) == {uid, "PMC999"}
-    assert uid not in {h["paper_id"] for h in search(client, dense, sparse, "three", "public", 50,
-                                                     viewer="local")}
+    assert uid not in {
+        h["paper_id"] for h in search(client, dense, sparse, "three", "public", 50, viewer="local")
+    }
     set_owners(client, uid, ["bob"])
     assert uid in papers_found(viewer="bob") and uid not in papers_found(viewer="local")
 

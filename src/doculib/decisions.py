@@ -26,12 +26,16 @@ def sha(text: str) -> str:
 
 def get(db: Db, key: Key) -> dict | None:
     r = db.decisions.find_one(asdict(key))
-    return None if r is None else {k: r[k] for k in ("response", "latency_s", "cost_usd",
-                                                     "created_at")}
+    return (
+        None
+        if r is None
+        else {k: r[k] for k in ("response", "latency_s", "cost_usd", "created_at")}
+    )
 
 
-def put_many(db: Db, rows: list[tuple[Key, dict, float | None, float | None]],
-             replace: bool = False) -> int:
+def put_many(
+    db: Db, rows: list[tuple[Key, dict, float | None, float | None]], replace: bool = False
+) -> int:
     """Store answers; the first answer to a key stands, except that an answer replaces a refusal,
     and with `replace` (a fresh ask) an answer replaces any stored one. A refusal replaces
     nothing. Returns how many records it changed."""
@@ -50,8 +54,14 @@ def put_many(db: Db, rows: list[tuple[Key, dict, float | None, float | None]],
     return changed
 
 
-def put(db: Db, key: Key, response: dict, latency_s: float | None, cost_usd: float | None,
-        replace: bool = False) -> None:
+def put(
+    db: Db,
+    key: Key,
+    response: dict,
+    latency_s: float | None,
+    cost_usd: float | None,
+    replace: bool = False,
+) -> None:
     put_many(db, [(key, response, latency_s, cost_usd)], replace)
 
 
@@ -62,11 +72,14 @@ def record(db: Db, rows: list[tuple[Key, dict | None, float, float | None, str]]
     is."""
     now = datetime.now(UTC).isoformat()
     if rows:
-        db.calls.insert_many([
-            asdict(k) | {f: (info or {}).get(f) for f in ("served_by", "input_tokens",
-                                                          "output_tokens")}
-            | {"cost_usd": usd, "latency_s": lat, "outcome": outcome, "created_at": now}
-            for k, info, usd, lat, outcome in rows])
+        db.calls.insert_many(
+            [
+                asdict(k)
+                | {f: (info or {}).get(f) for f in ("served_by", "input_tokens", "output_tokens")}
+                | {"cost_usd": usd, "latency_s": lat, "outcome": outcome, "created_at": now}
+                for k, info, usd, lat, outcome in rows
+            ]
+        )
 
 
 def costs(db: Db, keys: list[Key], since: str) -> dict:
@@ -81,8 +94,9 @@ def costs(db: Db, keys: list[Key], since: str) -> dict:
     # verdict keys that a second ask waits on is the upgrade.
     served: dict[str, list] = {}  # served model -> [usd, calls]
     for k in keys:
-        calls = db.calls.find(asdict(k) | {"created_at": {"$gte": since}},
-                              {"served_by": 1, "cost_usd": 1})
+        calls = db.calls.find(
+            asdict(k) | {"created_at": {"$gte": since}}, {"served_by": 1, "cost_usd": 1}
+        )
         by = sorted(calls, key=lambda c: (c.get("served_by") is not None, c.get("served_by") or ""))
         for c in by:  # in a fixed order: unnamed first, then by name
             s = served.setdefault(c.get("served_by") or k.model, [0.0, 0])
@@ -90,9 +104,12 @@ def costs(db: Db, keys: list[Key], since: str) -> dict:
             s[1] += 1
     rows = [r for k in keys if (r := get(db, k)) is not None]
     old = sorted(r["created_at"] for r in rows if r["created_at"] < since)
-    return {"model": keys[0].model if keys else None,
-            "usd": round(sum(usd for usd, _ in served.values()), 6),
-            "usd_if_uncached": round(sum(r["cost_usd"] or 0 for r in rows), 6),
-            "calls": sum(n for _, n in served.values()),
-            "cached": len(old), "cached_at": [old[0], old[-1]] if old else None,
-            "served": {m: {"usd": round(usd, 6), "calls": n} for m, (usd, n) in served.items()}}
+    return {
+        "model": keys[0].model if keys else None,
+        "usd": round(sum(usd for usd, _ in served.values()), 6),
+        "usd_if_uncached": round(sum(r["cost_usd"] or 0 for r in rows), 6),
+        "calls": sum(n for _, n in served.values()),
+        "cached": len(old),
+        "cached_at": [old[0], old[-1]] if old else None,
+        "served": {m: {"usd": round(usd, 6), "calls": n} for m, (usd, n) in served.items()},
+    }

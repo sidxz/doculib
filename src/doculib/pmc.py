@@ -57,8 +57,11 @@ def fetch_article(get: Callable[[str], httpx.Response], pmcid: str, raw_dir: Pat
         listing = get(f"{BUCKET}/?list-type=2&prefix={pmcid}.")
         listing.raise_for_status()
         key = re.compile(re.escape(pmcid) + r"\.(\d+)/")
-        versions = [int(m[1]) for k in re.findall(r"<Key>([^<]+)</Key>", listing.text)
-                    if (m := key.match(k))]
+        versions = [
+            int(m[1])
+            for k in re.findall(r"<Key>([^<]+)</Key>", listing.text)
+            if (m := key.match(k))
+        ]
         if not versions:
             raw_dir.mkdir(parents=True, exist_ok=True)
             miss.touch()

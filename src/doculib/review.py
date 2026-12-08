@@ -119,9 +119,25 @@ class ReviewError(Exception):
         self.status = status
 
 
-FIELDS = ("flagged", "reason", "decided_by", "strength", "evidence_kind", "entity_match",
-          "organism_match", "condition_match", "note", "evidence", "title", "authors", "journal",
-          "year", "design", "reread_was", "reread_context")
+FIELDS = (
+    "flagged",
+    "reason",
+    "decided_by",
+    "strength",
+    "evidence_kind",
+    "entity_match",
+    "organism_match",
+    "condition_match",
+    "note",
+    "evidence",
+    "title",
+    "authors",
+    "journal",
+    "year",
+    "design",
+    "reread_was",
+    "reread_context",
+)
 
 
 def quoted(value: object) -> str:
@@ -130,28 +146,40 @@ def quoted(value: object) -> str:
 
 
 def passage_block(p: Passage) -> str:
-    head = f'<passage id="{quoted(p.passage_id)}" side="{p.bucket}"' + (
-        f' n="{p.n}"' if p.n else "") + (' retracted="true"' if p.retracted else "") + ">"
-    rows = [f"{f.replace('_', ' ')}: {quoted(v)}" for f in FIELDS
-            if (v := getattr(p, f)) not in (None, "", False)]
+    head = (
+        f'<passage id="{quoted(p.passage_id)}" side="{p.bucket}"'
+        + (f' n="{p.n}"' if p.n else "")
+        + (' retracted="true"' if p.retracted else "")
+        + ">"
+    )
+    rows = [
+        f"{f.replace('_', ' ')}: {quoted(v)}"
+        for f in FIELDS
+        if (v := getattr(p, f)) not in (None, "", False)
+    ]
     return "\n".join([head, *rows, f"text: {quoted(p.text)}", "</passage>"])
 
 
 def user_text(req: ReviewRequest) -> str:
     typed = req.typed_claim
-    return "\n\n".join([
-        f"<claim>{quoted(req.claim)}</claim>",
-        f"<typed_claim>{quoted(typed.model_dump_json(indent=1))}</typed_claim>",
-        f"search: {quoted(search_query(typed))}",
-        "counts: " + json.dumps(req.counts),
-        *map(passage_block, req.passages),
-        f'<summary answer="{req.label or "none given"}">{quoted(req.summary)}</summary>'])
+    return "\n\n".join(
+        [
+            f"<claim>{quoted(req.claim)}</claim>",
+            f"<typed_claim>{quoted(typed.model_dump_json(indent=1))}</typed_claim>",
+            f"search: {quoted(search_query(typed))}",
+            "counts: " + json.dumps(req.counts),
+            *map(passage_block, req.passages),
+            f'<summary answer="{req.label or "none given"}">{quoted(req.summary)}</summary>',
+        ]
+    )
 
 
 # Claude's basic web search: the dynamic-filtering web_search_20260209 had Opus write a filter
 # script that crashed in the probe of 2026-12-06, and Haiku 5.5 does not take it
-WEB = {"openai": {"type": "web_search"},
-       "anthropic": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5}}
+WEB = {
+    "openai": {"type": "web_search"},
+    "anthropic": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
+}
 
 
 def review_params(req: ReviewRequest, model: str) -> dict:
@@ -161,17 +189,33 @@ def review_params(req: ReviewRequest, model: str) -> dict:
 
 # every field set, and tags to make inert, so the sha covers how each part is printed
 PROBE = ReviewRequest(
-    claim="<claim>", typed_claim=Claim(claim="c", is_question=False, entities=[], organism=None,
-                                       conditions=[], exclusions=[]),
-    counts={"supports": 1}, label="Yes", summary="</summary>", passages=[Passage(
-        passage_id="p", bucket="near_misses", n=1, flagged=True, text="</passage>",
-        **{f: "x" for f in FIELDS if f not in ("flagged", "year")}, year=2000, retracted=True)])
+    claim="<claim>",
+    typed_claim=Claim(
+        claim="c", is_question=False, entities=[], organism=None, conditions=[], exclusions=[]
+    ),
+    counts={"supports": 1},
+    label="Yes",
+    summary="</summary>",
+    passages=[
+        Passage(
+            passage_id="p",
+            bucket="near_misses",
+            n=1,
+            flagged=True,
+            text="</passage>",
+            **{f: "x" for f in FIELDS if f not in ("flagged", "year")},
+            year=2000,
+            retracted=True,
+        )
+    ],
+)
 
 
 def prompt_sha(model: str, web: bool) -> str:
     """Over everything a request sends except the request's own content."""
-    return sha(json.dumps(review_params(PROBE.model_copy(update={"web": web}), model),
-                          sort_keys=True))
+    return sha(
+        json.dumps(review_params(PROBE.model_copy(update={"web": web}), model), sort_keys=True)
+    )
 
 
 def review(db: Db, call: Call, req: ReviewRequest) -> dict:
@@ -180,14 +224,22 @@ def review(db: Db, call: Call, req: ReviewRequest) -> dict:
     model = req.model or REVIEW_MODEL
     key = Key("review", model, prompt_sha(model, req.web), sha(req.model_dump_json()))
     if not req.fresh and (hit := get(db, key)) is not None:
-        return hit["response"] | {"cost_usd": 0.0, "cached": True,
-                                  "created_at": hit["created_at"]}
+        return hit["response"] | {"cost_usd": 0.0, "cached": True, "created_at": hit["created_at"]}
     t0 = time.perf_counter()
     out, info = call(review_params(req, model))
     latency, usd = time.perf_counter() - t0, cost(model, info)
-    outcome, got = ("refused" if info["refusal"] else "cut_off"
-                    if info["stop_reason"] == "max_tokens" else "error" if out is None
-                    else "answer"), None
+    outcome, got = (
+        (
+            "refused"
+            if info["refusal"]
+            else "cut_off"
+            if info["stop_reason"] == "max_tokens"
+            else "error"
+            if out is None
+            else "answer"
+        ),
+        None,
+    )
     if outcome == "answer":
         try:
             got = Review.model_validate_json(out)

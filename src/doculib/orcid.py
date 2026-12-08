@@ -78,9 +78,14 @@ def session_name(secret: str, cookie: str | None, now: float | None = None) -> s
 
 def safe_next(path: str | None) -> str:
     """A path on this site to come back to after sign-in, or `/`: never an open redirect."""
-    if (not path or not path.startswith("/") or path.startswith("//") or len(path) > 500
-            or any(c in path for c in "\\|")
-            or any(c.isspace() or not c.isprintable() for c in path)):
+    if (
+        not path
+        or not path.startswith("/")
+        or path.startswith("//")
+        or len(path) > 500
+        or any(c in path for c in "\\|")
+        or any(c.isspace() or not c.isprintable() for c in path)
+    ):
         return "/"
     return path
 
@@ -102,21 +107,34 @@ def read_state(secret: str, cookie: str | None, now: float | None = None) -> tup
 
 
 def authorize_url(signin: SignIn, nonce: str) -> str:
-    query = urlencode({"client_id": signin.client_id, "response_type": "code",
-                       # /authenticate reads the iD and nothing else, and can never write
-                       "scope": "/authenticate", "redirect_uri": signin.public_url + CALLBACK,
-                       "state": nonce})
+    query = urlencode(
+        {
+            "client_id": signin.client_id,
+            "response_type": "code",
+            # /authenticate reads the iD and nothing else, and can never write
+            "scope": "/authenticate",
+            "redirect_uri": signin.public_url + CALLBACK,
+            "state": nonce,
+        }
+    )
     return f"{signin.orcid_base}/oauth/authorize?{query}"
 
 
 def exchange_code(signin: SignIn, code: str, http: httpx.Client) -> tuple[str, str] | None:
     """(the iD ORCID vouches for, the name it gives or ""), or None. The token is discarded."""
     try:
-        response = http.post(f"{signin.orcid_base}/oauth/token", data={
-            "client_id": signin.client_id, "client_secret": signin.client_secret,
-            "grant_type": "authorization_code", "code": code,
-            "redirect_uri": signin.public_url + CALLBACK},
-            headers={"Accept": "application/json"}, timeout=10.0)
+        response = http.post(
+            f"{signin.orcid_base}/oauth/token",
+            data={
+                "client_id": signin.client_id,
+                "client_secret": signin.client_secret,
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": signin.public_url + CALLBACK,
+            },
+            headers={"Accept": "application/json"},
+            timeout=10.0,
+        )
         body = response.json()
         ok = response.status_code == 200 and isinstance(body, dict)
         orcid, name = (body.get("orcid"), body.get("name")) if ok else (None, None)

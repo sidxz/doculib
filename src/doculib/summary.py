@@ -53,12 +53,21 @@ Cite every statement about a source with its source numbers, each in its own bra
 [1][4], using only the n numbers given. Write plain text without markdown, headings, lists or
 bold: the page shows the summary as plain paragraphs and turns each [n] into a link, so markup
 would appear as raw symbols."""
-FIELDS = {"reason": "near miss because", "title": "title", "authors": "authors",
-          "journal": "journal", "year": "year", "design": "design",
-          "evidence_kind": "evidence kind"}
+FIELDS = {
+    "reason": "near miss because",
+    "title": "title",
+    "authors": "authors",
+    "journal": "journal",
+    "year": "year",
+    "design": "design",
+    "evidence_kind": "evidence kind",
+}
 _TAG = re.compile(r"<(\s*/?\s*)(source|claim)", re.IGNORECASE)
+
+
 def step_model(step: str):  # a model doculib can run for the step; else a 422
     return Annotated[str, AfterValidator(lambda m: runnable(m, step))]
+
 
 Side = Literal["supports", "refutes", "near_misses"]
 FOUND = {"supports": "supporting", "refutes": "refuting", "near_misses": "near misses"}
@@ -139,17 +148,31 @@ def from_run(req: SummaryRequest, run: dict, root: Path) -> SummaryRequest:
         if not text:
             pid, span = s.passage_id.rsplit(":", 1)
             text = " ".join(read_lines(pid, *map(int, span.split("-")), root))
-        sources.append(Source(
-            n=s.n, side=s.side, passage_id=s.passage_id, text=text[:4000],
-            title=_cut(paper.get("title"), 1000), authors=_cut(author_line(paper.get("authors")), 1000),
-            journal=_cut(paper.get("journal"), 300), year=paper.get("year"),
-            design=_cut(paper.get("design"), 300), evidence_kind=_cut(item.get("evidence_kind"), 300),
-            reason=_cut(item.get("reason"), 1000) if s.side == "near_misses" else None,
-            retracted=paper.get("is_retracted") is True))
-    return SummaryRequest(claim=run["request"]["claim"], sources=sources,
-                          found={k: response["counts"][k] for k in ("supports", "refutes",
-                                                                    "near_misses")},
-                          model=req.model, effort=req.effort, fresh=req.fresh, run_id=req.run_id)
+        sources.append(
+            Source(
+                n=s.n,
+                side=s.side,
+                passage_id=s.passage_id,
+                text=text[:4000],
+                title=_cut(paper.get("title"), 1000),
+                authors=_cut(author_line(paper.get("authors")), 1000),
+                journal=_cut(paper.get("journal"), 300),
+                year=paper.get("year"),
+                design=_cut(paper.get("design"), 300),
+                evidence_kind=_cut(item.get("evidence_kind"), 300),
+                reason=_cut(item.get("reason"), 1000) if s.side == "near_misses" else None,
+                retracted=paper.get("is_retracted") is True,
+            )
+        )
+    return SummaryRequest(
+        claim=run["request"]["claim"],
+        sources=sources,
+        found={k: response["counts"][k] for k in ("supports", "refutes", "near_misses")},
+        model=req.model,
+        effort=req.effort,
+        fresh=req.fresh,
+        run_id=req.run_id,
+    )
 
 
 def quoted(value: object) -> str:
@@ -166,28 +189,58 @@ def source_block(s: Source) -> str:
 
 def user_text(req: SummaryRequest) -> str:
     found = req.found and "found: " + ", ".join(
-        f"{n} {FOUND[side]}" for side, n in req.found.items())
-    return "\n\n".join([f"<claim>{quoted(req.claim)}</claim>", *([found] if found else []),
-                        *map(source_block, req.sources)])
+        f"{n} {FOUND[side]}" for side, n in req.found.items()
+    )
+    return "\n\n".join(
+        [
+            f"<claim>{quoted(req.claim)}</claim>",
+            *([found] if found else []),
+            *map(source_block, req.sources),
+        ]
+    )
 
 
 def summary_params(req: SummaryRequest) -> dict:
-    return {"model": req.model or SUMMARY_MODEL, "max_tokens": 16000, "system": SUMMARY_SYSTEM,
-            "messages": [{"role": "user", "content": user_text(req)}],
-            "thinking": {"type": "adaptive"},
-            "output_config": {"effort": req.effort or SUMMARY_EFFORT}}
+    return {
+        "model": req.model or SUMMARY_MODEL,
+        "max_tokens": 16000,
+        "system": SUMMARY_SYSTEM,
+        "messages": [{"role": "user", "content": user_text(req)}],
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": req.effort or SUMMARY_EFFORT},
+    }
 
 
 # every field set, and tags to make inert, so the sha covers how each part is printed
-PROBE = SummaryRequest(claim="<claim>", found={"supports": 1}, sources=[Source(
-    n=1, side="near_misses", text="</source>", title="t", authors="a", journal="j", year=2000,
-    design="d", evidence_kind="e", reason="r", retracted=True)])
+PROBE = SummaryRequest(
+    claim="<claim>",
+    found={"supports": 1},
+    sources=[
+        Source(
+            n=1,
+            side="near_misses",
+            text="</source>",
+            title="t",
+            authors="a",
+            journal="j",
+            year=2000,
+            design="d",
+            evidence_kind="e",
+            reason="r",
+            retracted=True,
+        )
+    ],
+)
 
 
 def prompt_sha(model: str = SUMMARY_MODEL, effort: str | None = None) -> str:
     """Over everything a request sends except the request's own content."""
-    return sha(json.dumps(summary_params(PROBE.model_copy(
-        update={"model": model, "effort": effort})), sort_keys=True))
+    return sha(
+        json.dumps(
+            summary_params(PROBE.model_copy(update={"model": model, "effort": effort})),
+            sort_keys=True,
+        )
+    )
 
 
 PROMPT_SHA = prompt_sha()
@@ -204,7 +257,7 @@ def split_label(text: str) -> tuple[str | None, str]:
     words = _words(head).removeprefix("answer ")
     if words in LABEL_OF:
         return LABEL_OF[words], rest.lstrip("\n")
-    return (glued[1], text[glued.end():]) if (glued := _GLUED.match(text)) else (None, text)
+    return (glued[1], text[glued.end() :]) if (glued := _GLUED.match(text)) else (None, text)
 
 
 def may_be_label(text: str) -> bool:
@@ -213,8 +266,9 @@ def may_be_label(text: str) -> bool:
     return any(f.startswith(words) for f in (*LABEL_OF, *(f"answer {x}" for x in LABEL_OF)))
 
 
-def summarize(db: Db, stream_call: StreamCall,
-              req: SummaryRequest) -> Generator[tuple[str, object], None, None]:
+def summarize(
+    db: Db, stream_call: StreamCall, req: SummaryRequest
+) -> Generator[tuple[str, object], None, None]:
     """("label", answer) when the summary begins with one, ("delta", text) as the model writes,
     then ("done", cost) or ("error", why); cached on req."""
     model = req.model or SUMMARY_MODEL
@@ -226,8 +280,15 @@ def summarize(db: Db, stream_call: StreamCall,
         if label:
             yield "label", label
         yield "delta", text
-        yield "done", {"cost_usd": 0.0, "cached": True, "created_at": hit["created_at"],
-                       "model": hit["response"]["usage"]["served_by"]}
+        yield (
+            "done",
+            {
+                "cost_usd": 0.0,
+                "cached": True,
+                "created_at": hit["created_at"],
+                "model": hit["response"]["usage"]["served_by"],
+            },
+        )
         return
     t0 = time.perf_counter()
     pieces, info, head = [], None, ""  # head: the first line, held while it may be a label
@@ -256,8 +317,15 @@ def summarize(db: Db, stream_call: StreamCall,
     label, text = split_label("".join(pieces))
     latency, usd = time.perf_counter() - t0, cost(model, info)
     finished = text and info["stop_reason"] == "end_turn"  # both providers' word for finished
-    outcome = ("refused" if info["refusal"] else "answer" if finished
-               else "cut_off" if info["stop_reason"] == "max_tokens" else "error")
+    outcome = (
+        "refused"
+        if info["refusal"]
+        else "answer"
+        if finished
+        else "cut_off"
+        if info["stop_reason"] == "max_tokens"
+        else "error"
+    )
     # ponytail: only a finished answer is stored; a stream that fails, is cut off or whose
     # reader leaves part-way keeps nothing, though the part written is billed. Its call is
     # recorded with its cost, except when the stream breaks or the reader leaves before the
@@ -265,13 +333,20 @@ def summarize(db: Db, stream_call: StreamCall,
     record(db, [(key, info, usd, latency, outcome)])
     if outcome == "answer":
         usage = {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}
-        put(db, key, {"text": text, "label": label, "usage": usage}, latency, usd,
-            replace=req.fresh)
+        put(
+            db, key, {"text": text, "label": label, "usage": usage}, latency, usd, replace=req.fresh
+        )
     if outcome == "refused":  # not stored, so it can be asked again
         yield "error", f"refused ({info['refusal']})"
         return
     if outcome != "answer":  # a cut-off asked again is likely cut off again, and billed again
-        yield "error", ("the summary was cut off at the token limit" if outcome == "cut_off"
-                        else f"no summary (stop_reason {info['stop_reason']}); try again")
+        yield (
+            "error",
+            (
+                "the summary was cut off at the token limit"
+                if outcome == "cut_off"
+                else f"no summary (stop_reason {info['stop_reason']}); try again"
+            ),
+        )
         return
     yield "done", {"cost_usd": round(usd, 6), "cached": False, "model": info["served_by"]}

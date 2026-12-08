@@ -24,11 +24,19 @@ def make_passages(paper_id: str, blocks: list[dict], lines: list[str]) -> list[P
     out: list[Passage] = []
 
     def emit(first: int, last: int, section: list[str], kind: str) -> None:
-        text = lines[first - 1:last]
-        out.append(Passage(
-            f"{paper_id}:{first}-{last}", paper_id, first, last, " > ".join(section), kind,
-            sum(len(x.split()) for x in text),
-            hashlib.sha1("\n".join(text).encode()).hexdigest()[:16]))
+        text = lines[first - 1 : last]
+        out.append(
+            Passage(
+                f"{paper_id}:{first}-{last}",
+                paper_id,
+                first,
+                last,
+                " > ".join(section),
+                kind,
+                sum(len(x.split()) for x in text),
+                hashlib.sha1("\n".join(text).encode()).hexdigest()[:16],
+            )
+        )
 
     def words(n: int) -> int:
         return len(lines[n - 1].split())

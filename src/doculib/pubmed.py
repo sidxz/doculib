@@ -14,8 +14,12 @@ from doculib.jats import text_of
 from doculib.pmc import retrying_get
 
 _last_call = 0.0
-_MONTHS = {m: i for i, m in enumerate(
-    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_MONTHS = {
+    m: i
+    for i, m in enumerate(
+        ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1
+    )
+}
 
 
 def _eutil(client: httpx.Client, name: str, **params) -> httpx.Response:
@@ -40,8 +44,9 @@ def _ymd(d: date) -> str:
     return d.isoformat().replace("-", "/")
 
 
-def date_slices(count: Callable[[date, date], int], start: date, end: date,
-                cap: int = ESEARCH_MAX) -> list[tuple[date, date]]:
+def date_slices(
+    count: Callable[[date, date], int], start: date, end: date, cap: int = ESEARCH_MAX
+) -> list[tuple[date, date]]:
     """Bisect [start, end] until every slice holds at most `cap` records; drop empty ones."""
     n = count(start, end)
     if n == 0:
@@ -51,19 +56,32 @@ def date_slices(count: Callable[[date, date], int], start: date, end: date,
     if start == end:
         raise ValueError(f"{start} alone holds {n} records, more than {cap}")
     mid = start + (end - start) // 2
-    return date_slices(count, start, mid, cap) + date_slices(count, mid + timedelta(days=1), end, cap)
+    return date_slices(count, start, mid, cap) + date_slices(
+        count, mid + timedelta(days=1), end, cap
+    )
 
 
-def esearch(client: httpx.Client, term: str, start: date, end: date,
-            retmax: int = 0, retstart: int = 0) -> dict:
-    r = _eutil(client, "esearch", term=term, retmode="json", datetype="pdat",
-               mindate=_ymd(start), maxdate=_ymd(end), retmax=retmax, retstart=retstart)
+def esearch(
+    client: httpx.Client, term: str, start: date, end: date, retmax: int = 0, retstart: int = 0
+) -> dict:
+    r = _eutil(
+        client,
+        "esearch",
+        term=term,
+        retmode="json",
+        datetype="pdat",
+        mindate=_ymd(start),
+        maxdate=_ymd(end),
+        retmax=retmax,
+        retstart=retstart,
+    )
     res = r.json()["esearchresult"]
     return {"count": int(res["count"]), "ids": [int(i) for i in res.get("idlist", [])]}
 
 
-def enumerate_pmids(client: httpx.Client, term: str, start: date = date(1800, 1, 1),
-                    end: date | None = None) -> list[int]:
+def enumerate_pmids(
+    client: httpx.Client, term: str, start: date = date(1800, 1, 1), end: date | None = None
+) -> list[int]:
     """Every PMID the term matches, sorted and unique. PubMed dates run ahead, hence +730 days."""
     end = end or date.today() + timedelta(days=730)
     ids: set[int] = set()
@@ -115,8 +133,11 @@ def parse_records(xml: bytes) -> list[dict]:
             types = art.findall("PublicationType")
         else:
             continue
-        idmap = {} if ids is None else {
-            i.get("IdType"): (i.text or "").strip() for i in ids.findall("ArticleId")}
+        idmap = (
+            {}
+            if ids is None
+            else {i.get("IdType"): (i.text or "").strip() for i in ids.findall("ArticleId")}
+        )
         parts = []
         for a in art.findall("Abstract/AbstractText"):
             if t := _text(a):
@@ -124,22 +145,27 @@ def parse_records(xml: bytes) -> list[dict]:
         authors = []
         for au in art.findall("AuthorList/Author"):
             name = _text(au.find("CollectiveName")) or " ".join(
-                filter(None, [au.findtext("LastName"), au.findtext("Initials")]))
+                filter(None, [au.findtext("LastName"), au.findtext("Initials")])
+            )
             if name:
                 authors.append(name)
         date_, year = _date(pubdate)
-        out.append({
-            "pmid": int(pmid),
-            "pmcid": idmap.get("pmc") or None,
-            "doi": idmap.get("doi") or None,
-            "title": _text(art.find("ArticleTitle")) or _text(art.find("Book/BookTitle")),
-            "abstract": "\n".join(parts),
-            "journal": (journal or "").strip(),
-            "date": date_,
-            "year": year,
-            "authors": authors,
-            "pub_types": [_text(t) for t in types],
-            "mesh": [_text(d) for d in cit.findall("MeshHeadingList/MeshHeading/DescriptorName")],
-            "is_book": rec.tag == "PubmedBookArticle",
-        })
+        out.append(
+            {
+                "pmid": int(pmid),
+                "pmcid": idmap.get("pmc") or None,
+                "doi": idmap.get("doi") or None,
+                "title": _text(art.find("ArticleTitle")) or _text(art.find("Book/BookTitle")),
+                "abstract": "\n".join(parts),
+                "journal": (journal or "").strip(),
+                "date": date_,
+                "year": year,
+                "authors": authors,
+                "pub_types": [_text(t) for t in types],
+                "mesh": [
+                    _text(d) for d in cit.findall("MeshHeadingList/MeshHeading/DescriptorName")
+                ],
+                "is_book": rec.tag == "PubmedBookArticle",
+            }
+        )
     return out

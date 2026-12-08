@@ -9,8 +9,33 @@ from pathlib import Path
 from doculib.config import PAPERS, editions_for
 from doculib.jats import Block
 
-_ABBR = {"fig", "figs", "al", "vs", "ca", "cf", "no", "nos", "ref", "refs", "eq", "eqs", "tab",
-         "dr", "prof", "sp", "spp", "subsp", "var", "approx", "resp", "vol", "suppl", "ed", "eds"}
+_ABBR = {
+    "fig",
+    "figs",
+    "al",
+    "vs",
+    "ca",
+    "cf",
+    "no",
+    "nos",
+    "ref",
+    "refs",
+    "eq",
+    "eqs",
+    "tab",
+    "dr",
+    "prof",
+    "sp",
+    "spp",
+    "subsp",
+    "var",
+    "approx",
+    "resp",
+    "vol",
+    "suppl",
+    "ed",
+    "eds",
+}
 _BREAK = re.compile(r"([.?!][\"')\]]*)\s+(?=[\"'(\[]*[A-Z0-9])")
 _INITIALS = re.compile(r"(?:[A-Za-z]\.)+[A-Za-z]?")  # i.e  e.g  U.S
 _ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
@@ -23,12 +48,12 @@ def split_sentences(text: str) -> list[str]:
     text = " ".join(text.split())
     out, start = [], 0
     for m in _BREAK.finditer(text):
-        tok = text[start:m.end(1)].split()[-1].rstrip("\"')].?!").lstrip("\"'([")  # "(Fig."
+        tok = text[start : m.end(1)].split()[-1].rstrip("\"')].?!").lstrip("\"'([")  # "(Fig."
         if m.group(1)[0] == "." and (
             tok.lower() in _ABBR or (len(tok) == 1 and tok.isalpha()) or _INITIALS.fullmatch(tok)
         ):
             continue
-        out.append(text[start:m.end(1)])
+        out.append(text[start : m.end(1)])
         start = m.end()
     if text[start:]:
         out.append(text[start:])
@@ -82,8 +107,15 @@ def _layout(blocks: list[Block]) -> tuple[list[str], list[dict]]:
     lines, sections = [], []
     for b in blocks:
         if new := _lines(b):
-            sections.append({"kind": b.kind, "section": list(b.section), "label": b.label,
-                             "first": len(lines) + 1, "last": len(lines) + len(new)})
+            sections.append(
+                {
+                    "kind": b.kind,
+                    "section": list(b.section),
+                    "label": b.label,
+                    "first": len(lines) + 1,
+                    "last": len(lines) + len(new),
+                }
+            )
             lines += new
     return lines, sections
 
@@ -107,12 +139,26 @@ def _write(meta: dict, lines: list[str], sections: list[dict], root: Path) -> st
 
 
 def _record_meta(record: dict) -> dict:
-    return {k: record[k] for k in ("pmid", "pmcid", "doi", "title", "authors", "journal", "date",
-                                   "year", "pub_types", "mesh")}
+    return {
+        k: record[k]
+        for k in (
+            "pmid",
+            "pmcid",
+            "doi",
+            "title",
+            "authors",
+            "journal",
+            "date",
+            "year",
+            "pub_types",
+            "mesh",
+        )
+    }
 
 
-def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
-                root: Path = PAPERS) -> str:
+def build_paper(
+    record: dict, pmc_meta: dict | None, blocks: list[Block] | None, root: Path = PAPERS
+) -> str:
     """Write the paper's corpus folder (meta.json last) and return its id."""
     full = pmc_meta is not None and blocks is not None
     if full:
@@ -124,14 +170,22 @@ def build_paper(record: dict, pmc_meta: dict | None, blocks: list[Block] | None,
 
     is_manuscript = bool(pmc_meta.get("is_manuscript"))
     license_code = pmc_meta.get("license_code")
-    _write({
-        "id": pid, **_record_meta(record), "source": source, "has_fulltext": full,
-        "license_code": license_code, "is_manuscript": is_manuscript,
-        "is_retracted": bool(pmc_meta.get("is_retracted"))
-        or "Retracted Publication" in record["pub_types"],
-        "version": pmc_meta.get("version"),
-        "editions": editions_for(license_code, source, is_manuscript),
-    }, *_layout(blocks), root)
+    _write(
+        {
+            "id": pid,
+            **_record_meta(record),
+            "source": source,
+            "has_fulltext": full,
+            "license_code": license_code,
+            "is_manuscript": is_manuscript,
+            "is_retracted": bool(pmc_meta.get("is_retracted"))
+            or "Retracted Publication" in record["pub_types"],
+            "version": pmc_meta.get("version"),
+            "editions": editions_for(license_code, source, is_manuscript),
+        },
+        *_layout(blocks),
+        root,
+    )
 
     if full and (old := paper_dir(f"PMID{record['pmid']}", root)).exists():
         shutil.rmtree(old)  # this record was abstract-only on an earlier run
@@ -144,12 +198,24 @@ def build_upload(record: dict, blocks: list[Block], extra: dict, root: Path = PA
     pdf_shas, anyway, added_at, was_abstract) joins meta.json, with content_sha, the hash of the
     lines the copy id starts with. What the lines and the record decide wins over `extra`."""
     lines, sections = _layout(_with_front(record, blocks))
-    return _write({
-        **extra, "id": upload_id(record["pmid"], lines), **_record_meta(record), "source": "pdf",
-        "has_fulltext": True, "license_code": None, "is_manuscript": False,
-        "is_retracted": "Retracted Publication" in record["pub_types"], "version": None,
-        "editions": editions_for(None, "pdf", False), "content_sha": _content_sha(lines),
-    }, lines, sections, root)
+    return _write(
+        {
+            **extra,
+            "id": upload_id(record["pmid"], lines),
+            **_record_meta(record),
+            "source": "pdf",
+            "has_fulltext": True,
+            "license_code": None,
+            "is_manuscript": False,
+            "is_retracted": "Retracted Publication" in record["pub_types"],
+            "version": None,
+            "editions": editions_for(None, "pdf", False),
+            "content_sha": _content_sha(lines),
+        },
+        lines,
+        sections,
+        root,
+    )
 
 
 def copy_id(record: dict, blocks: list[Block]) -> str:
@@ -175,4 +241,4 @@ def read_blocks(pid: str, root: Path = PAPERS) -> list[dict]:
 def read_lines(pid: str, first: int, last: int, root: Path = PAPERS) -> list[str]:
     """Lines first to last, 1-based and inclusive."""
     text = (paper_dir(pid, root) / "content.lines").read_text(encoding="utf-8")
-    return text.split("\n")[first - 1:last]
+    return text.split("\n")[first - 1 : last]

@@ -14,50 +14,65 @@ from doculib.decisions import Key, get, put_many, record, sha
 from doculib.llm import require
 from doculib.retrieve import Candidate
 
-YNS = {"yes": "The passage says it does.",
-       "no": "The passage says it does not, or is about a different one.",
-       "not_stated": "The passage does not say."}
+YNS = {
+    "yes": "The passage says it does.",
+    "no": "The passage says it does not, or is about a different one.",
+    "not_stated": "The passage does not say.",
+}
 QUESTIONS = {
     "relevant": {
         "type": "noul",
         "instructions": "Does the passage bear on the CLAIM? " + NEIGHBOUR,
         "criteria": {
             "true": "It holds a finding a reader would file as supporting the claim, refuting it,"
-                    " or as a near miss (a near neighbour of the claim's entity, or the claim's"
-                    " entity under another organism or condition).",
+            " or as a near miss (a near neighbour of the claim's entity, or the claim's"
+            " entity under another organism or condition).",
             "false": "It only mentions the claim's subject in passing, or its finding is about an"
-                     " entity that is not the claim's and not a near neighbour."}},
+            " entity that is not the claim's and not a near neighbour.",
+        },
+    },
     "stance": {
         "type": "choice",
         "instructions": "What stance does the passage take on the CLAIM's assertion?",
-        "criteria": {"supports": "It gives evidence that the assertion is true.",
-                     "refutes": "It gives evidence that the assertion is false.",
-                     "neutral": "It gives evidence on neither side."}},
+        "criteria": {
+            "supports": "It gives evidence that the assertion is true.",
+            "refutes": "It gives evidence that the assertion is false.",
+            "neutral": "It gives evidence on neither side.",
+        },
+    },
     "same_entity": {
         "type": "choice",
         "instructions": "Is the passage's finding about the CLAIM's gene, protein or compound,"
-                        " or one of its listed synonyms?",
-        "criteria": YNS},
+        " or one of its listed synonyms?",
+        "criteria": YNS,
+    },
     "same_organism": {
         "type": "choice",
         "instructions": "Is the passage's evidence from the CLAIM's organism? If the claim states"
-                        " no organism, answer not_stated.",
-        "criteria": YNS},
+        " no organism, answer not_stated.",
+        "criteria": YNS,
+    },
     "meets_conditions": {
         "type": "choice",
         "instructions": "Does the passage's evidence meet the CLAIM's conditions and fall under"
-                        " none of its exclusions?",
-        "criteria": YNS},
+        " none of its exclusions?",
+        "criteria": YNS,
+    },
     "evidence_kind": {
         "type": "choice",
         "instructions": "What kind of evidence is the passage?",
-        "criteria": {"own_data": "Results of this paper's own experiments.",
-                     "cites_other_work": "A result attributed to another paper.",
-                     "review_statement": "A general statement of the kind a review makes.",
-                     "background": "Background or methods, not a result."}},
+        "criteria": {
+            "own_data": "Results of this paper's own experiments.",
+            "cites_other_work": "A result attributed to another paper.",
+            "review_statement": "A general statement of the kind a review makes.",
+            "background": "Background or methods, not a result.",
+        },
+    },
 }
-CLAIM_LAYOUT = ("CLAIM: {claim}\nENTITIES: {entities}\nORGANISM: {organism}\n"
-                "CONDITIONS: {conditions}\nEXCLUSIONS: {exclusions}")
+CLAIM_LAYOUT = (
+    "CLAIM: {claim}\nENTITIES: {entities}\nORGANISM: {organism}\n"
+    "CONDITIONS: {conditions}\nEXCLUSIONS: {exclusions}"
+)
 PASSAGE_HEADER = "PASSAGE ({title}, {year}; section: {section}):"
 STATE_LAYOUT = CLAIM_LAYOUT + "\n\n" + PASSAGE_HEADER + "\n{text}"
 JEV_PROMPT_SHA = sha(json.dumps(QUESTIONS, sort_keys=True) + STATE_LAYOUT + JEV_MODEL)
@@ -89,14 +104,20 @@ def claim_block(claim: Claim) -> str:
         return f"{e.name} (synonyms: {', '.join(e.synonyms)})" if e.synonyms else e.name
 
     return CLAIM_LAYOUT.format(
-        claim=claim.claim, entities="; ".join(map(entity, claim.entities)) or "none",
-        organism=claim.organism or "not stated", conditions="; ".join(claim.conditions) or "none",
-        exclusions="; ".join(claim.exclusions) or "none")
+        claim=claim.claim,
+        entities="; ".join(map(entity, claim.entities)) or "none",
+        organism=claim.organism or "not stated",
+        conditions="; ".join(claim.conditions) or "none",
+        exclusions="; ".join(claim.exclusions) or "none",
+    )
 
 
 def passage_header(cand: Candidate) -> str:
-    return PASSAGE_HEADER.format(title=cand.paper["title"] or "untitled",
-                                 year=cand.paper["year"] or "n.d.", section=cand.section or "none")
+    return PASSAGE_HEADER.format(
+        title=cand.paper["title"] or "untitled",
+        year=cand.paper["year"] or "n.d.",
+        section=cand.section or "none",
+    )
 
 
 def state_text(claim: Claim, cand: Candidate) -> str:
@@ -112,10 +133,10 @@ def post_json(http: httpx.Client, url: str, body: dict, headers: dict, tries: in
         except httpx.TransportError:
             if last:
                 raise
-            time.sleep(2 ** i)
+            time.sleep(2**i)
             continue
         if (r.status_code == 429 or r.status_code >= 500) and not last:
-            time.sleep(2 ** i)
+            time.sleep(2**i)
             continue
         r.raise_for_status()
         try:
@@ -143,15 +164,27 @@ def normalize(raw: dict) -> JevDecision:
         return ans["choice"]
 
     stance_p = (a.get("stance") or {}).get("probabilities") or {}
-    return JevDecision(float(rel["noul"]), choice("stance", "neutral"),
-                       {k: float(v) for k, v in stance_p.items()}, choice("same_entity"),
-                       choice("same_organism"), choice("meets_conditions"),
-                       choice("evidence_kind", "background"), raw.get("model") or "")
+    return JevDecision(
+        float(rel["noul"]),
+        choice("stance", "neutral"),
+        {k: float(v) for k, v in stance_p.items()},
+        choice("same_entity"),
+        choice("same_organism"),
+        choice("meets_conditions"),
+        choice("evidence_kind", "background"),
+        raw.get("model") or "",
+    )
 
 
-def jev_all(db: Db, http: httpx.Client, claim: Claim, cands: list[Candidate],
-            workers: int = JEV_WORKERS, tries: int = 3,
-            fresh: bool = False) -> dict[str, JevDecision | None]:
+def jev_all(
+    db: Db,
+    http: httpx.Client,
+    claim: Claim,
+    cands: list[Candidate],
+    workers: int = JEV_WORKERS,
+    tries: int = 3,
+    fresh: bool = False,
+) -> dict[str, JevDecision | None]:
     """Jev's decision per passage id; None where Jev failed, which keeps the passage. `fresh`
     asks again and stores each answer in place of the old one."""
     cs = claim_sha(claim)
@@ -173,7 +206,7 @@ def jev_all(db: Db, http: httpx.Client, claim: Claim, cands: list[Candidate],
                 body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
                 raw = post_json(http, JEV_URL, body, headers, tries)
             except Exception:  # noqa: BLE001 - fail open: keep the passage, whatever broke;
-                return c, None, None, None   # no reply, so no usage to record
+                return c, None, None, None  # no reply, so no usage to record
             latency = time.perf_counter() - t0
             try:
                 return c, normalize(raw), raw, latency
@@ -188,8 +221,15 @@ def jev_all(db: Db, http: httpx.Client, claim: Claim, cands: list[Candidate],
             if raw is None:
                 continue  # no reply, so no usage to record
             usage = raw.get("usage") or {}
-            calls.append((keys[c.passage_id], usage | {"served_by": raw.get("model")},
-                          usage.get("cost"), latency, "malformed" if d is None else "answer"))
+            calls.append(
+                (
+                    keys[c.passage_id],
+                    usage | {"served_by": raw.get("model")},
+                    usage.get("cost"),
+                    latency,
+                    "malformed" if d is None else "answer",
+                )
+            )
             if d is not None:
                 rows.append((keys[c.passage_id], raw, latency, usage.get("cost")))
         record(db, calls)  # first: a decision is never kept without the call that paid for it

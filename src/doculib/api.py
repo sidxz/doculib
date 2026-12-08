@@ -77,8 +77,16 @@ Edition = Literal["personal", "public"]
 _ID = re.compile(r"(PMC|PMID)[0-9]+|UP[0-9]+-[0-9a-f]{12}")
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
-FAILURES = (ClaimError, ReferenceClaim, RuntimeError, httpx.HTTPError, anthropic.APIError,
-            ModelError, *INDEX_DOWN, PyMongoError)
+FAILURES = (
+    ClaimError,
+    ReferenceClaim,
+    RuntimeError,
+    httpx.HTTPError,
+    anthropic.APIError,
+    ModelError,
+    *INDEX_DOWN,
+    PyMongoError,
+)
 CLEANUP = "claims-stream-cleanup"  # the thread that finishes a stream its reader left
 PAGE = Path(__file__).parent / "static" / "index.html"
 
@@ -93,9 +101,13 @@ def page_policy(html: str, analytics: dict | None) -> str:
         src = urlsplit(analytics["src"])
         umami = f" {src.scheme}://{src.netloc}"
     # ponytail: inline styles allowed; hash the <style> and drop the svg's style= to tighten
-    return (f"default-src 'self'; script-src 'sha256-{digest}'{umami}; "
-            f"connect-src 'self'{umami}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    return (
+        f"default-src 'self'; script-src 'sha256-{digest}'{umami}; "
+        f"connect-src 'self'{umami}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+
+
 # the paths each part of the page needs, left out of an app whose Site turns that part off
 SETTINGS_PATHS = {"/models"}
 ADD_PAPER_PATHS = {"/papers/{pmid}/pdf", "/papers/{pmid}/pdf/stream"}
@@ -142,11 +154,15 @@ class SupportRequest(BaseModel):
     def models(self) -> dict:
         """judge's keyword arguments for the models this request chose, the re-read, and Jev's
         drop: the server's, at this request's threshold when it chose one."""
-        drop = DROP if self.jev_threshold is None or DROP is None else (
-            self.jev_threshold, *DROP[1:])
-        return {"claim_model": self.claim_model or CLAIM_MODEL,
-                "model": self.judge_model or JUDGE_MODEL, "reread": self.reread_flagged,
-                "drop": drop}
+        drop = (
+            DROP if self.jev_threshold is None or DROP is None else (self.jev_threshold, *DROP[1:])
+        )
+        return {
+            "claim_model": self.claim_model or CLAIM_MODEL,
+            "model": self.judge_model or JUDGE_MODEL,
+            "reread": self.reread_flagged,
+            "drop": drop,
+        }
 
     def as_run(self) -> dict:
         """The request as its run's record keeps it, the server's models filled in."""
@@ -159,8 +175,15 @@ def pinned_support(req: SupportRequest, site: Site) -> SupportRequest:
     its models and Jev's threshold, the cache always used, the re-read on."""
     if site.settings:
         return req
-    return req.model_copy(update={"claim_model": None, "judge_model": None, "fresh": False,
-                                  "reread_flagged": True, "jev_threshold": None})
+    return req.model_copy(
+        update={
+            "claim_model": None,
+            "judge_model": None,
+            "fresh": False,
+            "reread_flagged": True,
+            "jev_threshold": None,
+        }
+    )
 
 
 def pinned_summary(req: SummaryRequest, site: Site) -> SummaryRequest:
@@ -173,40 +196,66 @@ def pinned_summary(req: SummaryRequest, site: Site) -> SummaryRequest:
 def evidence(item: Item, include_context: bool, root: Path) -> dict:
     """One item as the API shows it; what Claude did not decide comes from Jev's answers."""
     v, jev = item.verdict or {}, item.jev or {}
-    return {"passage_id": item.passage_id, "evidence": " ".join(item.evidence_text) or None,
-            "evidence_lines": item.evidence, "lines": item.lines,
-            "context": item.text if include_context else None, "section": item.section,
-            "kind": item.kind, "bucket": item.bucket, "reason": item.reason,
-            "flagged": item.flagged, "provisional": item.provisional,
-            "decided_by": item.decided_by, "strength": v.get("strength"),
-            "evidence_kind": v.get("evidence_kind", jev.get("evidence_kind")),
-            "entity_match": v.get("entity_match", jev.get("same_entity")),
-            "organism_match": v.get("organism_match", jev.get("same_organism")),
-            "condition_match": v.get("condition_match", jev.get("meets_conditions")),
-            "note": v.get("note"), "weight": item.weight, "reread": item.reread,
-            "paper": item.paper | {"authors": read_meta(item.paper["id"], root)["authors"]}}
+    return {
+        "passage_id": item.passage_id,
+        "evidence": " ".join(item.evidence_text) or None,
+        "evidence_lines": item.evidence,
+        "lines": item.lines,
+        "context": item.text if include_context else None,
+        "section": item.section,
+        "kind": item.kind,
+        "bucket": item.bucket,
+        "reason": item.reason,
+        "flagged": item.flagged,
+        "provisional": item.provisional,
+        "decided_by": item.decided_by,
+        "strength": v.get("strength"),
+        "evidence_kind": v.get("evidence_kind", jev.get("evidence_kind")),
+        "entity_match": v.get("entity_match", jev.get("same_entity")),
+        "organism_match": v.get("organism_match", jev.get("same_organism")),
+        "condition_match": v.get("condition_match", jev.get("meets_conditions")),
+        "note": v.get("note"),
+        "weight": item.weight,
+        "reread": item.reread,
+        "paper": item.paper | {"authors": read_meta(item.paper["id"], root)["authors"]},
+    }
 
 
 def support_body(j: Judgement, req: SupportRequest, root: Path, run_id: str | None = None) -> dict:
     """The answer to POST /claims/support: each list cut to the limit, the counts before the cut;
     its id is the run's."""
-    return {"id": run_id or str(uuid.uuid4()), "object": "claim_evidence", "claim": req.claim,
-            "typed_claim": j.claim.model_dump(), "edition": req.edition, "model_version": j.model,
-            "models": {"claim": req.models()["claim_model"], "judge": j.model,
-                       "summary": SUMMARY_MODEL},
-            "gate": j.gate,
-            "counts": {"retrieved": j.counts["candidates"]}
-            | {k: v for k, v in j.counts.items() if k != "candidates"},
-            **{k: [evidence(i, req.include_context, root) for i in getattr(j, k)[:req.limit]]
-               for k in LISTS},
-            "timing_ms": j.timing_ms, "cost": j.cost}
+    return {
+        "id": run_id or str(uuid.uuid4()),
+        "object": "claim_evidence",
+        "claim": req.claim,
+        "typed_claim": j.claim.model_dump(),
+        "edition": req.edition,
+        "model_version": j.model,
+        "models": {
+            "claim": req.models()["claim_model"],
+            "judge": j.model,
+            "summary": SUMMARY_MODEL,
+        },
+        "gate": j.gate,
+        "counts": {"retrieved": j.counts["candidates"]}
+        | {k: v for k, v in j.counts.items() if k != "candidates"},
+        **{
+            k: [evidence(i, req.include_context, root) for i in getattr(j, k)[: req.limit]]
+            for k in LISTS
+        },
+        "timing_ms": j.timing_ms,
+        "cost": j.cost,
+    }
 
 
 def kept(j: Judgement, body: dict) -> dict:
     """What a finished run's record keeps: the answer without passage text (its id finds it)."""
-    return {"typed_claim": body["typed_claim"], "query": search_query(j.claim),
-            "retrieved": j.retrieved,
-            "response": body | {k: [e | {"context": None} for e in body[k]] for k in LISTS}}
+    return {
+        "typed_claim": body["typed_claim"],
+        "query": search_query(j.claim),
+        "retrieved": j.retrieved,
+        "response": body | {k: [e | {"context": None} for e in body[k]] for k in LISTS},
+    }
 
 
 def error_of(e: Exception, status: int, detail: str) -> dict:
@@ -250,8 +299,13 @@ def _release(events: Events, left: Callable[[], None] | None = None) -> None:
     events.close()
 
 
-def support_lines(events: Events, req: SupportRequest, root: Path, run_id: str | None = None,
-                  finish: Callable[..., None] = lambda status, **fields: None) -> Iterator[str]:
+def support_lines(
+    events: Events,
+    req: SupportRequest,
+    root: Path,
+    run_id: str | None = None,
+    finish: Callable[..., None] = lambda status, **fields: None,
+) -> Iterator[str]:
     """judge_events as NDJSON lines, after a `run` line with the run's id when there is one; a
     failure is the last line, an `error` event. `finish(status, **fields)` records how it ended."""
     got: dict = {}  # what the run got to, kept if it ends early: its typed claim and query
@@ -265,11 +319,18 @@ def support_lines(events: Events, req: SupportRequest, root: Path, run_id: str |
                     got = {"typed_claim": x.model_dump(), "query": search_query(x)}
                     yield _line(event="claim", typed_claim=got["typed_claim"])
                 elif name == "provisional":
-                    yield _line(event="provisional", **x | {
-                        "items": [evidence(i, req.include_context, root) for i in x["items"]]})
+                    yield _line(
+                        event="provisional",
+                        **x
+                        | {"items": [evidence(i, req.include_context, root) for i in x["items"]]},
+                    )
                 elif name in ("verdict", "reread"):
-                    yield _line(event=name, bucket=x.bucket, passage_id=x.passage_id,
-                                item=evidence(x, req.include_context, root))
+                    yield _line(
+                        event=name,
+                        bucket=x.bucket,
+                        passage_id=x.passage_id,
+                        item=evidence(x, req.include_context, root),
+                    )
                 elif name == "rereading":
                     yield _line(event="rereading", **x)
                 elif name == "done":
@@ -283,7 +344,9 @@ def support_lines(events: Events, req: SupportRequest, root: Path, run_id: str |
             finish("error", **got, **error_of(e, status, detail))
             yield _line(event="error", status=status, detail=detail)
         except Exception as e:  # the headers are sent: end on the contract's last line regardless,  # noqa: BLE001 - logged with its cause
-            slog.error("claims stream failed", **cause(e))  # and keep what broke in the server log, not the body
+            slog.error(
+                "claims stream failed", **cause(e)
+            )  # and keep what broke in the server log, not the body
             ended = True
             finish("error", **got, **error_of(e, 500, "internal error"))
             yield _line(event="error", status=500, detail="internal error; see the server log")
@@ -329,22 +392,30 @@ def summary_lines(events: Events, note: Callable[[dict], None] = lambda got: Non
         note(got | {"latency_ms": round((time.perf_counter() - t0) * 1000)})
 
 
-def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path = PAPERS,
-               call: Call | None = None, http: httpx.Client | None = None,
-               stream_call: StreamCall | None = None, indexer: Indexer | None = None,
-               read_pdf: Callable[[Path], list[dict]] | None = None, inbox: Path = INBOX,
-               site: Site | None = None) -> FastAPI:
+def create_app(
+    search_fn: Search | None = None,
+    db: Db | None = None,
+    root: Path = PAPERS,
+    call: Call | None = None,
+    http: httpx.Client | None = None,
+    stream_call: StreamCall | None = None,
+    indexer: Indexer | None = None,
+    read_pdf: Callable[[Path], list[dict]] | None = None,
+    inbox: Path = INBOX,
+    site: Site | None = None,
+) -> FastAPI:
     site = site if site is not None else Site.from_settings()
     # a public site does not describe its API
-    app = FastAPI(title="doculib", **({"docs_url": None, "redoc_url": None, "openapi_url": None}
-                                      if site.signin else {}))
+    app = FastAPI(
+        title="doculib",
+        **({"docs_url": None, "redoc_url": None, "openapi_url": None} if site.signin else {}),
+    )
     app.state.site = site
 
     @app.middleware("http")
     async def bind_request(request: Request, call_next):
         structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex,
-                                               path=request.url.path)
+        structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex, path=request.url.path)
         return await call_next(request)
 
     real: dict = {}
@@ -376,8 +447,13 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
 
     def judging() -> dict:
         """judge's keyword arguments; the real model and Jev clients are built once, if needed."""
-        return {"search_fn": searcher(), "db": store(), "root": root, "call": calling(),
-                "http": web()}
+        return {
+            "search_fn": searcher(),
+            "db": store(),
+            "root": root,
+            "call": calling(),
+            "http": web(),
+        }
 
     def streaming() -> StreamCall:
         """The summary's stream_call; the real one is built once, if needed."""
@@ -420,13 +496,19 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
 
     @app.get("/", include_in_schema=False)
     def page() -> FileResponse:  # no-cache: a redeployed page is picked up on the next load
-        return FileResponse(PAGE, media_type="text/html",
-                            headers={"Cache-Control": "no-cache", "Content-Security-Policy": policy})
+        return FileResponse(
+            PAGE,
+            media_type="text/html",
+            headers={"Cache-Control": "no-cache", "Content-Security-Policy": policy},
+        )
 
     @app.get("/search")
-    def search_endpoint(q: Annotated[str, Query(min_length=1)], viewer: Viewer,
-                        edition: Edition = "personal",
-                        limit: Annotated[int, Query(ge=1, le=1000)] = 20) -> dict:
+    def search_endpoint(
+        q: Annotated[str, Query(min_length=1)],
+        viewer: Viewer,
+        edition: Edition = "personal",
+        limit: Annotated[int, Query(ge=1, le=1000)] = 20,
+    ) -> dict:
         t0 = time.perf_counter()
         fn = searcher()
         t1 = time.perf_counter()
@@ -435,13 +517,27 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         except INDEX_DOWN as e:
             raise HTTPException(*failure(e)) from e
         t2 = time.perf_counter()
-        results = [{"passage_id": c.passage_id, "score": c.score, "section": c.section,
-                    "kind": c.kind, "lines": [c.first, c.last], "text": c.lines, "paper": c.paper}
-                   for c in candidates(hits, edition, store(), root, viewer)]
-        return {"query": q, "edition": edition,
-                "timing_ms": {"search": round((t2 - t1) * 1000),
-                              "total": round((time.perf_counter() - t0) * 1000)},
-                "results": results}
+        results = [
+            {
+                "passage_id": c.passage_id,
+                "score": c.score,
+                "section": c.section,
+                "kind": c.kind,
+                "lines": [c.first, c.last],
+                "text": c.lines,
+                "paper": c.paper,
+            }
+            for c in candidates(hits, edition, store(), root, viewer)
+        ]
+        return {
+            "query": q,
+            "edition": edition,
+            "timing_ms": {
+                "search": round((t2 - t1) * 1000),
+                "total": round((time.perf_counter() - t0) * 1000),
+            },
+            "results": results,
+        }
 
     @app.get("/papers/{paper_id}")
     def paper_endpoint(paper_id: str, viewer: Viewer, edition: Edition = "personal") -> dict:
@@ -451,9 +547,11 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         r = visible(d, paper_id, viewer)  # another user's upload is not found, not forbidden
         if r is None or edition not in r["editions"]:
             raise HTTPException(404)
-        return {"meta": paper_dict(r, d.paper_meta.find_one({"_id": r["pmid"]})),
-                "blocks": read_blocks(paper_id, root),
-                "lines": read_lines(paper_id, 1, r["n_lines"], root)}
+        return {
+            "meta": paper_dict(r, d.paper_meta.find_one({"_id": r["pmid"]})),
+            "blocks": read_blocks(paper_id, root),
+            "lines": read_lines(paper_id, 1, r["n_lines"], root),
+        }
 
     @app.get("/papers/{pmid}/pdf")
     def check_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], viewer: Viewer) -> dict:
@@ -463,8 +561,13 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         except pdf_inbox.InboxError as e:
             raise HTTPException(e.status, e.detail) from e
 
-    async def adding(pmid: int, request: Request, anyway: list[str], viewer: str,
-                     step: Callable[[str], None] = lambda name: None) -> Callable[[], dict]:
+    async def adding(
+        pmid: int,
+        request: Request,
+        anyway: list[str],
+        viewer: str,
+        step: Callable[[str], None] = lambda name: None,
+    ) -> Callable[[], dict]:
         """The add, ready to run: the body read here (at most MAX_PDF_BYTES), the work for
         one_at_a_time."""
         body = bytearray()
@@ -474,30 +577,45 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 raise HTTPException(413, f"the PDF is larger than {MAX_PDF_BYTES // 2**20} MB")
         kw = await run_in_threadpool(inboxing)
         read = read_pdf or pdf_inbox.read_pdf
-        return lambda: one_at_a_time(lambda d: pdf_inbox.add_pdf(
-            pmid, bytes(body), viewer=viewer, anyway=frozenset(anyway), db=d, http=real["http"],
-            read=read, step=step, **kw))
+        return lambda: one_at_a_time(
+            lambda d: pdf_inbox.add_pdf(
+                pmid,
+                bytes(body),
+                viewer=viewer,
+                anyway=frozenset(anyway),
+                db=d,
+                http=real["http"],
+                read=read,
+                step=step,
+                **kw,
+            )
+        )
 
     Anyway = Annotated[list[Literal["not_tb", "mismatch"]], Query()]
 
     @app.put("/papers/{pmid}/pdf")
-    async def add_pdf_endpoint(pmid: Annotated[int, PathParam(ge=1)], request: Request,
-                               viewer: Viewer,
-                               anyway: Anyway = []) -> dict:  # noqa: B006 - FastAPI copies it
+    async def add_pdf_endpoint(
+        pmid: Annotated[int, PathParam(ge=1)], request: Request, viewer: Viewer, anyway: Anyway = []
+    ) -> dict:  # noqa: B006 - FastAPI copies it
         """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
         user ticked "Add anyway" for."""
         return await run_in_threadpool(await adding(pmid, request, anyway, viewer))
 
     @app.put("/papers/{pmid}/pdf/stream")
-    async def add_pdf_stream(pmid: Annotated[int, PathParam(ge=1)], request: Request,
-                             viewer: Viewer,
-                             anyway: Anyway = []) -> StreamingResponse:  # noqa: B006
+    async def add_pdf_stream(
+        pmid: Annotated[int, PathParam(ge=1)], request: Request, viewer: Viewer, anyway: Anyway = []
+    ) -> StreamingResponse:  # noqa: B006
         """As PUT /papers/{pmid}/pdf, in NDJSON lines: `step` as each step starts (inbox.STEPS),
         then `done` with the answer, or `error` with a status and a detail. The add runs to the
         end even if the reader leaves."""
         events: queue.Queue[str | None] = queue.Queue()
-        work = await adding(pmid, request, anyway, viewer,
-                            step=lambda name: events.put(_line(event="step", step=name)))
+        work = await adding(
+            pmid,
+            request,
+            anyway,
+            viewer,
+            step=lambda name: events.put(_line(event="step", step=name)),
+        )
 
         def run() -> None:
             try:
@@ -509,9 +627,12 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                 events.put(_line(event="error", status=status, detail=detail))
             except Exception as e:  # the contract's last line; the cause goes to the log  # noqa: BLE001 - logged with its cause
                 slog.error("add pdf stream failed", **cause(e))
-                events.put(_line(event="error", status=500, detail="internal error; see the server log"))
+                events.put(
+                    _line(event="error", status=500, detail="internal error; see the server log")
+                )
             finally:
                 events.put(None)
+
         threading.Thread(target=run, daemon=True).start()
         return StreamingResponse(iter(events.get, None), media_type="application/x-ndjson")
 
@@ -532,11 +653,20 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
     @app.get("/models")
     def models_endpoint() -> dict:
         """The models a request may choose, their price, and the server's settings."""
-        return {"models": [{"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m]))}
-                           for m in EFFORT],
-                "steps": STEP_MODELS,
-                "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL,
-                             "review": REVIEW_MODEL, "jev_threshold": DROP and DROP[0]}}
+        return {
+            "models": [
+                {"id": m, "usd_per_million": dict(zip(("input", "output"), PRICE[m]))}
+                for m in EFFORT
+            ],
+            "steps": STEP_MODELS,
+            "defaults": {
+                "claim": CLAIM_MODEL,
+                "judge": JUDGE_MODEL,
+                "summary": SUMMARY_MODEL,
+                "review": REVIEW_MODEL,
+                "jev_threshold": DROP and DROP[0],
+            },
+        }
 
     def admitted(d: Db, viewer: str, start: Callable[[], str]) -> str:
         """start(), the run's id, if the viewer has a question left; else a 429. With sign-in off
@@ -547,11 +677,15 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
             a = allowance(d, site, viewer)
             if not a.admitted:
                 wait = wait_text(a.retry_after)
-                raise HTTPException(429, (
-                    f"You have no credits left today; the next opens in {wait}."
-                    if a.refused_by == "own" else
-                    f"Today's credits for this site are used up; the next opens in {wait}."),
-                    headers={"Retry-After": str(max(1, math.ceil(a.retry_after)))})
+                raise HTTPException(
+                    429,
+                    (
+                        f"You have no credits left today; the next opens in {wait}."
+                        if a.refused_by == "own"
+                        else f"Today's credits for this site are used up; the next opens in {wait}."
+                    ),
+                    headers={"Retry-After": str(max(1, math.ceil(a.retry_after)))},
+                )
             return start()
 
     @app.get("/me")
@@ -560,11 +694,18 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         cookie = request.cookies.get(orcid.SESSION_COOKIE)
         who = site.signin and orcid.read_session(site.signin.secret, cookie)
         name = orcid.session_name(site.signin.secret, cookie) if who else None
-        return {"signin": site.signin is not None, "orcid": who or None, "name": name or None,
-                "per_day": per_day(site, who) if who else None,
-                "left": allowance(store(), site, who).left if who else None,
-                "settings": site.settings, "add_paper": site.add_paper, "review": site.review,
-                "footer_links": list(site.footer_links), "analytics": site.analytics}
+        return {
+            "signin": site.signin is not None,
+            "orcid": who or None,
+            "name": name or None,
+            "per_day": per_day(site, who) if who else None,
+            "left": allowance(store(), site, who).left if who else None,
+            "settings": site.settings,
+            "add_paper": site.add_paper,
+            "review": site.review,
+            "footer_links": list(site.footer_links),
+            "analytics": site.analytics,
+        }
 
     @app.get("/health")
     def health() -> dict:
@@ -577,8 +718,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         kw = judging()
         run_id = runs.start(kw["db"], viewer, req.as_run(), streamed=False)
         try:
-            j = judge(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
-                      **req.models())
+            j = judge(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw, **req.models())
         except Exception as e:
             status, detail = failure(e) if isinstance(e, FAILURES) else (500, "internal error")
             runs.finish(kw["db"], run_id, "error", **error_of(e, status, detail))
@@ -593,13 +733,16 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
     def support_stream(req: SupportRequest, viewer: Viewer) -> StreamingResponse:
         req = pinned_support(req, site)
         kw = judging()
-        run_id = admitted(kw["db"], viewer, lambda: runs.start(kw["db"], viewer, req.as_run(),
-                                                               streamed=True))
-        events = judge_events(req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw,
-                              **req.models())
-        return StreamingResponse(support_lines(events, req, root, run_id,
-                                               partial(runs.finish, kw["db"], run_id)),
-                                 media_type="application/x-ndjson")
+        run_id = admitted(
+            kw["db"], viewer, lambda: runs.start(kw["db"], viewer, req.as_run(), streamed=True)
+        )
+        events = judge_events(
+            req.claim, req.edition, fresh=req.fresh, viewer=viewer, **kw, **req.models()
+        )
+        return StreamingResponse(
+            support_lines(events, req, root, run_id, partial(runs.finish, kw["db"], run_id)),
+            media_type="application/x-ndjson",
+        )
 
     @app.post("/claims/summarize")
     def summarize_endpoint(req: SummaryRequest, viewer: Viewer) -> StreamingResponse:
@@ -607,15 +750,22 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         d = store()
         if site.signin:
             req = own_run(d, req, viewer)
-        asked = {"at": runs.now(),
-                 "request": {"model": req.model or SUMMARY_MODEL,
-                             "effort": req.effort or SUMMARY_EFFORT, "fresh": req.fresh,
-                             "found": req.found},
-                 "sources": [{"n": s.n, "side": s.side, "passage_id": s.passage_id}
-                             for s in req.sources]}
+        asked = {
+            "at": runs.now(),
+            "request": {
+                "model": req.model or SUMMARY_MODEL,
+                "effort": req.effort or SUMMARY_EFFORT,
+                "fresh": req.fresh,
+                "found": req.found,
+            },
+            "sources": [
+                {"n": s.n, "side": s.side, "passage_id": s.passage_id} for s in req.sources
+            ],
+        }
         return StreamingResponse(
             summary_lines(summarize(d, streaming(), req), partial(noted, d, req, asked)),
-            media_type="application/x-ndjson")
+            media_type="application/x-ndjson",
+        )
 
     def noted(d: Db, req: SummaryRequest, asked: dict, got: dict) -> None:
         runs.attach(d, req.run_id, "summaries", asked | got)
@@ -646,10 +796,22 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
         d, t0, at = store(), time.perf_counter(), runs.now()
 
         def note(**got) -> None:
-            runs.attach(d, req.run_id, "reviews", {
-                "at": at, "request": {"model": req.model or REVIEW_MODEL, "web": req.web,
-                                      "fresh": req.fresh, "label": req.label},
-                "latency_ms": round((time.perf_counter() - t0) * 1000)} | got)
+            runs.attach(
+                d,
+                req.run_id,
+                "reviews",
+                {
+                    "at": at,
+                    "request": {
+                        "model": req.model or REVIEW_MODEL,
+                        "web": req.web,
+                        "fresh": req.fresh,
+                        "label": req.label,
+                    },
+                    "latency_ms": round((time.perf_counter() - t0) * 1000),
+                }
+                | got,
+            )
 
         try:
             out = review(d, calling(), req)
@@ -665,17 +827,20 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
 
     if site.signin:
         signing_in(app, site.signin, web)
-    off = ((SETTINGS_PATHS if not site.settings else set())
-           | (ADD_PAPER_PATHS if not site.add_paper else set())
-           | (REVIEW_PATHS if not site.review else set())
-           | (SIGNIN_PATHS if site.signin else set()))
+    off = (
+        (SETTINGS_PATHS if not site.settings else set())
+        | (ADD_PAPER_PATHS if not site.add_paper else set())
+        | (REVIEW_PATHS if not site.review else set())
+        | (SIGNIN_PATHS if site.signin else set())
+    )
     app.router.routes = [r for r in app.router.routes if getattr(r, "path", None) not in off]
     return app
 
 
 def _set_cookie(response: Response, name: str, value: str, max_age: float) -> None:
-    response.set_cookie(name, value, max_age=int(max_age), httponly=True, secure=True,
-                        samesite="lax", path="/")
+    response.set_cookie(
+        name, value, max_age=int(max_age), httponly=True, secure=True, samesite="lax", path="/"
+    )
 
 
 def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) -> None:
@@ -686,8 +851,12 @@ def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) ->
     def orcid_start(next: str = "/") -> RedirectResponse:
         nonce = secrets.token_urlsafe(16)
         response = RedirectResponse(orcid.authorize_url(signin, nonce), status_code=302)
-        _set_cookie(response, orcid.STATE_COOKIE, orcid.make_state(signin.secret, nonce, next),
-                    orcid.STATE_SECONDS)
+        _set_cookie(
+            response,
+            orcid.STATE_COOKIE,
+            orcid.make_state(signin.secret, nonce, next),
+            orcid.STATE_SECONDS,
+        )
         return response
 
     @app.get(orcid.CALLBACK, include_in_schema=False)
@@ -701,18 +870,24 @@ def signing_in(app: FastAPI, signin: SignIn, web: Callable[[], httpx.Client]) ->
         if who is None:
             target += ("&" if "?" in target else "?") + "signin=failed"
         response = RedirectResponse(signin.public_url + target, status_code=302)
-        response.delete_cookie(orcid.STATE_COOKIE, path="/", secure=True, httponly=True,
-                               samesite="lax")
+        response.delete_cookie(
+            orcid.STATE_COOKIE, path="/", secure=True, httponly=True, samesite="lax"
+        )
         if who:
-            _set_cookie(response, orcid.SESSION_COOKIE,
-                        orcid.make_session(signin.secret, who, name), orcid.SESSION_SECONDS)
+            _set_cookie(
+                response,
+                orcid.SESSION_COOKIE,
+                orcid.make_session(signin.secret, who, name),
+                orcid.SESSION_SECONDS,
+            )
         return response
 
     @app.post("/auth/signout", status_code=204, include_in_schema=False)
     def signout() -> Response:
         response = Response(status_code=204)
-        response.delete_cookie(orcid.SESSION_COOKIE, path="/", secure=True, httponly=True,
-                               samesite="lax")
+        response.delete_cookie(
+            orcid.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax"
+        )
         return response
 
 

@@ -58,7 +58,8 @@ finding most relevant to the claim.
   evidence, "weak" for a finding stated with little support in the passage, and for a neutral
   label.
 - note: the reason for the label in one short sentence, shown to the reader with the passage.""".replace(
-    "{NEIGHBOUR}", NEIGHBOUR)
+    "{NEIGHBOUR}", NEIGHBOUR
+)
 USER_LAYOUT = CLAIM_LAYOUT + "\n\n" + PASSAGE_HEADER + "\n{numbered_lines}"  # "[N] sentence"
 
 Check = Literal["yes", "no", "not_stated"]
@@ -103,8 +104,13 @@ class VerdictError(Exception):
 
 
 def prompt_sha(model: str) -> str:
-    return sha(VERDICT_SYSTEM + json.dumps(schema_of(Verdict), sort_keys=True) + USER_LAYOUT
-               + model + EFFORT[model])
+    return sha(
+        VERDICT_SYSTEM
+        + json.dumps(schema_of(Verdict), sort_keys=True)
+        + USER_LAYOUT
+        + model
+        + EFFORT[model]
+    )
 
 
 def verdict_key(model: str, claim_sha_: str, cand: Candidate) -> Key:
@@ -137,9 +143,16 @@ def evidence_text(checked: Checked, cand: Candidate) -> list[str]:
     return [cand.lines[n - cand.first] for n in checked.evidence]
 
 
-def route_parts(label: str, entity: str, organism: str, condition: str,
-                passage_entity: str = "", passage_organism: str = "", *,
-                organism_named: bool = True) -> Routed:
+def route_parts(
+    label: str,
+    entity: str,
+    organism: str,
+    condition: str,
+    passage_entity: str = "",
+    passage_organism: str = "",
+    *,
+    organism_named: bool = True,
+) -> Routed:
     """A claim that names no organism checks none: any organism answer counts as a match."""
     if not organism_named:
         organism = "yes"
@@ -147,9 +160,13 @@ def route_parts(label: str, entity: str, organism: str, condition: str,
         return Routed("neutral", False, None)
     reasons = []
     if entity == "no":
-        reasons.append("different gene or compound" + (f" ({passage_entity})" if passage_entity else ""))
+        reasons.append(
+            "different gene or compound" + (f" ({passage_entity})" if passage_entity else "")
+        )
     if organism == "no":
-        reasons.append("different organism" + (f" ({passage_organism})" if passage_organism else ""))
+        reasons.append(
+            "different organism" + (f" ({passage_organism})" if passage_organism else "")
+        )
     if condition == "no":
         reasons.append("condition not met or excluded")
     if reasons:
@@ -158,29 +175,44 @@ def route_parts(label: str, entity: str, organism: str, condition: str,
 
 
 def route(v: Verdict, *, organism_named: bool = True) -> Routed:
-    return route_parts(v.label, v.entity_match, v.organism_match, v.condition_match,
-                       v.passage_entity, v.passage_organism, organism_named=organism_named)
+    return route_parts(
+        v.label,
+        v.entity_match,
+        v.organism_match,
+        v.condition_match,
+        v.passage_entity,
+        v.passage_organism,
+        organism_named=organism_named,
+    )
 
 
 def answer_record(checked: Checked, info: dict) -> dict:
     """What the decisions table stores for an answer; the batch collector stores the same."""
-    return {"verdict": checked.verdict.model_dump(), "evidence": checked.evidence,
-            "dropped_lines": checked.dropped_lines,
-            **({} if checked.context is None else {"context_lines": checked.context}),
-            "usage": {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")}}
+    return {
+        "verdict": checked.verdict.model_dump(),
+        "evidence": checked.evidence,
+        "dropped_lines": checked.dropped_lines,
+        **({} if checked.context is None else {"context_lines": checked.context}),
+        "usage": {k: info[k] for k in ("input_tokens", "output_tokens", "served_by")},
+    }
 
 
 def read_record(response: dict) -> Checked | Refusal:
     if "refused" in response:
         return Refusal(response["refused"])
-    return Checked(Verdict.model_validate(response["verdict"]), response["evidence"],
-                   response["dropped_lines"], response.get("context_lines"))
+    return Checked(
+        Verdict.model_validate(response["verdict"]),
+        response["evidence"],
+        response["dropped_lines"],
+        response.get("context_lines"),
+    )
 
 
 @dataclass(frozen=True)
 class Step:
     """What claude_iter asks and stores for each passage: the verdict, or a re-read of it."""
-    key: Callable[[str, str, Candidate], Key]        # (model, claim sha, candidate)
+
+    key: Callable[[str, str, Candidate], Key]  # (model, claim sha, candidate)
     params: Callable[[Claim, Candidate, str], dict]  # (claim, candidate, model)
     check: Callable[[str, Claim, Candidate], Checked]
 
@@ -188,10 +220,17 @@ class Step:
 VERDICT_STEP = Step(verdict_key, verdict_params, check)
 
 
-def claude_iter(db: Db, call: Call, claim: Claim, cands: list[Candidate],
-                model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
-                refresh: bool = False, step: Step = VERDICT_STEP,
-                ) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
+def claude_iter(
+    db: Db,
+    call: Call,
+    claim: Claim,
+    cands: list[Candidate],
+    model: str,
+    workers: int = CLAUDE_WORKERS,
+    use_cache: bool = True,
+    refresh: bool = False,
+    step: Step = VERDICT_STEP,
+) -> Iterator[tuple[Candidate, Checked | Refusal | None]]:
     """Cached verdicts first, in candidate order; then each fresh one as its call completes.
 
     None where the call failed (not cached, asked again). A fresh result is stored before it is
@@ -224,8 +263,12 @@ def claude_iter(db: Db, call: Call, claim: Claim, cands: list[Candidate],
         if info["refusal"]:
             return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, (*paid, "refused")
         if text is None:
-            return c, None, None, (*paid, "cut_off" if info["stop_reason"] == "max_tokens"
-                                   else "error")
+            return (
+                c,
+                None,
+                None,
+                (*paid, "cut_off" if info["stop_reason"] == "max_tokens" else "error"),
+            )
         try:
             checked = step.check(text, claim, c)
             return c, checked, answer_record(checked, info), (*paid, "answer")
@@ -251,10 +294,19 @@ def claude_iter(db: Db, call: Call, claim: Claim, cands: list[Candidate],
         store([f.result() for f in running if not f.cancelled()])
 
 
-def claude_all(db: Db, call: Call, claim: Claim, cands: list[Candidate],
-               model: str, workers: int = CLAUDE_WORKERS, use_cache: bool = True,
-               refresh: bool = False) -> dict[str, Checked | Refusal | None]:
+def claude_all(
+    db: Db,
+    call: Call,
+    claim: Claim,
+    cands: list[Candidate],
+    model: str,
+    workers: int = CLAUDE_WORKERS,
+    use_cache: bool = True,
+    refresh: bool = False,
+) -> dict[str, Checked | Refusal | None]:
     """Claude's verdict per passage id, in candidate order; see claude_iter."""
-    out = {c.passage_id: r for c, r in
-           claude_iter(db, call, claim, cands, model, workers, use_cache, refresh)}
+    out = {
+        c.passage_id: r
+        for c, r in claude_iter(db, call, claim, cands, model, workers, use_cache, refresh)
+    }
     return {c.passage_id: out[c.passage_id] for c in cands}

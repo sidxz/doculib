@@ -32,13 +32,24 @@ def paper_dict(doc: dict, meta: dict | None) -> dict:
     """A paper's public fields, from its record and its paper_meta (None when it has none)."""
     pubmed = design_from_types(doc["pub_types"])
     jev = (meta or {}).get("design")
-    return {"id": doc["id"], "title": doc["title"], "journal": doc["journal"], "year": doc["year"],
-            "date": doc["date"], "doi": doc["doi"], "pmid": doc["pmid"], "pmcid": doc["pmcid"],
-            "license_code": doc["license_code"], "has_fulltext": bool(doc["has_fulltext"]),
-            "is_retracted": bool(doc["is_retracted"]), "pub_types": doc["pub_types"],
-            "source": doc["source"], "design": pubmed or jev,
-            "design_source": "pubmed" if pubmed else "jev" if jev else None,
-            "citations": (meta or {}).get("citations")}
+    return {
+        "id": doc["id"],
+        "title": doc["title"],
+        "journal": doc["journal"],
+        "year": doc["year"],
+        "date": doc["date"],
+        "doi": doc["doi"],
+        "pmid": doc["pmid"],
+        "pmcid": doc["pmcid"],
+        "license_code": doc["license_code"],
+        "has_fulltext": bool(doc["has_fulltext"]),
+        "is_retracted": bool(doc["is_retracted"]),
+        "pub_types": doc["pub_types"],
+        "source": doc["source"],
+        "design": pubmed or jev,
+        "design_source": "pubmed" if pubmed else "jev" if jev else None,
+        "citations": (meta or {}).get("citations"),
+    }
 
 
 def _visible(db: Db, pids: list[str], viewer: str | None) -> dict[str, dict]:
@@ -57,8 +68,9 @@ def visible(db: Db, pid: str, viewer: str | None) -> dict | None:
     return _visible(db, [pid], viewer).get(pid)
 
 
-def candidates(hits: list[dict], edition: str, db: Db, root: Path = PAPERS,
-               viewer: str | None = None) -> list[Candidate]:
+def candidates(
+    hits: list[dict], edition: str, db: Db, root: Path = PAPERS, viewer: str | None = None
+) -> list[Candidate]:
     """Hits on papers `viewer` may see, the database backs, in the edition, whose folder is
     still there and whose text still matches its sha; in hit order. What the index says about
     owners is never trusted."""
@@ -79,9 +91,20 @@ def candidates(hits: list[dict], edition: str, db: Db, root: Path = PAPERS,
         sha = hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16]  # passages.py's formula
         if sha != p["sha"]:
             continue  # the text on disk is not the text the database recorded
-        out.append(Candidate(h["passage_id"], h["paper_id"], h["first"], h["last"], h["section"],
-                             h["kind"], h["score"], sha, lines,
-                             paper_dict(d, meta.get(d["pmid"]))))
+        out.append(
+            Candidate(
+                h["passage_id"],
+                h["paper_id"],
+                h["first"],
+                h["last"],
+                h["section"],
+                h["kind"],
+                h["score"],
+                sha,
+                lines,
+                paper_dict(d, meta.get(d["pmid"])),
+            )
+        )
     return out
 
 
@@ -130,8 +153,11 @@ def real_indexer() -> Indexer:
     def index_one(db: Db, pid: str, root: Path) -> int:
         n = index_passages(r["client"], db, r["dense"], r["sparse"], root, paper_id=pid)
         prune(r["client"], db, paper_id=pid)
-        if (pid.startswith("UP") and (u := db.uploads.find_one({"_id": pid}, {"owners": 1}))
-                and (paper_dir(pid, root) / "meta.json").exists()):
+        if (
+            pid.startswith("UP")
+            and (u := db.uploads.find_one({"_id": pid}, {"owners": 1}))
+            and (paper_dir(pid, root) / "meta.json").exists()
+        ):
             mirrored = set(read_meta(pid, root)["owners"])
             set_owners(r["client"], pid, [o for o in u["owners"] if o in mirrored])
         return n

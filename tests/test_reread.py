@@ -24,10 +24,18 @@ from doculib.verdict import (
 )
 
 OPUS = "claude-opus-5-5"
-VERDICT = {"label": "supports", "evidence_lines": [6], "entity_match": "yes",
-           "organism_match": "yes", "condition_match": "yes", "passage_entity": "griselimycin",
-           "passage_organism": "M. tuberculosis", "evidence_kind": "own_data",
-           "strength": "strong", "note": "x"}
+VERDICT = {
+    "label": "supports",
+    "evidence_lines": [6],
+    "entity_match": "yes",
+    "organism_match": "yes",
+    "condition_match": "yes",
+    "passage_entity": "griselimycin",
+    "passage_organism": "M. tuberculosis",
+    "evidence_kind": "own_data",
+    "strength": "strong",
+    "note": "x",
+}
 INFO = {"input_tokens": 1, "output_tokens": 1, "served_by": OPUS}
 
 
@@ -42,12 +50,15 @@ def test_the_paper_is_numbered_as_its_passages_are_with_its_section_headings(bod
     cand, paper = body
     text = paper_text(paper).split("\n")
     assert len(paper.lines) == 15
-    assert text[:4] == ["[1] Griselimycin kills M. tuberculosis", "## Abstract",
-                        "[2] Background: DnaN is the sliding clamp.",
-                        "[3] Results: Griselimycin binds DnaN."]
+    assert text[:4] == [
+        "[1] Griselimycin kills M. tuberculosis",
+        "## Abstract",
+        "[2] Background: DnaN is the sliding clamp.",
+        "[3] Results: Griselimycin binds DnaN.",
+    ]
     assert f"[6] {cand.lines[0]}" in text and f"[7] {cand.lines[1]}" in text
     at = text.index("## Appendix A")
-    assert text[at + 1:at + 3] == ["[8] Extra methods.", "## Results > MIC determination"]
+    assert text[at + 1 : at + 3] == ["[8] Extra methods.", "## Results > MIC determination"]
     assert text.count("## Abstract") == 1  # printed where a section starts, not per block
 
 
@@ -55,23 +66,26 @@ def test_the_reread_sends_the_passage_and_then_the_whole_paper(body):
     cand, paper = body
     p = reread_params(CLAIM, cand, paper, OPUS)
     user = p["messages"][0]["content"]
-    assert user.index("[6] The MIC was") < user.index("WHOLE PAPER") < user.index(
-        "[8] Extra methods.")
+    assert (
+        user.index("[6] The MIC was") < user.index("WHOLE PAPER") < user.index("[8] Extra methods.")
+    )
     assert p["output_config"]["format"]["schema"]["title"] == "RereadVerdict"
     assert "never from another experiment" in p["system"]
 
 
 def test_context_lines_outside_the_paper_or_inside_the_passage_are_dropped(body):
     cand, paper = body
-    ch = check_reread(json.dumps(VERDICT | {"context_lines": [8, 99, 0, 8, 2, 6]}), CLAIM, cand,
-                      len(paper.lines))
+    ch = check_reread(
+        json.dumps(VERDICT | {"context_lines": [8, 99, 0, 8, 2, 6]}), CLAIM, cand, len(paper.lines)
+    )
     assert (ch.context, ch.evidence) == ([2, 8], [6])  # 6 is the passage's own line
 
 
 @pytest.mark.parametrize("lines", [[8], []])
 def test_a_support_with_no_evidence_inside_the_passage_is_kept_to_be_counted_failed(body, lines):
-    ch = check_reread(json.dumps(VERDICT | {"evidence_lines": lines, "context_lines": [8]}),
-                      CLAIM, body[0], 15)
+    ch = check_reread(
+        json.dumps(VERDICT | {"evidence_lines": lines, "context_lines": [8]}), CLAIM, body[0], 15
+    )
     assert ch.evidence == []  # stored, so a second ask answers the same; the judge fails it
 
 
@@ -81,21 +95,28 @@ def test_a_malformed_reread_raises(body):
 
 
 def test_a_neutral_reread_needs_no_evidence(body):
-    ch = check_reread(json.dumps(VERDICT | {"label": "neutral", "evidence_lines": [],
-                                            "context_lines": []}), CLAIM, body[0], 15)
+    ch = check_reread(
+        json.dumps(VERDICT | {"label": "neutral", "evidence_lines": [], "context_lines": []}),
+        CLAIM,
+        body[0],
+        15,
+    )
     assert (ch.verdict.label, ch.context) == ("neutral", [])
 
 
-@pytest.mark.parametrize("change,named,full,want", [
-    ({"condition_match": "not_stated"}, True, True, True),
-    ({"organism_match": "not_stated"}, True, True, True),
-    ({"organism_match": "not_stated"}, False, True, False),  # a claim naming none checks none
-    ({"evidence_lines": []}, True, True, False),  # flagged only for no evidence sentence
-    ({"condition_match": "not_stated", "entity_match": "no"}, True, True, False),  # near miss
-    ({"label": "neutral", "condition_match": "not_stated"}, True, True, False),
-    ({"condition_match": "not_stated"}, True, False, False),  # an abstract-only paper
-    ({}, True, True, False),
-])
+@pytest.mark.parametrize(
+    "change,named,full,want",
+    [
+        ({"condition_match": "not_stated"}, True, True, True),
+        ({"organism_match": "not_stated"}, True, True, True),
+        ({"organism_match": "not_stated"}, False, True, False),  # a claim naming none checks none
+        ({"evidence_lines": []}, True, True, False),  # flagged only for no evidence sentence
+        ({"condition_match": "not_stated", "entity_match": "no"}, True, True, False),  # near miss
+        ({"label": "neutral", "condition_match": "not_stated"}, True, True, False),
+        ({"condition_match": "not_stated"}, True, False, False),  # an abstract-only paper
+        ({}, True, True, False),
+    ],
+)
 def test_only_a_passage_flagged_for_an_unstated_check_is_reread(body, change, named, full, want):
     cand = replace(body[0], paper=body[0].paper | {"has_fulltext": full})
     v = Verdict(**VERDICT | change)

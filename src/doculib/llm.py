@@ -66,25 +66,39 @@ def require_key(model: str) -> None:
         from anthropic.lib.credentials import default_credentials  # what the client would find
 
         if default_credentials() is None:
-            raise RuntimeError(f"ANTHROPIC_API_KEY is not set; put it in {ENV_FILE}"
-                               " or run `ant auth login`")
+            raise RuntimeError(
+                f"ANTHROPIC_API_KEY is not set; put it in {ENV_FILE} or run `ant auth login`"
+            )
 
 
 def params(model: str, system: str, user: str, schema: dict, max_tokens: int = 16000) -> dict:
     """One request; valid for messages.create and as a batch request's params."""
-    return {"model": model, "max_tokens": max_tokens, "system": system,
-            "messages": [{"role": "user", "content": user}],
-            "thinking": {"type": "adaptive"},
-            "output_config": {"effort": EFFORT[model],
-                              "format": {"type": "json_schema", "schema": schema}}}
+    return {
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": user}],
+        "thinking": {"type": "adaptive"},
+        "output_config": {
+            "effort": EFFORT[model],
+            "format": {"type": "json_schema", "schema": schema},
+        },
+    }
 
 
 def read_message(m) -> tuple[str | None, dict]:
     """The JSON text, or None on a refusal, a cut-off or no text; and what the reply cost."""
-    info = {"input_tokens": m.usage.input_tokens, "output_tokens": m.usage.output_tokens,
-            "served_by": m.model, "stop_reason": m.stop_reason, "refusal": None,
-            "attempts": [(a.model, a.input_tokens, a.output_tokens)  # one per fallback attempt
-                         for a in getattr(m.usage, "iterations", None) or []]}
+    info = {
+        "input_tokens": m.usage.input_tokens,
+        "output_tokens": m.usage.output_tokens,
+        "served_by": m.model,
+        "stop_reason": m.stop_reason,
+        "refusal": None,
+        "attempts": [
+            (a.model, a.input_tokens, a.output_tokens)  # one per fallback attempt
+            for a in getattr(m.usage, "iterations", None) or []
+        ],
+    }
     if searches := getattr(getattr(m.usage, "server_tool_use", None), "web_search_requests", 0):
         info["searches"] = searches  # billed apiece
     if m.stop_reason == "refusal":
@@ -93,7 +107,7 @@ def read_message(m) -> tuple[str | None, dict]:
     if m.stop_reason == "max_tokens":
         return None, info
     after = max((i for i, b in enumerate(m.content) if b.type == "fallback"), default=-1)
-    text = "".join(b.text for b in m.content[after + 1:] if b.type == "text")  # the rescuer's
+    text = "".join(b.text for b in m.content[after + 1 :] if b.type == "text")  # the rescuer's
     return text or None, info
 
 
@@ -117,6 +131,7 @@ def stream_claude(client, p: dict) -> Iterator[str | dict]:
 def strict_schema(schema: dict) -> dict:
     """A copy OpenAI's strict mode takes: every object closed, every property required (an
     optional field stays nullable through pydantic's anyOf with null)."""
+
     def walk(x):
         if isinstance(x, list):
             return [walk(v) for v in x]
@@ -132,39 +147,66 @@ def strict_schema(schema: dict) -> dict:
 
 def openai_request(p: dict) -> dict:
     """The Responses API arguments for an Anthropic-shaped request (`params`, `summary_params`)."""
-    r = {"model": p["model"], "instructions": p["system"], "input": p["messages"][0]["content"],
-         "max_output_tokens": p["max_tokens"],
-         "reasoning": {"effort": p["output_config"]["effort"]},
-         "store": False}  # never read back: the claims stay off OpenAI's stored responses
+    r = {
+        "model": p["model"],
+        "instructions": p["system"],
+        "input": p["messages"][0]["content"],
+        "max_output_tokens": p["max_tokens"],
+        "reasoning": {"effort": p["output_config"]["effort"]},
+        "store": False,
+    }  # never read back: the claims stay off OpenAI's stored responses
     if tools := p.get("tools"):  # OpenAI's own tools (web_search); no Claude step sends any
         r["tools"] = tools
     if fmt := p["output_config"].get("format"):
-        r["text"] = {"format": {"type": "json_schema", "name": fmt["schema"].get("title", "answer"),
-                                "schema": strict_schema(fmt["schema"]), "strict": True}}
+        r["text"] = {
+            "format": {
+                "type": "json_schema",
+                "name": fmt["schema"].get("title", "answer"),
+                "schema": strict_schema(fmt["schema"]),
+                "strict": True,
+            }
+        }
     return r
 
 
 def read_response(r) -> tuple[str | None, dict]:
     """read_message for OpenAI: the outcome in the stop_reason and refusal words callers read."""
-    info = {"input_tokens": r.usage.input_tokens if r.usage else 0,
-            "output_tokens": r.usage.output_tokens if r.usage else 0,  # reasoning included
-            "served_by": r.model, "stop_reason": "end_turn", "refusal": None, "attempts": []}
+    info = {
+        "input_tokens": r.usage.input_tokens if r.usage else 0,
+        "output_tokens": r.usage.output_tokens if r.usage else 0,  # reasoning included
+        "served_by": r.model,
+        "stop_reason": "end_turn",
+        "refusal": None,
+        "attempts": [],
+    }
     if searches := sum(o.type == "web_search_call" for o in r.output):  # billed apiece
         info["searches"] = searches
-    parts = [c for o in r.output if o.type == "message" and o.phase != "commentary"
-             for c in o.content]  # the final answer's (or no phase), not a commentary's
+    parts = [
+        c for o in r.output if o.type == "message" and o.phase != "commentary" for c in o.content
+    ]  # the final answer's (or no phase), not a commentary's
     reason = r.incomplete_details.reason if r.incomplete_details else None
-    refusal = ("openai:refusal" if any(c.type == "refusal" for c in parts)
-               else "openai:content_filter" if reason == "content_filter"
-               else "openai:policy" if r.error and r.error.code in POLICY else None)
+    refusal = (
+        "openai:refusal"
+        if any(c.type == "refusal" for c in parts)
+        else "openai:content_filter"
+        if reason == "content_filter"
+        else "openai:policy"
+        if r.error and r.error.code in POLICY
+        else None
+    )
     if refusal:
         return None, info | {"stop_reason": "refusal", "refusal": refusal}
     if r.status != "completed":  # cut off at max_output_tokens, or failed: billed, no answer
         if reason != "max_output_tokens":
-            slog.error("OpenAI ended a response", model=r.model, status=r.status,
-                       code=r.error.code if r.error else reason)
-        return None, info | {"stop_reason": "max_tokens" if reason == "max_output_tokens"
-                             else r.status}
+            slog.error(
+                "OpenAI ended a response",
+                model=r.model,
+                status=r.status,
+                code=r.error.code if r.error else reason,
+            )
+        return None, info | {
+            "stop_reason": "max_tokens" if reason == "max_output_tokens" else r.status
+        }
     return "".join(c.text for c in parts if c.type == "output_text") or None, info
 
 
@@ -174,8 +216,14 @@ def _rejected(p: dict, e) -> dict:
     if e.code not in POLICY:
         slog.error("OpenAI failed a request", model=p["model"], **cause(e))
         raise ModelError(f"{type(e).__name__}: {e}") from e
-    return {"input_tokens": 0, "output_tokens": 0, "served_by": p["model"],
-            "stop_reason": "refusal", "refusal": "openai:policy", "attempts": []}
+    return {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "served_by": p["model"],
+        "stop_reason": "refusal",
+        "refusal": "openai:policy",
+        "attempts": [],
+    }
 
 
 def _as_asked(p: dict, info: dict) -> dict:
@@ -207,8 +255,11 @@ def stream_openai(client, p: dict) -> Iterator[str | dict]:
     try:
         with client.responses.stream(**openai_request(p)) as s:  # a 400 comes here, before text
             for e in s:
-                if (e.type == "response.output_item.added" and e.item.type == "message"
-                        and e.item.phase == "commentary"):  # where the SDK reads phase too
+                if (
+                    e.type == "response.output_item.added"
+                    and e.item.type == "message"
+                    and e.item.phase == "commentary"
+                ):  # where the SDK reads phase too
                     commentary.add(e.output_index)
                 elif e.type == "response.output_text.delta" and e.output_index not in commentary:
                     yield e.delta
@@ -231,8 +282,11 @@ def _clients(anthropic, openai) -> Callable[[str], object]:
     def client(name: str):
         with lock:
             if name not in built:
-                make = ((anthropic or anthropic_client) if name == "anthropic"
-                        else (openai or openai_client))
+                make = (
+                    (anthropic or anthropic_client)
+                    if name == "anthropic"
+                    else (openai or openai_client)
+                )
                 built[name] = make()
             return built[name]
 
@@ -264,7 +318,8 @@ def make_stream_call(anthropic=None, openai=None) -> StreamCall:
 def cost(model: str, info: dict, batch: bool = False) -> float:
     """Each attempt at its own model's price: a declined attempt is still billed for its input."""
     attempts = info.get("attempts") or [
-        (info.get("served_by"), info["input_tokens"], info["output_tokens"])]
+        (info.get("served_by"), info["input_tokens"], info["output_tokens"])
+    ]
     usd = 0.0
     for served, tin, tout in attempts:
         pin, pout = PRICE[model] if not served else PRICE.get(served) or _dearest(served)

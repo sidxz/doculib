@@ -29,13 +29,18 @@ def crossref_link(http: httpx.Client, doi: str) -> tuple[str, str] | None:
     links = r.json()["message"].get("link", [])
     for want in ("application/pdf", None):  # a PDF first; then a similarity-checking copy
         for x in links:
-            if _usable(x["URL"]) and (x.get("content-type") == want if want else
-                                      x.get("intended-application") == "similarity-checking"):
+            if _usable(x["URL"]) and (
+                x.get("content-type") == want
+                if want
+                else x.get("intended-application") == "similarity-checking"
+            ):
                 return x["URL"], "crossref"
     for x in links:
         if urlparse(x["URL"]).netloc == "api.elsevier.com" and (m := _PII.search(x["URL"])):
-            return f"https://www.sciencedirect.com/science/article/pii/{m.group(1)}/pdfft", \
-                "sciencedirect"
+            return (
+                f"https://www.sciencedirect.com/science/article/pii/{m.group(1)}/pdfft",
+                "sciencedirect",
+            )
     return None
 
 
@@ -63,8 +68,10 @@ def pdf_link(db: Db, http: httpx.Client, pmid: int) -> dict | None:
 
     if pmcid:
         return found(f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/", "pmc")
-    lookups = [lambda: doi and crossref_link(http, doi),
-               lambda: (url := provider_link(http, pmid)) and (url, "publisher")]
+    lookups = [
+        lambda: doi and crossref_link(http, doi),
+        lambda: (url := provider_link(http, pmid)) and (url, "publisher"),
+    ]
     for lookup in lookups:
         try:
             hit = lookup()

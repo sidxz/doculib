@@ -91,8 +91,9 @@ def claim_key(text: str, model: str = CLAIM_MODEL) -> Key:
     return Key("claim", model, claim_prompt_sha(model), sha(" ".join(text.split())))
 
 
-def parse_claim(db: Db, call: Call, text: str, model: str = CLAIM_MODEL,
-                fresh: bool = False) -> Claim:
+def parse_claim(
+    db: Db, call: Call, text: str, model: str = CLAIM_MODEL, fresh: bool = False
+) -> Claim:
     """The typed claim, from the cache unless `fresh`, which asks again and stores the answer in
     place of the old one."""
     norm = " ".join(text.split())

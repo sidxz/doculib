@@ -23,10 +23,20 @@ def now() -> str:
 def start(db: Db, viewer: str, request: dict, streamed: bool) -> str:
     """A new run's id, its record written as running."""
     run_id = str(uuid.uuid4())
-    db.runs.insert_one({"_id": run_id, "status": "running", "started_at": now(),
-                        "finished_at": None, "viewer": viewer, "streamed": streamed,
-                        "request": request, "summaries": [], "reviews": [],
-                        "summary_attempts": 0})
+    db.runs.insert_one(
+        {
+            "_id": run_id,
+            "status": "running",
+            "started_at": now(),
+            "finished_at": None,
+            "viewer": viewer,
+            "streamed": streamed,
+            "request": request,
+            "summaries": [],
+            "reviews": [],
+            "summary_attempts": 0,
+        }
+    )
     return run_id
 
 
@@ -35,7 +45,8 @@ def reserve_summary(db: Db, run_id: str, viewer: str, most: int = 2) -> dict | N
     had fewer than `most`; else None. One update, so two at once cannot both take the last."""
     return db.runs.find_one_and_update(
         {"_id": run_id, "viewer": viewer, "status": "done", "summary_attempts": {"$lt": most}},
-        {"$inc": {"summary_attempts": 1}})
+        {"$inc": {"summary_attempts": 1}},
+    )
 
 
 def give_back(db: Db, run_id: str) -> None:
@@ -47,8 +58,9 @@ def finish(db: Db, run_id: str, status: str, **fields) -> None:
     """The run's end: done, error or abandoned, with what it got to (typed_claim, query,
     retrieved, response, error). A failed write is logged: the record never costs the answer."""
     try:
-        db.runs.update_one({"_id": run_id},
-                           {"$set": {"status": status, "finished_at": now(), **fields}})
+        db.runs.update_one(
+            {"_id": run_id}, {"$set": {"status": status, "finished_at": now(), **fields}}
+        )
     except PyMongoError as e:
         log.warning("run not recorded", run_id=run_id, **cause(e))
 

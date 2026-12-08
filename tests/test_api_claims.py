@@ -54,19 +54,54 @@ def refusing_verdicts(claims_app, db, claim=CLAIM, **jev):
 
 def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
     r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
-    assert set(r) == {"id", "object", "claim", "typed_claim", "edition", "model_version", "models",
-                      "gate", "counts", *LISTS, "timing_ms", "cost"}
+    assert set(r) == {
+        "id",
+        "object",
+        "claim",
+        "typed_claim",
+        "edition",
+        "model_version",
+        "models",
+        "gate",
+        "counts",
+        *LISTS,
+        "timing_ms",
+        "cost",
+    }
     assert (r["object"], r["claim"], r["edition"]) == ("claim_evidence", ASK["claim"], "personal")
-    assert set(r["typed_claim"]) == {"claim", "is_question", "entities", "organism", "conditions",
-                                     "exclusions"}
+    assert set(r["typed_claim"]) == {
+        "claim",
+        "is_question",
+        "entities",
+        "organism",
+        "conditions",
+        "exclusions",
+    }
     e = r["supports"][0]
     assert (e["evidence"], e["evidence_lines"], e["lines"], e["context"]) == (
-        "Two.", [3], [2, 4], None)
+        "Two.",
+        [3],
+        [2, 4],
+        None,
+    )
     assert (e["decided_by"], e["strength"], e["evidence_kind"], e["entity_match"]) == (
-        "claude", "strong", "own_data", "yes")
+        "claude",
+        "strong",
+        "own_data",
+        "yes",
+    )
     assert (e["paper"]["authors"], e["paper"]["id"]) == ([], "PMID111")
-    assert set(r["counts"]) == {"retrieved", "dropped", *LISTS, "neutral", "refused", "jev_failed",
-                                "claude_failed", "supports_retracted", "refutes_retracted"}
+    assert set(r["counts"]) == {
+        "retrieved",
+        "dropped",
+        *LISTS,
+        "neutral",
+        "refused",
+        "jev_failed",
+        "claude_failed",
+        "supports_retracted",
+        "refutes_retracted",
+    }
     assert r["counts"]["retrieved"] == 1
     assert r["gate"] == {"threshold": 0.67, "validated": False, "dropped": 0}
     assert r["cost"]["usd"] > 0
@@ -76,20 +111,28 @@ def test_support_returns_ranked_evidence_with_cost_and_gate(claims_app):
 def test_the_answer_names_the_model_of_each_step(claims_app):
     r = TestClient(claims_app()).post("/claims/support", json=ASK).json()
     assert r["model_version"] == "gpt-6-luna"
-    assert r["models"] == {"claim": "claude-opus-5-5", "judge": "gpt-6-luna",
-                           "summary": "claude-opus-5-5"}
+    assert r["models"] == {
+        "claim": "claude-opus-5-5",
+        "judge": "gpt-6-luna",
+        "summary": "claude-opus-5-5",
+    }
 
 
 def test_a_request_chooses_its_claim_and_judge_models(claims_app):
     fake = FakeClaude(answer)
     r = TestClient(claims_app(call=fake)).post(
-        "/claims/support", json=ASK | {"claim_model": "claude-haiku-5-5", "judge_model": "gpt-6-luna"})
+        "/claims/support",
+        json=ASK | {"claim_model": "claude-haiku-5-5", "judge_model": "gpt-6-luna"},
+    )
     assert r.status_code == 200
     assert [p["model"] for p in fake.calls if p not in verdict_calls(fake)] == ["claude-haiku-5-5"]
     assert {p["model"] for p in verdict_calls(fake)} == {"gpt-6-luna"}
     assert r.json()["model_version"] == "gpt-6-luna"
-    assert r.json()["models"] == {"claim": "claude-haiku-5-5", "judge": "gpt-6-luna",
-                                  "summary": "claude-opus-5-5"}
+    assert r.json()["models"] == {
+        "claim": "claude-haiku-5-5",
+        "judge": "gpt-6-luna",
+        "summary": "claude-opus-5-5",
+    }
 
 
 @pytest.mark.parametrize("field", ["claim_model", "judge_model"])
@@ -101,25 +144,42 @@ def test_a_model_doculib_cannot_run_is_refused_before_any_call(claims_app, field
 
 def test_a_model_its_step_does_not_offer_is_refused(claims_app):
     fake = FakeClaude(answer)
-    r = TestClient(claims_app(call=fake)).post("/claims/support",
-                                                json=ASK | {"judge_model": "gpt-6.2-astra"})
+    r = TestClient(claims_app(call=fake)).post(
+        "/claims/support", json=ASK | {"judge_model": "gpt-6.2-astra"}
+    )
     assert r.status_code == 422 and "cannot run gpt-6.2-astra for the judge" in r.text
     assert fake.calls == []
 
 
 def test_the_models_a_page_may_choose_are_listed(claims_app):
     r = TestClient(claims_app()).get("/models").json()
-    assert {m["id"] for m in r["models"]} == {"claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna",
-                                              "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"}
+    assert {m["id"] for m in r["models"]} == {
+        "claude-opus-5-5",
+        "claude-haiku-5-5",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+    }
     assert r["steps"]["judge"][-2:] == ["gpt-6.2-sol", "gpt-6.1-terra"]
     assert r["steps"]["summary"][-2:] == ["gpt-6.2-astra", "gpt-6.2-sol"]
     assert "gpt-6.2-astra" not in r["steps"]["judge"] + r["steps"]["claim"]
     assert {"id": "gpt-6-luna", "usd_per_million": {"input": 0.10, "output": 0.50}} in r["models"]
-    assert r["defaults"] == {"claim": "claude-opus-5-5", "judge": "gpt-6-luna",
-                             "summary": "claude-opus-5-5", "review": "gpt-6.2-sol",
-                             "jev_threshold": 0.67}
-    assert r["steps"]["review"] == ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna",
-                                    "claude-opus-5-5", "claude-haiku-5-5"]
+    assert r["defaults"] == {
+        "claim": "claude-opus-5-5",
+        "judge": "gpt-6-luna",
+        "summary": "claude-opus-5-5",
+        "review": "gpt-6.2-sol",
+        "jev_threshold": 0.67,
+    }
+    assert r["steps"]["review"] == [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "claude-opus-5-5",
+        "claude-haiku-5-5",
+    ]
 
 
 def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
@@ -130,12 +190,19 @@ def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
 
     def create(**kw):  # OpenAI's Responses API: the claim typed, every passage supporting
         asked.append(kw["model"])
-        out = (CLAIM.model_dump_json() if kw["text"]["format"]["name"] == "Claim"
-               else json.dumps(VERDICT))
-        return NS(model=kw["model"], status="completed", incomplete_details=None, error=None,
-                  output=[NS(type="message", phase=None,
-                             content=[NS(type="output_text", text=out)])],
-                  usage=NS(input_tokens=100, output_tokens=50))
+        out = (
+            CLAIM.model_dump_json()
+            if kw["text"]["format"]["name"] == "Claim"
+            else json.dumps(VERDICT)
+        )
+        return NS(
+            model=kw["model"],
+            status="completed",
+            incomplete_details=None,
+            error=None,
+            output=[NS(type="message", phase=None, content=[NS(type="output_text", text=out)])],
+            usage=NS(input_tokens=100, output_tokens=50),
+        )
 
     def no_anthropic():
         raise AssertionError("an Anthropic client was built")
@@ -211,14 +278,17 @@ def test_a_missing_key_is_a_503(claims_app, monkeypatch):
     assert [e["event"] for e in events] == ["claim", "error"] and events[1]["status"] == 503
 
 
-@pytest.mark.parametrize(("model", "key"), [("gpt-6-luna", "OPENAI_API_KEY"),
-                                           ("claude-opus-5-5", "ANTHROPIC_API_KEY")])
-def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(claims_app, monkeypatch,
-                                                                       model, key):
+@pytest.mark.parametrize(
+    ("model", "key"), [("gpt-6-luna", "OPENAI_API_KEY"), ("claude-opus-5-5", "ANTHROPIC_API_KEY")]
+)
+def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(
+    claims_app, monkeypatch, model, key
+):
     monkeypatch.setattr("doculib.api.JUDGE_MODEL", model)
     monkeypatch.delenv(key)
-    monkeypatch.setattr("anthropic.lib.credentials.default_credentials",
-                        lambda **kw: None)  # and no `ant auth login` profile either
+    monkeypatch.setattr(
+        "anthropic.lib.credentials.default_credentials", lambda **kw: None
+    )  # and no `ant auth login` profile either
     c = TestClient(claims_app())  # the claim typed on a fake Claude, as it needs no key here
     r = c.post("/claims/support", json=ASK)
     assert r.status_code == 503 and key in r.json()["detail"]
@@ -228,8 +298,12 @@ def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(claims_
 def test_bad_requests_are_rejected_before_any_call(claims_app):
     fake = FakeClaude(answer)
     c = TestClient(claims_app(call=fake))
-    for bad in ({"claim": "ab"}, {"claim": "x" * 591}, ASK | {"limit": 0},
-                ASK | {"edition": "secret"}):
+    for bad in (
+        {"claim": "ab"},
+        {"claim": "x" * 591},
+        ASK | {"limit": 0},
+        ASK | {"edition": "secret"},
+    ):
         for path in ("/claims/support", "/claims/support/stream"):
             assert c.post(path, json=bad).status_code == 422
     assert fake.calls == []
@@ -242,15 +316,17 @@ def test_limit_cuts_the_lists_but_not_the_counts(claims_app, tmp_path):
     assert len(r["supports"]) == 1 and r["counts"]["supports"] == 2
 
 
-
 def test_any_other_failure_is_a_500_error_event_that_says_nothing_of_it(claims_app, caplog):
     def search(q, edition, limit, viewer):
         raise Exception("boom")  # noqa: TRY002 - any failure outside the mapped classes
 
     events = lines(TestClient(claims_app(search_fn=search)), ASK)
     assert [e["event"] for e in events] == ["claim", "error"]
-    assert events[-1] == {"event": "error", "status": 500,
-                          "detail": "internal error; see the server log"}
+    assert events[-1] == {
+        "event": "error",
+        "status": 500,
+        "detail": "internal error; see the server log",
+    }
     assert "boom" not in json.dumps(events) + caplog.text and "claims stream failed" in caplog.text
 
 
@@ -270,9 +346,9 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
     assert next(x for x in map(json.loads, out) if x["event"] == "verdict")
     assert in_flight.wait(5)
     out.close()
-    assert not finished.is_set()                          # close() did not wait for the call
+    assert not finished.is_set()  # close() did not wait for the call
     [cleanup] = [t for t in threading.enumerate() if t.name == api.CLEANUP]
-    assert not cleanup.daemon                             # what was paid for outlives a shutdown
+    assert not cleanup.daemon  # what was paid for outlives a shutdown
     release.set()
     cleanup.join(5)
     assert not cleanup.is_alive()
@@ -280,20 +356,22 @@ def test_a_reader_going_away_returns_at_once_and_still_keeps_what_was_paid_for(t
     assert stored == len(verdict_calls(fake)) >= 2
 
 
-def test_a_verdict_claude_did_not_give_carries_its_item_whatever_jev_guessed(claims_app,
-                                                                             tiny_corpus):
-    events = lines(TestClient(refusing_verdicts(claims_app, tiny_corpus[1], stance="neutral")),
-                   ASK)
+def test_a_verdict_claude_did_not_give_carries_its_item_whatever_jev_guessed(
+    claims_app, tiny_corpus
+):
+    events = lines(TestClient(refusing_verdicts(claims_app, tiny_corpus[1], stance="neutral")), ASK)
     [verdict] = [e for e in events if e["event"] == "verdict"]
     assert verdict["bucket"] == "neutral"
     assert (verdict["item"]["provisional"], verdict["item"]["decided_by"]) == (True, "jev")
     assert [i["passage_id"] for i in events[-1]["response"]["provisional"]] == [
-        verdict["passage_id"]]
+        verdict["passage_id"]
+    ]
 
 
 def test_a_neutral_verdict_carries_its_item_and_the_answer_lists_it(claims_app):
-    neutral = FakeClaude(partial(answer, verdict=VERDICT | {"label": "neutral",
-                                                             "evidence_lines": []}))
+    neutral = FakeClaude(
+        partial(answer, verdict=VERDICT | {"label": "neutral", "evidence_lines": []})
+    )
     events = lines(TestClient(claims_app(call=neutral)), ASK)
     [verdict] = [e for e in events if e["event"] == "verdict"]
     assert (verdict["bucket"], verdict["item"]["bucket"]) == ("neutral", "neutral")
@@ -304,8 +382,9 @@ def test_a_neutral_verdict_carries_its_item_and_the_answer_lists_it(claims_app):
 
 
 @pytest.mark.parametrize("organism,shown", [(None, "not_stated"), (CLAIM.organism, "no")])
-def test_jevs_organism_answer_shows_only_when_the_claim_names_one(claims_app, tiny_corpus,
-                                                                  organism, shown):
+def test_jevs_organism_answer_shows_only_when_the_claim_names_one(
+    claims_app, tiny_corpus, organism, shown
+):
     claim = CLAIM.model_copy(update={"organism": organism})
     c = TestClient(refusing_verdicts(claims_app, tiny_corpus[1], claim, same_organism="no"))
     [item] = c.post("/claims/support", json=ASK).json()["provisional"]
@@ -314,9 +393,13 @@ def test_jevs_organism_answer_shows_only_when_the_claim_names_one(claims_app, ti
     assert verdict["item"]["organism_match"] == shown
 
 
-@pytest.mark.parametrize("down", [
-    ResponseHandlingException(httpx.ConnectError("connection refused")),
-    UnexpectedResponse(500, "Internal Server Error", b"", httpx.Headers())])
+@pytest.mark.parametrize(
+    "down",
+    [
+        ResponseHandlingException(httpx.ConnectError("connection refused")),
+        UnexpectedResponse(500, "Internal Server Error", b"", httpx.Headers()),
+    ],
+)
 def test_a_search_index_that_does_not_answer_is_a_503_that_says_what_to_start(claims_app, down):
     def search(q, edition, limit, viewer):
         raise down
@@ -350,8 +433,7 @@ def test_fresh_asks_every_step_again_and_its_answers_replace_the_stored_ones(cla
     assert not c.post("/claims/support", json=ASK).json()["supports"]  # stored in its place
 
 
-def test_fresh_refuses_an_experiment_claim_whose_answers_are_its_yardstick(claims_app,
-                                                                         monkeypatch):
+def test_fresh_refuses_an_experiment_claim_whose_answers_are_its_yardstick(claims_app, monkeypatch):
     monkeypatch.setattr("doculib.judge.reference_shas", lambda: {claim_sha(CLAIM)})
     c = TestClient(claims_app())
     r = c.post("/claims/support", json=ASK | {"fresh": True})
@@ -366,15 +448,19 @@ def _flagging(p):
     if title == "Claim":
         return CLAIM.model_dump_json()
     v = VERDICT | {"evidence_lines": [6], "condition_match": "not_stated"}
-    return json.dumps(v if title == "Verdict" else v | {"condition_match": "yes",
-                                                         "context_lines": [8]})
+    return json.dumps(
+        v if title == "Verdict" else v | {"condition_match": "yes", "context_lines": [8]}
+    )
 
 
 @pytest.mark.parametrize("ask,want", [(True, True), (False, False), (None, False)])
 def test_the_stream_rereads_flagged_passages_only_when_asked(claims_app, full_corpus, ask, want):
     papers, db = full_corpus
-    c = TestClient(claims_app(search_fn=lambda q, e, n, v: [BODY_HIT], db=db, root=papers,
-                              call=FakeClaude(_flagging)))
+    c = TestClient(
+        claims_app(
+            search_fn=lambda q, e, n, v: [BODY_HIT], db=db, root=papers, call=FakeClaude(_flagging)
+        )
+    )
     body = ASK if ask is None else ASK | {"reread_flagged": ask}  # off unless asked
     events = lines(c, body)
     names = [e["event"] for e in events]
@@ -395,8 +481,9 @@ def test_the_stream_rereads_flagged_passages_only_when_asked(claims_app, full_co
 
 def doubting_jev() -> httpx.Client:
     """A Jev that finds every passage barely relevant (0.3), below the server's 0.67."""
-    return httpx.Client(transport=httpx.MockTransport(
-        lambda r: httpx.Response(200, json=jev_reply(0.3))))
+    return httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=jev_reply(0.3)))
+    )
 
 
 @pytest.mark.parametrize(("threshold", "dropped"), [(None, 1), (0.5, 1), (0.2, 0), (0, 0)])
@@ -415,6 +502,9 @@ def test_a_jev_threshold_outside_zero_to_one_is_refused(claims_app):
 
 def test_without_settings_the_server_keeps_its_jev_threshold(claims_app):
     site = Site(settings=False)
-    r = TestClient(claims_app(http=doubting_jev(), site=site)).post(
-        "/claims/support", json=ASK | {"jev_threshold": 0}).json()
+    r = (
+        TestClient(claims_app(http=doubting_jev(), site=site))
+        .post("/claims/support", json=ASK | {"jev_threshold": 0})
+        .json()
+    )
     assert r["counts"]["dropped"] == 1 and r["gate"]["threshold"] == 0.67

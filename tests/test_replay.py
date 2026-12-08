@@ -17,16 +17,28 @@ def test_stored_texts_from_claim_decisions(tmp_path):
     db = mongo_db(tmp_path)
     parse_claim(db, FakeClaude(answer), "Is  DnaN a target?")
     old = claim_key("Old one.")
-    put(db, replace(old, prompt_sha="old"), {"text": "Old one.", "claim": CLAIM.model_dump(),
-                                             "claim_sha": "x"}, None, None)
+    put(
+        db,
+        replace(old, prompt_sha="old"),
+        {"text": "Old one.", "claim": CLAIM.model_dump(), "claim_sha": "x"},
+        None,
+        None,
+    )
     assert stored_texts(db) == [("Is DnaN a target?", CLAIM_MODEL)]
 
 
 def _first(three_passages):
     papers, db, _ = three_passages
     fake = FakeClaude(answer)
-    j = judge("Is DnaN a target?", "personal", db=db, search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
-              http=keeping_jev(), call=fake, root=papers)
+    j = judge(
+        "Is DnaN a target?",
+        "personal",
+        db=db,
+        search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
+        http=keeping_jev(),
+        call=fake,
+        root=papers,
+    )
     body = support_body(j, SupportRequest(claim="Is DnaN a target?"), papers)
     return papers, db, body
 
@@ -36,8 +48,17 @@ def test_normalize_drops_volatile_fields(three_passages):
     n = normalize(body)
     assert not {"id", "timing_ms", "cost", "gate"} & n.keys()
     item = n["supports"][0]
-    assert list(item) == ["passage_id", "bucket", "evidence_lines", "flagged", "reason",
-                          "provisional", "decided_by", "strength", "paper"]
+    assert list(item) == [
+        "passage_id",
+        "bucket",
+        "evidence_lines",
+        "flagged",
+        "reason",
+        "provisional",
+        "decided_by",
+        "strength",
+        "paper",
+    ]
     assert item["bucket"] == "supports"
     assert list(item["paper"]) == ["id", "title", "design", "citations", "is_retracted"]
 
@@ -46,8 +67,13 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
     papers, db, body = _first(three_passages)
     calls = db.calls.count_documents({})
     out = tmp_path / "out.jsonl"
-    n = capture([("Is DnaN a target?", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
-                root=papers, out=out)
+    n = capture(
+        [("Is DnaN a target?", CLAIM_MODEL)],
+        db=db,
+        search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
+        root=papers,
+        out=out,
+    )
     lines = [json.loads(x) for x in out.read_text().splitlines()]
     assert n == len(lines) == 2  # reread False and True
     first = lines[0]
@@ -59,31 +85,52 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
 def test_capture_asks_as_the_server_does(three_passages, tmp_path):
     papers, db, _ = _first(three_passages)
     seen = set()
-    capture([("Is DnaN a target?", CLAIM_MODEL)], db=db, root=papers, out=tmp_path / "out.jsonl",
-            search_fn=lambda q, e, n, v: seen.add(v) or hits_on(111, 222, 333))
+    capture(
+        [("Is DnaN a target?", CLAIM_MODEL)],
+        db=db,
+        root=papers,
+        out=tmp_path / "out.jsonl",
+        search_fn=lambda q, e, n, v: seen.add(v) or hits_on(111, 222, 333),
+    )
     assert seen == {"local"}  # its uploads are in the answers the server gives
 
 
 def test_capture_unstored_claim(three_passages, tmp_path):
     papers, db, _ = three_passages
     out = tmp_path / "out.jsonl"
-    capture([("Never typed.", CLAIM_MODEL)], db=db, search_fn=lambda q, e, n, v: [], root=papers,
-            out=out)
+    capture(
+        [("Never typed.", CLAIM_MODEL)],
+        db=db,
+        search_fn=lambda q, e, n, v: [],
+        root=papers,
+        out=out,
+    )
     assert json.loads(out.read_text())["error"] == "claim not stored"
 
 
 def _item(pid, paper):
-    return {"passage_id": pid, "bucket": "supports", "evidence_lines": [3], "flagged": False,
-            "reason": None, "provisional": False, "decided_by": "claude", "strength": "strong",
-            "paper": {"id": paper, "title": "T", "design": None, "citations": 0,
-                      "is_retracted": False}}
+    return {
+        "passage_id": pid,
+        "bucket": "supports",
+        "evidence_lines": [3],
+        "flagged": False,
+        "reason": None,
+        "provisional": False,
+        "decided_by": "claude",
+        "strength": "strong",
+        "paper": {"id": paper, "title": "T", "design": None, "citations": 0, "is_retracted": False},
+    }
 
 
 def _run(path, items):
     answer = {k: [] for k in ("supports", "refutes", "near_misses", "neutral", "provisional")}
     answer["supports"] = items
-    path.write_text(json.dumps({"text": "c", "claim_model": "m", "judge_model": "j",
-                                "reread": False, "answer": answer}) + "\n")
+    path.write_text(
+        json.dumps(
+            {"text": "c", "claim_model": "m", "judge_model": "j", "reread": False, "answer": answer}
+        )
+        + "\n"
+    )
 
 
 def test_diff_maps_ids(tmp_path):

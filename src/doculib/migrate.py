@@ -37,8 +37,16 @@ from doculib.retrieve import Indexer, Search, real_indexer, real_search, visible
 STEPS = ("copy", "uploads", "papers", "qdrant", "check")
 _KEY = ("stage", "model", "prompt_sha", "claim_sha", "passage_id", "passage_sha")
 _DECISION = (*_KEY, "response", "latency_s", "cost_usd", "created_at")
-_CALL = (*_KEY, "served_by", "input_tokens", "output_tokens", "cost_usd", "latency_s", "outcome",
-         "created_at")
+_CALL = (
+    *_KEY,
+    "served_by",
+    "input_tokens",
+    "output_tokens",
+    "cost_usd",
+    "latency_s",
+    "outcome",
+    "created_at",
+)
 _NOT_UP = {"passage_id": {"$not": {"$regex": "^UP"}}}  # SQLite never held an upload's passage
 PROBE = "probe"  # a viewer who owns nothing
 
@@ -49,14 +57,21 @@ def _decision(row: tuple) -> dict:
 
 # SQLite table and Mongo collection: (its rows, one row as a record, how to find that record)
 TABLES = {
-    "decisions": (f"SELECT {', '.join(_DECISION)} FROM decisions", _decision,
-                  lambda d: {k: d[k] for k in _KEY}),
-    "calls": (f"SELECT rowid, {', '.join(_CALL)} FROM calls",
-              lambda r: {"_id": f"sqlite-{r[0]}", **dict(zip(_CALL, r[1:]))},
-              lambda d: {"_id": d["_id"]}),
-    "paper_meta": ("SELECT pmid, design, design_p, citations FROM paper_meta",
-                   lambda r: dict(zip(("_id", "design", "design_p", "citations"), r)),
-                   lambda d: {"_id": d["_id"]}),
+    "decisions": (
+        f"SELECT {', '.join(_DECISION)} FROM decisions",
+        _decision,
+        lambda d: {k: d[k] for k in _KEY},
+    ),
+    "calls": (
+        f"SELECT rowid, {', '.join(_CALL)} FROM calls",
+        lambda r: {"_id": f"sqlite-{r[0]}", **dict(zip(_CALL, r[1:]))},
+        lambda d: {"_id": d["_id"]},
+    ),
+    "paper_meta": (
+        "SELECT pmid, design, design_p, citations FROM paper_meta",
+        lambda r: dict(zip(("_id", "design", "design_p", "citations"), r)),
+        lambda d: {"_id": d["_id"]},
+    ),
 }
 
 
@@ -69,8 +84,9 @@ def _insert_new(coll: Collection, docs: list[dict]) -> None:
     except BulkWriteError as e:  # rows are never shown: they hold claim and passage text
         other = [x["code"] for x in e.details["writeErrors"] if x["code"] != 11000]
         if other or e.details.get("writeConcernErrors"):
-            raise RuntimeError(f"{coll.name}: {len(other)} rows not written, error codes "
-                               f"{sorted(set(other))}") from None
+            raise RuntimeError(
+                f"{coll.name}: {len(other)} rows not written, error codes {sorted(set(other))}"
+            ) from None
 
 
 def _report(rows: list[tuple[str, object, object]]) -> bool:
@@ -83,9 +99,14 @@ def _report(rows: list[tuple[str, object, object]]) -> bool:
 
 
 def _counts(con: sqlite3.Connection, db: Db) -> list[tuple[str, int, int]]:
-    return [(name, con.execute(f"SELECT count(*) FROM {name}").fetchone()[0],
-             db[name].count_documents(_NOT_UP if name == "decisions" else {}))
-            for name in TABLES]
+    return [
+        (
+            name,
+            con.execute(f"SELECT count(*) FROM {name}").fetchone()[0],
+            db[name].count_documents(_NOT_UP if name == "decisions" else {}),
+        )
+        for name in TABLES
+    ]
 
 
 def copy(con: sqlite3.Connection, db: Db, sample: int = 500, batch: int = 5000) -> bool:
@@ -97,16 +118,22 @@ def copy(con: sqlite3.Connection, db: Db, sample: int = 500, batch: int = 5000) 
         while rows := cur.fetchmany(batch):
             docs = [doc(r) for r in rows]
             if name == "paper_meta":
-                db.paper_meta.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True)
-                                          for d in docs])
+                db.paper_meta.bulk_write(
+                    [ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs]
+                )
             else:
                 _insert_new(db[name], docs)
     same = []
     for name, (sql, doc, key) in TABLES.items():
         rows = [doc(r) for r in con.execute(f"{sql} ORDER BY random() LIMIT ?", (sample,))]
         hide = {"_id": 0} if name == "decisions" else None  # Mongo's own id
-        same.append((f"{name}: random rows equal", len(rows),
-                     sum(db[name].find_one(key(d), hide) == d for d in rows)))
+        same.append(
+            (
+                f"{name}: random rows equal",
+                len(rows),
+                sum(db[name].find_one(key(d), hide) == d for d in rows),
+            )
+        )
     return _report(_counts(con, db) + same)
 
 
@@ -116,8 +143,7 @@ def _pdf_papers(con: sqlite3.Connection) -> list[tuple[str, int]]:
 
 def _is_pdf(pid: str, root: Path) -> bool:
     """Paper `pid`'s corpus folder is still the one read from its PDF."""
-    return ((paper_dir(pid, root) / "meta.json").exists()
-            and read_meta(pid, root)["source"] == "pdf")
+    return (paper_dir(pid, root) / "meta.json").exists() and read_meta(pid, root)["source"] == "pdf"
 
 
 def _carried(con: sqlite3.Connection, old: str, new: str, root: Path) -> list[dict]:
@@ -130,7 +156,7 @@ def _carried(con: sqlite3.Connection, old: str, new: str, root: Path) -> list[di
     out = []
     for r in con.execute(f"{TABLES['decisions'][0]} WHERE passage_id GLOB ?", (f"{old}:*",)):
         d = _decision(r)
-        d["passage_id"] = new + d["passage_id"][len(old):]
+        d["passage_id"] = new + d["passage_id"][len(old) :]
         made_on = paper if d["stage"] == "reread" else shas.get(d["passage_id"])
         if d["passage_id"] in shas and d["passage_sha"] == made_on:
             out.append(d)
@@ -149,19 +175,33 @@ def _move(pid: str, pmid: int, user: str, root: Path, inbox: Path) -> str:
         d = paper_dir(new, root)
         shutil.copytree(old, d, ignore=shutil.ignore_patterns("meta.json*"), dirs_exist_ok=True)
         # Ruling 18: no PDF bytes are trusted unread, as the ticks they passed were never kept
-        _put_meta(d, {k: v for k, v in m.items() if k != "pdf_sha256"} | {
-            "id": new, "owners": [user], "pdf_shas": [], "anyway": [],
-            "content_sha": _content_sha(lines)})
+        _put_meta(
+            d,
+            {k: v for k, v in m.items() if k != "pdf_sha256"}
+            | {
+                "id": new,
+                "owners": [user],
+                "pdf_shas": [],
+                "anyway": [],
+                "content_sha": _content_sha(lines),
+            },
+        )
     else:  # moved by an earlier run
-        copies = [d.name for d in sorted((root.parent / "uploads").glob(f"UP{pmid}-*"))
-                  if (d / "meta.json").exists()]
+        copies = [
+            d.name
+            for d in sorted((root.parent / "uploads").glob(f"UP{pmid}-*"))
+            if (d / "meta.json").exists()
+        ]
         if len(copies) != 1:
             raise RuntimeError(f"{pid}: no PDF folder in papers/, and {len(copies)} copies")
         new = copies[0]
     was_abstract = read_meta(new, root)["was_abstract"]
     if _is_pdf(pid, root) or not (old / "meta.json").exists():
-        rec = (json.loads((inbox / f"{pmid}.json").read_text(encoding="utf-8"))
-               if was_abstract else None)
+        rec = (
+            json.loads((inbox / f"{pmid}.json").read_text(encoding="utf-8"))
+            if was_abstract
+            else None
+        )
         if old.exists():
             (old / "meta.json").unlink(missing_ok=True)  # incomplete from here, if stopped
             shutil.rmtree(old)
@@ -216,8 +256,10 @@ def qdrant(db: Db, data: Path, client: QdrantClient, index_one: Indexer) -> bool
     pruned, the copies' points tagged with their owners); no other point is touched."""
     ensure_collection(client)
     for old, new in _id_map(data).items():
-        print(f"{old}: {index_one(db, old, data / 'papers')} points written; "
-              f"{new}: {index_one(db, new, data / 'papers')}")
+        print(
+            f"{old}: {index_one(db, old, data / 'papers')} points written; "
+            f"{new}: {index_one(db, new, data / 'papers')}"
+        )
     return True
 
 
@@ -230,25 +272,36 @@ def check(con: sqlite3.Connection, db: Db, user: str, data: Path, search_fn: Sea
     not even through search; prints a table."""
     root, id_map = data / "papers", _id_map(data)
     rows = _counts(con, db) + [
-        ("decisions carried to copies", sum(len(_carried(con, o, n, root))
-                                            for o, n in id_map.items()),
-         db.decisions.count_documents({"passage_id": {"$regex": "^UP"}})),
+        (
+            "decisions carried to copies",
+            sum(len(_carried(con, o, n, root)) for o, n in id_map.items()),
+            db.decisions.count_documents({"passage_id": {"$regex": "^UP"}}),
+        ),
         ("papers = folders", _folders(root), db.papers.count_documents({})),
-        ("uploads = folders", _folders(data / "uploads"), db.uploads.count_documents({}))]
+        ("uploads = folders", _folders(data / "uploads"), db.uploads.count_documents({})),
+    ]
     for new in id_map.values():
         rec = db.uploads.find_one({"_id": new}, {"title": 1}) or {}
         hits = search_fn(rec["title"], "personal", 20, PROBE) if rec.get("title") else []
-        rows += [(f"{new} seen by {user}", True, visible(db, new, user) is not None),
-                 (f"{new} unseen by {PROBE}", True, visible(db, new, PROBE) is None),
-                 (f"{new} title search by {PROBE}: uploads", 0,
-                  sum(h["paper_id"].startswith("UP") for h in hits))]
+        rows += [
+            (f"{new} seen by {user}", True, visible(db, new, user) is not None),
+            (f"{new} unseen by {PROBE}", True, visible(db, new, PROBE) is None),
+            (
+                f"{new} title search by {PROBE}: uploads",
+                0,
+                sum(h["paper_id"].startswith("UP") for h in hits),
+            ),
+        ]
     return _report(rows)
 
 
 def main(argv: list[str] | None = None) -> None:
     configure()
-    ap = argparse.ArgumentParser(prog="python -m doculib.migrate", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="python -m doculib.migrate",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("step", choices=(*STEPS, "all"))
     ap.add_argument("--sqlite", type=Path, required=True)
     ap.add_argument("--user", type=check_viewer, default=USER, help="the uploads' owner")
@@ -266,7 +319,9 @@ def main(argv: list[str] | None = None) -> None:
         elif step == "papers":
             ok = papers(con, db, ROOT)
         elif step == "qdrant":
-            ok = qdrant(db, ROOT, QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300), real_indexer())
+            ok = qdrant(
+                db, ROOT, QdrantClient(QDRANT_URL, api_key=QDRANT_KEY, timeout=300), real_indexer()
+            )
         else:
             ok = check(con, db, a.user, ROOT, real_search(db))
         if not ok:

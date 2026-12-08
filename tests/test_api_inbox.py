@@ -22,8 +22,14 @@ PDF = b"%PDF-1.7\n" + b"0" * 100
 BODY = "the cells grew slowly in the medium and " * 45  # 360 words of prose
 # PubMed's records: pmid -> (title, abstract XML, doi)
 PUBMED = {
-    111: ("A title.", ('<AbstractText Label="BACKGROUND">One. Two.</AbstractText>'
-                       '<AbstractText Label="RESULTS">Three.</AbstractText>'), "10.1/a"),
+    111: (
+        "A title.",
+        (
+            '<AbstractText Label="BACKGROUND">One. Two.</AbstractText>'
+            '<AbstractText Label="RESULTS">Three.</AbstractText>'
+        ),
+        "10.1/a",
+    ),
     222: ("A title.", "<AbstractText>One.</AbstractText>", "10.1/pmc"),
     444: ("Tuberculosis drugs in mice.", "<AbstractText>New drugs.</AbstractText>", "10.1/tb"),
     555: ("Malaria in Kenya.", "<AbstractText>Plasmodium.</AbstractText>", "10.1/malaria"),
@@ -39,33 +45,58 @@ def pubmed_xml(pmids: list[int]) -> str:
         "<Initials>A</Initials></Author></AuthorList><PublicationTypeList><PublicationType>"
         "Journal Article</PublicationType></PublicationTypeList></Article></MedlineCitation>"
         f'<PubmedData><ArticleIdList><ArticleId IdType="doi">{PUBMED[n][2]}</ArticleId>'
-        "</ArticleIdList></PubmedData></PubmedArticle>" for n in pmids if n in PUBMED)
+        "</ArticleIdList></PubmedData></PubmedArticle>"
+        for n in pmids
+        if n in PUBMED
+    )
     return f"<PubmedArticleSet>{arts}</PubmedArticleSet>"
 
 
 def web(down: tuple[str, ...] = ()):
     """E-utilities, iCite and Jev; a service named in `down` answers 500."""
+
     def handle(r: httpx.Request) -> httpx.Response:
         url = str(r.url)
         name = "pubmed" if "eutils" in url else "icite" if "icite" in url else "jev"
         if name in down:
             return httpx.Response(500)
         if name == "pubmed":
-            return httpx.Response(200, text=pubmed_xml([int(x) for x in r.url.params["id"].split(",")]))
+            return httpx.Response(
+                200, text=pubmed_xml([int(x) for x in r.url.params["id"].split(",")])
+            )
         if name == "icite":
             ids = [int(x) for x in r.url.params["pmids"].split(",")]
-            return httpx.Response(200, json={"data": [{"pmid": n, "citation_count": 3} for n in ids]})
-        return httpx.Response(200, json={"model": "m", "usage": {"cost": 0.00002}, "answers": {
-            "design": {"type": "choice", "choice": "in_vitro", "probabilities": {"in_vitro": 0.9}}}})
+            return httpx.Response(
+                200, json={"data": [{"pmid": n, "citation_count": 3} for n in ids]}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "usage": {"cost": 0.00002},
+                "answers": {
+                    "design": {
+                        "type": "choice",
+                        "choice": "in_vitro",
+                        "probabilities": {"in_vitro": 0.9},
+                    }
+                },
+            },
+        )
+
     return httpx.Client(transport=httpx.MockTransport(handle))
 
 
 def reader(first_page: str):
     """A Docling stand-in: `first_page` (a DOI, say) on page 1, then a body of prose."""
+
     def read(path: Path) -> list[dict]:
-        return [{"label": "text", "text": first_page, "level": 0, "page": 1, "rows": []},
-                {"label": "section_header", "text": "Results", "level": 1, "page": 1, "rows": []},
-                {"label": "text", "text": BODY, "level": 0, "page": 2, "rows": []}]
+        return [
+            {"label": "text", "text": first_page, "level": 0, "page": 1, "rows": []},
+            {"label": "section_header", "text": "Results", "level": 1, "page": 1, "rows": []},
+            {"label": "text", "text": BODY, "level": 0, "page": 2, "rows": []},
+        ]
+
     return read
 
 
@@ -88,31 +119,56 @@ def world(tmp_path, monkeypatch):
     client = QdrantClient(":memory:")
     ensure_collection(client)
     index_passages(client, db, dense, sparse, papers)
-    monkeypatch.setattr("doculib.retrieve._real", {"client": client, "dense": dense,
-                                                   "sparse": sparse})
+    monkeypatch.setattr(
+        "doculib.retrieve._real", {"client": client, "dense": dense, "sparse": sparse}
+    )
     indexer = real_indexer()
 
     def make(read=by_doi, http=None, index=indexer):
-        return TestClient(create_app(
-            lambda q, e, n, v: [], db, papers, call=FakeClaude(answer), http=http or web(),
-            indexer=index, read_pdf=read, inbox=inbox))
+        return TestClient(
+            create_app(
+                lambda q, e, n, v: [],
+                db,
+                papers,
+                call=FakeClaude(answer),
+                http=http or web(),
+                indexer=index,
+                read_pdf=read,
+                inbox=inbox,
+            )
+        )
 
     def points(pid):
-        return sorted(p.payload["passage_id"] for p in client.scroll("passages", limit=1000)[0]
-                      if p.payload["paper_id"] == pid)
+        return sorted(
+            p.payload["passage_id"]
+            for p in client.scroll("passages", limit=1000)[0]
+            if p.payload["paper_id"] == pid
+        )
 
     def rows(pid):
         rec = db.papers.find_one(pid) or db.uploads.find_one(pid) or {"passages": []}
         return sorted(p["id"] for p in rec["passages"])
 
-    return {"make": make, "papers": papers, "db": db, "inbox": inbox, "mine": inbox / "local",
-            "uploads": tmp_path / "uploads", "points": points, "rows": rows}
+    return {
+        "make": make,
+        "papers": papers,
+        "db": db,
+        "inbox": inbox,
+        "mine": inbox / "local",
+        "uploads": tmp_path / "uploads",
+        "points": points,
+        "rows": rows,
+    }
 
 
 def put(app, pmid, body=PDF, anyway=()):
     """`anyway`: the refusals the user ticked "Add anyway" for ("not_tb", "mismatch")."""
-    return app.put(f"/papers/{pmid}/pdf", params={"anyway": list(anyway)}, content=body,
-                   headers={"content-type": "application/pdf"})
+    return app.put(
+        f"/papers/{pmid}/pdf",
+        params={"anyway": list(anyway)},
+        content=body,
+        headers={"content-type": "application/pdf"},
+    )
 
 
 BOTH = ("not_tb", "mismatch")
@@ -140,11 +196,21 @@ def test_a_paper_already_in_full_text_is_not_taken_and_force_does_not_change_tha
     app = world["make"]()
     uid = put(app, 111).json()["id"]
     again = put(app, 111, anyway=BOTH).json()
-    assert again == {"outcome": "already_full_text", "pmid": 111, "id": uid, "source": "pdf",
-                     "removable": True}
+    assert again == {
+        "outcome": "already_full_text",
+        "pmid": 111,
+        "id": uid,
+        "source": "pdf",
+        "removable": True,
+    }
     pmc = put(app, 222, anyway=BOTH).json()
-    assert pmc == {"outcome": "already_full_text", "pmid": 222, "id": "PMC999", "source": "pmc",
-                   "removable": False}
+    assert pmc == {
+        "outcome": "already_full_text",
+        "pmid": 222,
+        "id": "PMC999",
+        "source": "pmc",
+        "removable": False,
+    }
 
 
 def test_a_new_tb_paper_is_added_and_a_non_tb_one_only_when_forced(world):
@@ -165,7 +231,8 @@ def test_a_pdf_of_another_paper_is_refused_with_what_it_reads_unless_forced(worl
     app = world["make"](read=reader("Rifampicin pharmacokinetics in children"))
     out = put(app, 111).json()
     assert out["outcome"] == "mismatch" and out["first_lines"][0] == (
-        "Rifampicin pharmacokinetics in children")
+        "Rifampicin pharmacokinetics in children"
+    )
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
     assert not (world["mine"] / "111.pdf").exists()
     assert put(app, 111, anyway=("mismatch",)).json()["outcome"] == "added"
@@ -180,6 +247,7 @@ def test_a_file_that_is_not_a_pdf_is_refused_before_anything_runs(world):
 def test_a_pdf_the_reader_cannot_read_changes_nothing(world):
     def broken(path):
         raise Unreadable("reading took longer than 180 s")
+
     out = put(world["make"](read=broken), 111).json()
     assert out == {"outcome": "unreadable", "pmid": 111, "reason": "reading took longer than 180 s"}
     assert read_meta("PMID111", world["papers"])["source"] == "pubmed"
@@ -188,7 +256,10 @@ def test_a_pdf_the_reader_cannot_read_changes_nothing(world):
 
 def test_a_pdf_with_almost_no_text_is_refused(world):
     def scan(path):
-        return [{"label": "text", "text": "https://doi.org/10.1/a", "level": 0, "page": 1, "rows": []}]
+        return [
+            {"label": "text", "text": "https://doi.org/10.1/a", "level": 0, "page": 1, "rows": []}
+        ]
+
     assert put(world["make"](read=scan), 111).json() == {"outcome": "no_text", "pmid": 111}
 
 
@@ -207,6 +278,7 @@ def test_a_second_add_while_one_runs_is_told_to_wait(world):
         started.set()
         release.wait(10)
         return by_doi(path)
+
     app = world["make"](read=slow)
     first = threading.Thread(target=put, args=(app, 111))
     first.start()
@@ -234,8 +306,8 @@ def test_remove_puts_an_abstract_back_and_deletes_a_new_paper(world):
 
 def test_only_a_paper_added_from_a_pdf_can_be_removed(world):
     app = world["make"]()
-    assert app.delete("/papers/222/pdf").status_code == 409   # a PMC paper
-    assert app.delete("/papers/111/pdf").status_code == 409   # abstract-only
+    assert app.delete("/papers/222/pdf").status_code == 409  # a PMC paper
+    assert app.delete("/papers/111/pdf").status_code == 409  # abstract-only
     assert app.delete("/papers/999999/pdf").status_code == 404
     assert app.put("/papers/abc/pdf", content=PDF).status_code == 422
 
@@ -252,6 +324,7 @@ def test_adding_anyway_a_paper_that_is_not_tb_still_checks_the_pdf_is_that_paper
 def test_an_add_whose_indexing_failed_is_finished_by_adding_again(world):
     def down(d, pid, root):
         raise RuntimeError("qdrant down")
+
     with pytest.raises(RuntimeError):
         put(world["make"](index=down), 111)
     uid = world["db"].uploads.find_one({"pmid": 111})["_id"]
@@ -275,8 +348,10 @@ def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monke
     app = world["make"]()
     uid, new = put(app, 111).json()["id"], put(app, 444).json()["id"]
     real = __import__("doculib.inbox", fromlist=["put_paper"]).put_paper
-    monkeypatch.setattr("doculib.inbox.put_paper", lambda *a, **k: (_ for _ in ()).throw(
-        AutoReconnect("the database went away")))
+    monkeypatch.setattr(
+        "doculib.inbox.put_paper",
+        lambda *a, **k: (_ for _ in ()).throw(AutoReconnect("the database went away")),
+    )
     for pmid in (111, 444):
         assert app.delete(f"/papers/{pmid}/pdf").status_code == 503
     monkeypatch.setattr("doculib.inbox.put_paper", real)
@@ -290,8 +365,10 @@ def test_a_remove_that_failed_partway_is_finished_by_removing_again(world, monke
 
 def test_a_database_that_would_not_answer_does_not_block_later_adds(world, monkeypatch):
     real = __import__("doculib.inbox", fromlist=["corpus_by_pmid"]).corpus_by_pmid
-    monkeypatch.setattr("doculib.inbox.corpus_by_pmid", lambda *a: (_ for _ in ()).throw(
-        AutoReconnect("the database went away")))
+    monkeypatch.setattr(
+        "doculib.inbox.corpus_by_pmid",
+        lambda *a: (_ for _ in ()).throw(AutoReconnect("the database went away")),
+    )
     app = world["make"]()
     r = put(app, 111)
     assert r.status_code == 503 and "doculib-mongo" in r.json()["detail"]
@@ -304,10 +381,21 @@ def test_a_pmid_can_be_checked_before_a_pdf_is_chosen(world):
 
     def check(pmid, a=app):
         return a.get(f"/papers/{pmid}/pdf").json()
-    assert check(222) == {"outcome": "already_full_text", "pmid": 222, "id": "PMC999",
-                          "source": "pmc", "removable": False, "title": "A title."}
-    assert check(111) == {"outcome": "abstract_only", "pmid": 111, "id": "PMID111",
-                          "title": "A title."}
+
+    assert check(222) == {
+        "outcome": "already_full_text",
+        "pmid": 222,
+        "id": "PMC999",
+        "source": "pmc",
+        "removable": False,
+        "title": "A title.",
+    }
+    assert check(111) == {
+        "outcome": "abstract_only",
+        "pmid": 111,
+        "id": "PMID111",
+        "title": "A title.",
+    }
     assert check(444) == {"outcome": "new", "pmid": 444, "title": "Tuberculosis drugs in mice."}
     assert check(555) == {"outcome": "not_tb", "pmid": 555, "title": "Malaria in Kenya."}
     assert check(999999) == {"outcome": "unknown_pmid", "pmid": 999999}
@@ -324,13 +412,18 @@ def test_the_stream_reports_each_step_then_the_answer(world):
     app = world["make"]()
 
     def stream(pmid, body=PDF):
-        r = app.put(f"/papers/{pmid}/pdf/stream", content=body,
-                    headers={"content-type": "application/pdf"})
+        r = app.put(
+            f"/papers/{pmid}/pdf/stream", content=body, headers={"content-type": "application/pdf"}
+        )
         return [json.loads(x) for x in r.text.splitlines()]
+
     added = stream(111)
     assert [e["step"] for e in added if e["event"] == "step"] == list(STEPS)
     assert added[-1]["event"] == "done" and added[-1]["outcome"] == "added"
     refused = stream(555)  # stops after the PubMed step
-    assert [e.get("step") for e in refused] == ["pubmed", None] and refused[-1]["outcome"] == "not_tb"
+    assert [e.get("step") for e in refused] == ["pubmed", None] and refused[-1][
+        "outcome"
+    ] == "not_tb"
     assert stream(444, b"PK not a pdf") == [
-        {"event": "error", "status": 415, "detail": "the file is not a PDF"}]
+        {"event": "error", "status": 415, "detail": "the file is not a PDF"}
+    ]

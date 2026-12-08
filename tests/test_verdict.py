@@ -25,10 +25,18 @@ from doculib.verdict import (
 )
 
 OPUS = "claude-opus-5-5"
-VERDICT = {"label": "refutes", "evidence_lines": [3], "entity_match": "yes",
-           "organism_match": "yes", "condition_match": "yes", "passage_entity": "DnaE1",
-           "passage_organism": "M. smegmatis", "evidence_kind": "own_data", "strength": "strong",
-           "note": "x"}
+VERDICT = {
+    "label": "refutes",
+    "evidence_lines": [3],
+    "entity_match": "yes",
+    "organism_match": "yes",
+    "condition_match": "yes",
+    "passage_entity": "DnaE1",
+    "passage_organism": "M. smegmatis",
+    "evidence_kind": "own_data",
+    "strength": "strong",
+    "note": "x",
+}
 
 
 @pytest.fixture
@@ -43,34 +51,64 @@ def test_evidence_is_sliced_from_the_passage_and_stray_numbers_are_dropped(cand)
     assert evidence_text(ch, cand) == ["Two.", "RESULTS: Three."]
 
 
-@pytest.mark.parametrize("label,checks,want", [
-    ("neutral", ("no", "no", "no"), ("neutral", False, None)),
-    ("refutes", ("yes", "yes", "no"), ("near_misses", False, "condition not met or excluded")),
-    ("supports", ("no", "no", "yes"),
-     ("near_misses", False, "different gene or compound (DnaE1); different organism (M. smegmatis)")),
-    ("supports", ("yes", "not_stated", "yes"), ("supports", True, None)),
-    ("refutes", ("yes", "yes", "yes"), ("refutes", False, None)),
-])
+@pytest.mark.parametrize(
+    "label,checks,want",
+    [
+        ("neutral", ("no", "no", "no"), ("neutral", False, None)),
+        ("refutes", ("yes", "yes", "no"), ("near_misses", False, "condition not met or excluded")),
+        (
+            "supports",
+            ("no", "no", "yes"),
+            (
+                "near_misses",
+                False,
+                "different gene or compound (DnaE1); different organism (M. smegmatis)",
+            ),
+        ),
+        ("supports", ("yes", "not_stated", "yes"), ("supports", True, None)),
+        ("refutes", ("yes", "yes", "yes"), ("refutes", False, None)),
+    ],
+)
 def test_route_follows_the_three_checks(label, checks, want):
-    v = Verdict(**VERDICT | {"label": label, "entity_match": checks[0],
-                             "organism_match": checks[1], "condition_match": checks[2]})
+    v = Verdict(
+        **VERDICT
+        | {
+            "label": label,
+            "entity_match": checks[0],
+            "organism_match": checks[1],
+            "condition_match": checks[2],
+        }
+    )
     r = route(v)
     assert (r.bucket, r.flagged, r.reason) == want
 
 
-@pytest.mark.parametrize("checks,named,want", [
-    (("yes", "not_stated", "yes"), {"organism_named": False}, ("supports", False, None)),
-    (("yes", "not_stated", "yes"), {"organism_named": True}, ("supports", True, None)),
-    (("yes", "not_stated", "yes"), {}, ("supports", True, None)),
-    (("not_stated", "not_stated", "yes"), {"organism_named": False}, ("supports", True, None)),
-    (("yes", "yes", "not_stated"), {"organism_named": False}, ("supports", True, None)),
-    (("yes", "no", "yes"), {"organism_named": False}, ("supports", False, None)),
-    (("yes", "no", "yes"), {"organism_named": True},
-     ("near_misses", False, "different organism (M. smegmatis)")),
-])
+@pytest.mark.parametrize(
+    "checks,named,want",
+    [
+        (("yes", "not_stated", "yes"), {"organism_named": False}, ("supports", False, None)),
+        (("yes", "not_stated", "yes"), {"organism_named": True}, ("supports", True, None)),
+        (("yes", "not_stated", "yes"), {}, ("supports", True, None)),
+        (("not_stated", "not_stated", "yes"), {"organism_named": False}, ("supports", True, None)),
+        (("yes", "yes", "not_stated"), {"organism_named": False}, ("supports", True, None)),
+        (("yes", "no", "yes"), {"organism_named": False}, ("supports", False, None)),
+        (
+            ("yes", "no", "yes"),
+            {"organism_named": True},
+            ("near_misses", False, "different organism (M. smegmatis)"),
+        ),
+    ],
+)
 def test_the_organism_is_checked_only_when_the_claim_names_one(checks, named, want):
-    v = Verdict(**VERDICT | {"label": "supports", "entity_match": checks[0],
-                             "organism_match": checks[1], "condition_match": checks[2]})
+    v = Verdict(
+        **VERDICT
+        | {
+            "label": "supports",
+            "entity_match": checks[0],
+            "organism_match": checks[1],
+            "condition_match": checks[2],
+        }
+    )
     r = route(v, **named)
     assert (r.bucket, r.flagged, r.reason) == want
 
@@ -93,7 +131,8 @@ def test_a_refusal_is_cached_and_a_bad_answer_is_not(tiny_corpus, cand):
     refuser = FakeClaude(lambda p: None, refusal="bio")
     for _ in range(2):
         assert claude_all(db, refuser, CLAIM, [cand], "claude-opus-5-5") == {
-            "PMID111:2-4": Refusal("bio")}
+            "PMID111:2-4": Refusal("bio")
+        }
     assert len(refuser.calls) == 1
     bad = FakeClaude(lambda p: '{"label": "maybe"}')
     assert claude_all(db, bad, CLAIM, [cand], "claude-haiku-5-5") == {"PMID111:2-4": None}
@@ -115,8 +154,13 @@ def test_verdicts_are_reused_until_the_passage_text_changes(tiny_corpus, cand):
     assert db.calls.count_documents({}) == 3  # each one paid for
 
 
-CUT_OFF = {"input_tokens": 1000, "output_tokens": 500, "served_by": OPUS,
-           "stop_reason": "max_tokens", "refusal": None}  # $0.014 at Opus's price
+CUT_OFF = {
+    "input_tokens": 1000,
+    "output_tokens": 500,
+    "served_by": OPUS,
+    "stop_reason": "max_tokens",
+    "refusal": None,
+}  # $0.014 at Opus's price
 
 
 def recorded(db) -> list[tuple]:
@@ -151,8 +195,10 @@ def test_a_refusal_and_an_answer_are_recorded(tiny_corpus, cand):
     db = tiny_corpus[1]
     claude_all(db, FakeClaude(lambda p: None, refusal="bio"), CLAIM, [cand], OPUS)
     claude_all(db, FakeClaude(lambda p: json.dumps(VERDICT)), CLAIM, [cand], OPUS, refresh=True)
-    assert recorded(db) == [("claude", "refused", pytest.approx(0.0014)),
-                             ("claude", "answer", pytest.approx(0.0014))]
+    assert recorded(db) == [
+        ("claude", "refused", pytest.approx(0.0014)),
+        ("claude", "answer", pytest.approx(0.0014)),
+    ]
 
 
 def test_an_exception_records_nothing(tiny_corpus, cand):
@@ -167,8 +213,10 @@ def test_an_exception_records_nothing(tiny_corpus, cand):
 
 def _three(cand):
     """The tiny corpus's candidate and two more, told apart by their first line."""
-    return [cand] + [replace(cand, passage_id=f"PMID111:{n}", lines=[f"Line {n}.", "Two.", "x"])
-                     for n in ("b", "c")]
+    return [cand] + [
+        replace(cand, passage_id=f"PMID111:{n}", lines=[f"Line {n}.", "Two.", "x"])
+        for n in ("b", "c")
+    ]
 
 
 def test_verdicts_arrive_as_they_complete_and_are_stored_first(tiny_corpus, cand):

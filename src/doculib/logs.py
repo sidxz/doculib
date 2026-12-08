@@ -26,34 +26,53 @@ def _no_messages(_, __, ev: dict) -> dict:
 
 def configure(level: str = LOG_LEVEL) -> None:
     """Send every log record to stderr through structlog; safe to call again."""
-    shared = [structlog.contextvars.merge_contextvars, structlog.stdlib.add_log_level,
-              structlog.stdlib.add_logger_name,
-              structlog.processors.TimeStamper(fmt="iso", utc=True),
-              structlog.processors.StackInfoRenderer()]
+    shared = [
+        structlog.contextvars.merge_contextvars,
+        structlog.stdlib.add_log_level,
+        structlog.stdlib.add_logger_name,
+        structlog.processors.TimeStamper(fmt="iso", utc=True),
+        structlog.processors.StackInfoRenderer(),
+    ]
     tty = sys.stderr.isatty()
     structlog.configure(
         processors=[*shared, structlog.stdlib.ProcessorFormatter.wrap_for_formatter],
         logger_factory=structlog.stdlib.LoggerFactory(),
-        wrapper_class=structlog.stdlib.BoundLogger)
+        wrapper_class=structlog.stdlib.BoundLogger,
+    )
     handler = logging.StreamHandler(sys.stderr)
     handler.set_name(_MINE)
-    handler.setFormatter(structlog.stdlib.ProcessorFormatter(
-        foreign_pre_chain=shared,
-        processors=[structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-                    _no_messages,
-                    structlog.dev.ConsoleRenderer() if tty else structlog.processors.JSONRenderer()]))
+    handler.setFormatter(
+        structlog.stdlib.ProcessorFormatter(
+            foreign_pre_chain=shared,
+            processors=[
+                structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                _no_messages,
+                structlog.dev.ConsoleRenderer() if tty else structlog.processors.JSONRenderer(),
+            ],
+        )
+    )
     root = logging.getLogger()
     for h in [h for h in root.handlers if h.get_name() == _MINE]:
         root.removeHandler(h)
     root.addHandler(handler)
     root.setLevel(level.upper())
-    threading.excepthook = lambda a: a.exc_type is SystemExit or logging.getLogger(
-        "doculib.thread").error("thread failed", exc_info=a.exc_value)
+    threading.excepthook = lambda a: (
+        a.exc_type is SystemExit
+        or logging.getLogger("doculib.thread").error("thread failed", exc_info=a.exc_value)
+    )
     logging.captureWarnings(True)
     # httpx: one INFO line per request, which says nothing here; uvicorn.access: its line quotes
     # the query string, which is claim-like text; anthropic and openai at DEBUG log whole
     # prompts, pymongo's command logger whole command bodies
-    for noisy in ("httpx", "httpx2", "httpcore", "uvicorn.access", "anthropic", "openai", "pymongo"):
+    for noisy in (
+        "httpx",
+        "httpx2",
+        "httpcore",
+        "uvicorn.access",
+        "anthropic",
+        "openai",
+        "pymongo",
+    ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
@@ -75,5 +94,7 @@ def cause(e: BaseException) -> dict:
     if type(e).__name__ in SAFE_MESSAGES:
         out["message"] = str(e)
     if not isinstance(e, ConnectionFailure):
-        out["frames"] = [f"{f.filename}:{f.lineno} {f.name}" for f in traceback.extract_tb(e.__traceback__)]
+        out["frames"] = [
+            f"{f.filename}:{f.lineno} {f.name}" for f in traceback.extract_tb(e.__traceback__)
+        ]
     return out

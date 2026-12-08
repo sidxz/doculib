@@ -32,10 +32,14 @@ def world(tmp_path, monkeypatch):
 
         def answer(request: httpx.Request) -> httpx.Response:
             seen.append(request)
-            reply = crossref if request.url.host == "api.crossref.org" else (
-                elink or {"linksets": [{"dbfrom": "pubmed", "ids": [111]}]})
-            return (httpx.Response(reply) if isinstance(reply, int)
-                    else httpx.Response(200, json=reply))
+            reply = (
+                crossref
+                if request.url.host == "api.crossref.org"
+                else (elink or {"linksets": [{"dbfrom": "pubmed", "ids": [111]}]})
+            )
+            return (
+                httpx.Response(reply) if isinstance(reply, int) else httpx.Response(200, json=reply)
+            )
 
         with httpx.Client(transport=httpx.MockTransport(answer)) as http:
             return pdf_link(db, http, 111)
@@ -46,15 +50,22 @@ def world(tmp_path, monkeypatch):
 
 def test_a_paper_in_pmc_opens_its_pmc_page_without_asking_anyone(world):
     out = world(pmcid="PMC123", doi=DOI)
-    assert out == {"pmid": 111, "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/",
-                   "source": "pmc"}
+    assert out == {
+        "pmid": 111,
+        "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/",
+        "source": "pmc",
+    }
     assert world.seen == []
 
 
 def test_crossrefs_pdf_link_comes_first_and_the_lookup_names_no_one(world):
-    out = world(doi=DOI, crossref=crossref(
-        link("https://onlinelibrary.wiley.com/doi/pdf/x"),
-        link("https://journals.asm.org/doi/pdf/x", "application/pdf", "text-mining")))
+    out = world(
+        doi=DOI,
+        crossref=crossref(
+            link("https://onlinelibrary.wiley.com/doi/pdf/x"),
+            link("https://journals.asm.org/doi/pdf/x", "application/pdf", "text-mining"),
+        ),
+    )
     assert (out["url"], out["source"]) == ("https://journals.asm.org/doi/pdf/x", "crossref")
     r = world.seen[0]
     assert r.url.host == "api.crossref.org" and "mailto" not in str(r.url)
@@ -62,24 +73,54 @@ def test_crossrefs_pdf_link_comes_first_and_the_lookup_names_no_one(world):
 
 
 def test_a_similarity_checking_link_off_an_api_host_is_next(world):
-    out = world(doi=DOI, crossref=crossref(
-        link("https://api.wiley.com/onlinelibrary/tdm/v1/articles/x", use="text-mining"),
-        link("https://api.example.org/pdf/x", "application/pdf"),  # needs a key: never shown
-        link("https://www.tandfonline.com/doi/pdf/x")))
+    out = world(
+        doi=DOI,
+        crossref=crossref(
+            link("https://api.wiley.com/onlinelibrary/tdm/v1/articles/x", use="text-mining"),
+            link("https://api.example.org/pdf/x", "application/pdf"),  # needs a key: never shown
+            link("https://www.tandfonline.com/doi/pdf/x"),
+        ),
+    )
     assert (out["url"], out["source"]) == ("https://www.tandfonline.com/doi/pdf/x", "crossref")
 
 
 def test_an_elsevier_record_opens_sciencedirects_pdf(world):
-    out = world(doi=DOI, crossref=crossref(
-        link(f"https://api.elsevier.com/content/article/PII:{PII}?httpAccept=text/xml",
-             "text/xml", "text-mining")))
-    assert out == {"pmid": 111, "source": "sciencedirect",
-                   "url": f"https://www.sciencedirect.com/science/article/pii/{PII}/pdfft"}
+    out = world(
+        doi=DOI,
+        crossref=crossref(
+            link(
+                f"https://api.elsevier.com/content/article/PII:{PII}?httpAccept=text/xml",
+                "text/xml",
+                "text-mining",
+            )
+        ),
+    )
+    assert out == {
+        "pmid": 111,
+        "source": "sciencedirect",
+        "url": f"https://www.sciencedirect.com/science/article/pii/{PII}/pdfft",
+    }
 
 
 def test_pubmeds_provider_link_when_crossref_has_nothing(world):
-    out = world(doi=DOI, crossref=crossref(), elink={"linksets": [{"idurllist": [
-        {"id": "111", "objurls": [{"url": {"value": "https://publisher.example/article/111"}}]}]}]})
+    out = world(
+        doi=DOI,
+        crossref=crossref(),
+        elink={
+            "linksets": [
+                {
+                    "idurllist": [
+                        {
+                            "id": "111",
+                            "objurls": [
+                                {"url": {"value": "https://publisher.example/article/111"}}
+                            ],
+                        }
+                    ]
+                }
+            ]
+        },
+    )
     assert (out["url"], out["source"]) == ("https://publisher.example/article/111", "publisher")
     e = world.seen[-1]
     assert e.url.path.endswith("/elink.fcgi") and e.url.params["cmd"] == "prlinks"
@@ -98,15 +139,30 @@ def test_with_nothing_else_the_pubmed_record(world):
 
 
 def test_a_pmid_outside_the_corpus_has_no_link(tiny_corpus):
-    assert pdf_link(tiny_corpus[1], httpx.Client(transport=httpx.MockTransport(
-        lambda r: pytest.fail("asked someone"))), 999) is None
+    assert (
+        pdf_link(
+            tiny_corpus[1],
+            httpx.Client(transport=httpx.MockTransport(lambda r: pytest.fail("asked someone"))),
+            999,
+        )
+        is None
+    )
 
 
 def test_the_endpoint_answers_with_the_link_or_404(tmp_path):
     papers, db = corpus(tmp_path, REC | {"pmcid": "PMC123"})
-    c = TestClient(create_app(lambda q, e, n, v: [], db, papers, http=httpx.Client(
-        transport=httpx.MockTransport(lambda r: httpx.Response(404)))))
+    c = TestClient(
+        create_app(
+            lambda q, e, n, v: [],
+            db,
+            papers,
+            http=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
+        )
+    )
     assert c.get("/papers/111/pdf-link").json() == {
-        "pmid": 111, "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/", "source": "pmc"}
+        "pmid": 111,
+        "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/",
+        "source": "pmc",
+    }
     r = c.get("/papers/999/pdf-link")
     assert r.status_code == 404 and "corpus" in json.dumps(r.json())

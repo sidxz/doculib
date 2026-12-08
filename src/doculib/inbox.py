@@ -35,13 +35,16 @@ FRONT_WORDS = 40  # before the first heading, a paragraph is kept only if it is 
 _TB = re.compile(r"tuberculosis|mycobacteri", re.IGNORECASE)  # config.TB_QUERY's rule
 _REFS = re.compile(r"(\d+ )?(references|bibliography|literature cited)\b")
 # back matter the PMC route never stores (JATS keeps body and appendices only)
-_BACK = re.compile(r"(\d+ )?(acknowledg|authors? contribution|contributors|funding|financial support"
-                   r"|disclosure|conflicts? of interest|competing interest|declaration|ethic"
-                   r"|data availability|availability of data|data sharing|additional (files|information)"
-                   r"|supplementary|supporting information|abbreviations|correspondence|orcid)")
+_BACK = re.compile(
+    r"(\d+ )?(acknowledg|authors? contribution|contributors|funding|financial support"
+    r"|disclosure|conflicts? of interest|competing interest|declaration|ethic"
+    r"|data availability|availability of data|data sharing|additional (files|information)"
+    r"|supplementary|supporting information|abbreviations|correspondence|orcid)"
+)
 _TEXT = {"text", "paragraph", "list_item"}
-_LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi",
-                            "\ufb04": "ffl"})
+_LIGATURES = str.maketrans(
+    {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl"}
+)
 
 
 slog = structlog.get_logger(__name__)
@@ -125,12 +128,11 @@ def _is_title(text: str, record: dict) -> bool:
 def _prose(text: str) -> bool:
     """Long, and mostly lowercase words: an author list, affiliations or keywords are not."""
     alpha = [w for w in text.split() if w[:1].isalpha()]
-    return (len(fold(text)) >= FRONT_WORDS
-            and sum(w[0].islower() for w in alpha) >= 0.6 * len(alpha))
+    return len(fold(text)) >= FRONT_WORDS and sum(w[0].islower() for w in alpha) >= 0.6 * len(alpha)
 
 
 def _trigrams(words: list[str]) -> set[tuple[str, ...]]:
-    return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
+    return {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
 
 
 def to_blocks(items: list[Item], record: dict) -> list[Block]:
@@ -157,7 +159,7 @@ def to_blocks(items: list[Item], record: dict) -> list[Block]:
                 continue
             front, back = False, bool(_BACK.match(head))
             if text:
-                path = path[:max(it["level"], 1) - 1] + (text,)
+                path = path[: max(it["level"], 1) - 1] + (text,)
         elif back:
             continue
         elif label in _TEXT and text:
@@ -220,8 +222,11 @@ def _docling_items(path: str) -> list[Item]:
     try:
         pdf = pypdfium2.PdfDocument(path)
     except pypdfium2.PdfiumError as e:
-        raise Unreadable("the PDF is password-protected" if "password" in str(e).lower()
-                         else f"the file is not a PDF this reader can open ({e})") from None
+        raise Unreadable(
+            "the PDF is password-protected"
+            if "password" in str(e).lower()
+            else f"the file is not a PDF this reader can open ({e})"
+        ) from None
     n = len(pdf)
     pdf.close()
     if n > MAX_PAGES:
@@ -236,16 +241,21 @@ def _docling_items(path: str) -> list[Item]:
     converter = DocumentConverter(
         allowed_formats=[InputFormat.PDF],
         # the classic backend: DocuStore found Docling's default one dropping pages
-        format_options={InputFormat.PDF: PdfFormatOption(
-            pipeline_options=opts, backend=DoclingParseDocumentBackend)})
+        format_options={
+            InputFormat.PDF: PdfFormatOption(
+                pipeline_options=opts, backend=DoclingParseDocumentBackend
+            )
+        },
+    )
     from docling_core.types.doc import ContentLayer
 
     doc = converter.convert(path).document
     out = []
     # page headers and footers sit in the furniture layer; they often carry the DOI the match
     # check looks for, and to_blocks leaves them out of the body
-    for it, _ in doc.iterate_items(included_content_layers={ContentLayer.BODY,
-                                                            ContentLayer.FURNITURE}):
+    for it, _ in doc.iterate_items(
+        included_content_layers={ContentLayer.BODY, ContentLayer.FURNITURE}
+    ):
         label = str(getattr(it.label, "value", it.label))
         rows = []
         if label == "table":
@@ -257,9 +267,15 @@ def _docling_items(path: str) -> list[Item]:
             except Exception:  # noqa: BLE001 - a table that will not export is left out
                 rows = []
         prov = getattr(it, "prov", None)
-        out.append({"label": label, "text": getattr(it, "text", "") or "",
-                    "level": getattr(it, "level", 0) if label == "section_header" else 0,
-                    "page": prov[0].page_no if prov else 0, "rows": rows})
+        out.append(
+            {
+                "label": label,
+                "text": getattr(it, "text", "") or "",
+                "level": getattr(it, "level", 0) if label == "section_header" else 0,
+                "page": prov[0].page_no if prov else 0,
+                "rows": rows,
+            }
+        )
     return out
 
 
@@ -278,16 +294,22 @@ def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]
     """Citation count and study design for one paper (PubMed types `types`); a service that
     fails is logged and left for the next metadata pass. Says which of the two the paper now
     has."""
-    for name, fetch in (("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid])),
-                        ("design", lambda: classify_designs(db, http, root=root, max_usd=0.01,
-                                                            workers=1, pmids=[pmid]))):
+    for name, fetch in (
+        ("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid])),
+        (
+            "design",
+            lambda: classify_designs(db, http, root=root, max_usd=0.01, workers=1, pmids=[pmid]),
+        ),
+    ):
         try:
             fetch()
         except Exception as e:  # the paper is added either way  # noqa: BLE001 - logged with its cause
             slog.error("inbox ranking failed", step=name, pmid=pmid, **cause(e))
     m = db.paper_meta.find_one({"_id": pmid}) or {}
-    return {"citations": m.get("citations") is not None,
-            "design": m.get("design") is not None or design_from_types(types) is not None}
+    return {
+        "citations": m.get("citations") is not None,
+        "design": m.get("design") is not None or design_from_types(types) is not None,
+    }
 
 
 def _record(http: httpx.Client, pmid: int) -> dict | None:
@@ -304,11 +326,23 @@ def check_pmid(pmid: int, *, viewer: str, db: Db, http: httpx.Client) -> dict:
     for its title (so a mistyped PMID shows) and the TB rule."""
     row = corpus_by_pmid(db, pmid)
     if row and row["has_fulltext"]:
-        return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
-                "source": row["source"], "removable": False, "title": row["title"]}
+        return {
+            "outcome": "already_full_text",
+            "pmid": pmid,
+            "id": row["id"],
+            "source": row["source"],
+            "removable": False,
+            "title": row["title"],
+        }
     if own := copy_for(db, pmid, viewer):
-        return {"outcome": "already_full_text", "pmid": pmid, "id": own["id"], "source": "pdf",
-                "removable": True, "title": own["title"]}
+        return {
+            "outcome": "already_full_text",
+            "pmid": pmid,
+            "id": own["id"],
+            "source": "pdf",
+            "removable": True,
+            "title": own["title"],
+        }
     if row:
         return {"outcome": "abstract_only", "pmid": pmid, "id": row["id"], "title": row["title"]}
     rec = _record(http, pmid)
@@ -344,18 +378,33 @@ def _join(db: Db, pid: str, viewer: str, shas: list[str], root: Path, indexer: I
     again; after it, the next add finds `viewer` an owner and _sync finishes it. Returns the
     copy's passage count."""
     rec = db.uploads.find_one({"_id": pid}, {"owners": 1, "pdf_shas": 1, "passages.id": 1})
-    update_meta(pid, root, owners=_plus(rec["owners"], viewer),
-                pdf_shas=rec["pdf_shas"] + [x for x in shas if x not in rec["pdf_shas"]])
-    db.uploads.update_one({"_id": pid}, {"$addToSet": {"owners": viewer,
-                                                       "pdf_shas": {"$each": shas}}})
+    update_meta(
+        pid,
+        root,
+        owners=_plus(rec["owners"], viewer),
+        pdf_shas=rec["pdf_shas"] + [x for x in shas if x not in rec["pdf_shas"]],
+    )
+    db.uploads.update_one(
+        {"_id": pid}, {"$addToSet": {"owners": viewer, "pdf_shas": {"$each": shas}}}
+    )
     indexer(db, pid, root)
     return len(rec["passages"])
 
 
-def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = frozenset(),
-            db: Db, http: httpx.Client, indexer: Indexer,
-            read: Callable[[Path], list[Item]], root: Path = PAPERS, inbox: Path = INBOX,
-            step: Callable[[str], None] = lambda name: None) -> dict:
+def add_pdf(
+    pmid: int,
+    pdf: bytes,
+    *,
+    viewer: str,
+    anyway: frozenset[str] = frozenset(),
+    db: Db,
+    http: httpx.Client,
+    indexer: Indexer,
+    read: Callable[[Path], list[Item]],
+    root: Path = PAPERS,
+    inbox: Path = INBOX,
+    step: Callable[[str], None] = lambda name: None,
+) -> dict:
     """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only its owners see, or say
     why not; the corpus is never changed. `anyway` names the refusals the user ticked "Add
     anyway" for, each on its own: "not_tb" and "mismatch". `viewer` joins an existing copy of
@@ -368,12 +417,22 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
         raise InboxError(415, "the file is not a PDF")
     row = corpus_by_pmid(db, pmid)
     if row and row["has_fulltext"]:
-        return {"outcome": "already_full_text", "pmid": pmid, "id": row["id"],
-                "source": row["source"], "removable": False}
+        return {
+            "outcome": "already_full_text",
+            "pmid": pmid,
+            "id": row["id"],
+            "source": row["source"],
+            "removable": False,
+        }
     if own := copy_for(db, pmid, viewer):
         _sync(db, own, root, indexer)
-        return {"outcome": "already_full_text", "pmid": pmid, "id": own["id"], "source": "pdf",
-                "removable": True}
+        return {
+            "outcome": "already_full_text",
+            "pmid": pmid,
+            "id": own["id"],
+            "source": "pdf",
+            "removable": True,
+        }
     step("pubmed")
     rec = _record(http, pmid)
     if rec is None:
@@ -408,9 +467,14 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
             text = first_pages(items)
             if not matches(rec, text):
                 if "mismatch" not in anyway:
-                    return {"outcome": "mismatch", "pmid": pmid, "title": rec["title"],
-                            "first_lines": [x for x in (y.strip() for y in text.splitlines())
-                                            if x][:10]}
+                    return {
+                        "outcome": "mismatch",
+                        "pmid": pmid,
+                        "title": rec["title"],
+                        "first_lines": [x for x in (y.strip() for y in text.splitlines()) if x][
+                            :10
+                        ],
+                    }
                 passed.add("mismatch")
             pending.replace(inbox / f"{pmid}.pdf")
         finally:
@@ -427,20 +491,36 @@ def add_pdf(pmid: int, pdf: bytes, *, viewer: str, anyway: frozenset[str] = froz
     else:
         if db.uploads.find_one({"_id": pid}, {"_id": 1}):
             _forget(db, pid)  # a copy being taken down: its verdicts do not pass to this one
-        build_upload(rec, blocks, {"owners": [viewer], "pdf_shas": shas,
-                                   "anyway": sorted(passed),
-                                   "added_at": datetime.now(UTC).isoformat(),
-                                   "was_abstract": row is not None}, root)
+        build_upload(
+            rec,
+            blocks,
+            {
+                "owners": [viewer],
+                "pdf_shas": shas,
+                "anyway": sorted(passed),
+                "added_at": datetime.now(UTC).isoformat(),
+                "was_abstract": row is not None,
+            },
+            root,
+        )
         n = put_paper(db, pid, root)
         indexer(db, pid, root)
     step("ranking")
-    return {"outcome": "added", "pmid": pmid, "id": pid, "title": rec["title"],
-            "was_abstract": row is not None, "lines": read_meta(pid, root)["n_lines"],
-            "passages": n, "ranking": _ranking(db, http, pmid, root, rec["pub_types"])}
+    return {
+        "outcome": "added",
+        "pmid": pmid,
+        "id": pid,
+        "title": rec["title"],
+        "was_abstract": row is not None,
+        "lines": read_meta(pid, root)["n_lines"],
+        "passages": n,
+        "ranking": _ranking(db, http, pmid, root, rec["pub_types"]),
+    }
 
 
-def remove_pdf(pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS,
-               inbox: Path = INBOX) -> dict:
+def remove_pdf(
+    pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path = PAPERS, inbox: Path = INBOX
+) -> dict:
     """Take `viewer` out of the owners of their upload of paper `pmid`, and the copy itself out
     when no owner is left. The record is how a repeated remove finds the copy, so it is written
     last, and a remove that stopped anywhere is finished by the next one. A leave: meta.json,
@@ -465,5 +545,9 @@ def remove_pdf(pmid: int, *, viewer: str, db: Db, indexer: Indexer, root: Path =
             shutil.rmtree(folder)
         _forget(db, pid)
         put_paper(db, pid, root)  # the folder is gone, so the record goes
-    return {"outcome": "removed", "pmid": pmid, "id": pid,
-            "now": "abstract" if corpus_by_pmid(db, pmid) else "gone"}
+    return {
+        "outcome": "removed",
+        "pmid": pmid,
+        "id": pid,
+        "now": "abstract" if corpus_by_pmid(db, pmid) else "gone",
+    }

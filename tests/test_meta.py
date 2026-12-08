@@ -25,8 +25,10 @@ def fake(replies: list, status: int = 200):
 
 
 def meta_rows(db):
-    return [(m["_id"], m.get("design"), m.get("design_p"), m.get("citations"))
-            for m in db.paper_meta.find().sort("_id")]
+    return [
+        (m["_id"], m.get("design"), m.get("design_p"), m.get("citations"))
+        for m in db.paper_meta.find().sort("_id")
+    ]
 
 
 @pytest.fixture
@@ -36,8 +38,11 @@ def jev_env(monkeypatch):
 
 
 def design_reply(choice="in_vitro", p=0.91, cost=0.00002):
-    return {"model": "m", "usage": {"cost": cost}, "answers": {"design": {
-        "type": "choice", "choice": choice, "probabilities": {choice: p}}}}
+    return {
+        "model": "m",
+        "usage": {"cost": cost},
+        "answers": {"design": {"type": "choice", "choice": choice, "probabilities": {choice: p}}},
+    }
 
 
 def test_citations_are_stored_and_unknown_pmids_stay_null(tiny_corpus):
@@ -53,15 +58,22 @@ def test_citations_are_stored_and_unknown_pmids_stay_null(tiny_corpus):
 
 def test_a_null_citation_count_stays_null_and_the_rest_are_stored(tmp_path):
     _, db = corpus(tmp_path, REC, {**REC, "pmid": 222})
-    http, _ = fake([{"data": [{"pmid": 111, "citation_count": 258},
-                              {"pmid": 222, "citation_count": None}]}])
+    http, _ = fake(
+        [{"data": [{"pmid": 111, "citation_count": 258}, {"pmid": 222, "citation_count": None}]}]
+    )
     assert fetch_citations(db, http, pause=0) == 1
     assert meta_rows(db) == [(111, None, None, 258)]
 
 
-@pytest.mark.parametrize("reply", [{"oops": 1}, {"data": {"pmid": 111}},
-                                   {"data": [{"pmid": 111, "citation_count": 2}, {"pmid": "222"}]},
-                                   {"data": [{"pmid": 111, "citation_count": "many"}]}])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"oops": 1},
+        {"data": {"pmid": 111}},
+        {"data": [{"pmid": 111, "citation_count": 2}, {"pmid": "222"}]},
+        {"data": [{"pmid": 111, "citation_count": "many"}]},
+    ],
+)
 def test_an_unexpected_icite_reply_raises_and_stores_nothing(tiny_corpus, reply):
     _, db = tiny_corpus
     http, _ = fake([reply])
@@ -104,20 +116,29 @@ def test_a_paper_pubmed_already_labels_is_never_sent(tmp_path, jev_env):
 
 
 def test_the_spend_cap_stops_between_batches(tmp_path, jev_env):
-    papers, db = corpus(tmp_path, *({**REC, "pmid": pmid, "year": year}
-                                    for pmid, year in ((111, 2020), (222, 2022), (333, 2021))))
+    papers, db = corpus(
+        tmp_path,
+        *(
+            {**REC, "pmid": pmid, "year": year}
+            for pmid, year in ((111, 2020), (222, 2022), (333, 2021))
+        ),
+    )
     http, calls = fake([design_reply(cost=0.01)])
     res = classify_designs(db, http, root=papers, max_usd=0.015, batch=1)
     assert len(calls) == 2 and res["remaining"] == 1
     assert [r[0] for r in meta_rows(db)] == [222, 333]  # the oldest paper is the one left
 
 
-@pytest.mark.parametrize("answer", [
-    {"type": "refusal"},
-    {"type": "choice", "choice": "mouse", "probabilities": {}},                 # undeclared
-    "in_vitro",                                                                  # malformed
-    {"type": "choice", "choice": "in_vitro", "probabilities": {"in_vitro": "high"}},
-    {"type": "choice", "choice": "in_vitro", "probabilities": ["in_vitro"]}])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"type": "refusal"},
+        {"type": "choice", "choice": "mouse", "probabilities": {}},  # undeclared
+        "in_vitro",  # malformed
+        {"type": "choice", "choice": "in_vitro", "probabilities": {"in_vitro": "high"}},
+        {"type": "choice", "choice": "in_vitro", "probabilities": ["in_vitro"]},
+    ],
+)
 def test_a_refused_design_is_stored_as_other(tiny_corpus, jev_env, answer):
     papers, db = tiny_corpus
     http, _ = fake([{"model": "m", "usage": {"cost": 0.00001}, "answers": {"design": answer}}])
@@ -153,8 +174,9 @@ def test_a_dead_key_stops_the_run(tmp_path, jev_env):
     assert res == {"done": 0, "failed": 2, "spent_usd": 0.0, "remaining": 3}
 
 
-@pytest.mark.parametrize("c,usd", [(float("nan"), 0.0), (float("inf"), 0.0), (-0.5, 0.0),
-                                   (True, 0.0), (0.25, 0.25)])
+@pytest.mark.parametrize(
+    "c,usd", [(float("nan"), 0.0), (float("inf"), 0.0), (-0.5, 0.0), (True, 0.0), (0.25, 0.25)]
+)
 def test_only_a_finite_non_negative_number_is_a_cost(c, usd):
     assert cost_of({"usage": {"cost": c}}) == usd
 

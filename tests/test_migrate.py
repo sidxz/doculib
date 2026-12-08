@@ -29,8 +29,10 @@ SCHEMA = [
   id TEXT PRIMARY KEY, paper_id TEXT NOT NULL, first_line INTEGER, last_line INTEGER,
   section TEXT, kind TEXT, n_words INTEGER, sha TEXT)""",
     "CREATE INDEX passages_paper ON passages(paper_id)",
-    ("CREATE TABLE IF NOT EXISTS paper_meta"
-     " (pmid INTEGER PRIMARY KEY, design TEXT, design_p REAL, citations INTEGER)"),
+    (
+        "CREATE TABLE IF NOT EXISTS paper_meta"
+        " (pmid INTEGER PRIMARY KEY, design TEXT, design_p REAL, citations INTEGER)"
+    ),
     """CREATE TABLE IF NOT EXISTS decisions (
   stage TEXT, model TEXT, prompt_sha TEXT, claim_sha TEXT, passage_id TEXT, passage_sha TEXT,
   response TEXT NOT NULL, latency_s REAL, cost_usd REAL, created_at TEXT NOT NULL,
@@ -41,19 +43,45 @@ SCHEMA = [
   outcome TEXT NOT NULL, created_at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS calls_ask ON calls (stage, model, claim_sha, created_at)",
 ]
-DOC = ("id", "pmid", "pmcid", "doi", "title", "journal", "year", "date", "source",
-       "has_fulltext", "license_code", "is_manuscript", "is_retracted")
+DOC = (
+    "id",
+    "pmid",
+    "pmcid",
+    "doi",
+    "title",
+    "journal",
+    "year",
+    "date",
+    "source",
+    "has_fulltext",
+    "license_code",
+    "is_manuscript",
+    "is_retracted",
+)
 ADDED = "2026-11-02T10:00:00+00:00"
 
 
 def pdf_paper(papers, rec, was_abstract):
     """PMID<n> as main's inbox wrote a paper read from a PDF: a corpus folder, source pdf."""
     blocks = [Block("para", ("Results",), "Cells grew slowly in the medium. They died.")]
-    _write({"id": f"PMID{rec['pmid']}", **_record_meta(rec), "source": "pdf",
-            "has_fulltext": True, "license_code": None, "is_manuscript": False,
-            "is_retracted": False, "version": None, "editions": ["personal"],
-            "pdf_sha256": "a" * 64, "added_at": ADDED, "was_abstract": was_abstract},
-           *_layout(_with_front(rec, blocks)), papers)
+    _write(
+        {
+            "id": f"PMID{rec['pmid']}",
+            **_record_meta(rec),
+            "source": "pdf",
+            "has_fulltext": True,
+            "license_code": None,
+            "is_manuscript": False,
+            "is_retracted": False,
+            "version": None,
+            "editions": ["personal"],
+            "pdf_sha256": "a" * 64,
+            "added_at": ADDED,
+            "was_abstract": was_abstract,
+        },
+        *_layout(_with_front(rec, blocks)),
+        papers,
+    )
 
 
 @pytest.fixture
@@ -78,28 +106,101 @@ def old(tmp_path):
         con.execute(s)
     for pid in ("PMID111", "PMID222", "PMID444"):
         m = read_meta(pid, papers)
-        con.execute(f"INSERT INTO documents VALUES ({','.join('?' * 16)})",
-                    [m[k] for k in DOC] + [json.dumps(m["pub_types"]), json.dumps(m["editions"]),
-                                           m["n_lines"]])
-    con.executemany("INSERT INTO decisions VALUES (?,?,?,?,?,?,?,?,?,?)", [
-        ("claim", "claude-opus-5-5", "p1", "c1", "", "", json.dumps({"text": "Is it?"}), 1.5,
-         0.02, ADDED),
-        ("claude", "claude-opus-5-5", "p2", "c1", body["id"], body["sha"],
-         json.dumps({"verdict": VERDICT}), 2.0, 0.01, ADDED),
-        ("claude", "gpt-6-luna", "p2", "c1", body["id"], "0" * 16, json.dumps({"refused": "bio"}),
-         0.5, None, ADDED)])
-    con.executemany("INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", [
-        ("claude", "claude-opus-5-5", "p2", "c1", body["id"], body["sha"], "claude-opus-5-5",
-         100, 50, 0.01, 2.0, "answer", ADDED),
-        ("claude", "gpt-6-luna", "p2", "c1", body["id"], "0" * 16, None, None, None, None, 0.5,
-         "refused", ADDED)])
+        con.execute(
+            f"INSERT INTO documents VALUES ({','.join('?' * 16)})",
+            [m[k] for k in DOC]
+            + [json.dumps(m["pub_types"]), json.dumps(m["editions"]), m["n_lines"]],
+        )
+    con.executemany(
+        "INSERT INTO decisions VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                "claim",
+                "claude-opus-5-5",
+                "p1",
+                "c1",
+                "",
+                "",
+                json.dumps({"text": "Is it?"}),
+                1.5,
+                0.02,
+                ADDED,
+            ),
+            (
+                "claude",
+                "claude-opus-5-5",
+                "p2",
+                "c1",
+                body["id"],
+                body["sha"],
+                json.dumps({"verdict": VERDICT}),
+                2.0,
+                0.01,
+                ADDED,
+            ),
+            (
+                "claude",
+                "gpt-6-luna",
+                "p2",
+                "c1",
+                body["id"],
+                "0" * 16,
+                json.dumps({"refused": "bio"}),
+                0.5,
+                None,
+                ADDED,
+            ),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                "claude",
+                "claude-opus-5-5",
+                "p2",
+                "c1",
+                body["id"],
+                body["sha"],
+                "claude-opus-5-5",
+                100,
+                50,
+                0.01,
+                2.0,
+                "answer",
+                ADDED,
+            ),
+            (
+                "claude",
+                "gpt-6-luna",
+                "p2",
+                "c1",
+                body["id"],
+                "0" * 16,
+                None,
+                None,
+                None,
+                None,
+                0.5,
+                "refused",
+                ADDED,
+            ),
+        ],
+    )
     con.execute("INSERT INTO paper_meta VALUES (111, 'rct', 0.9, 12)")
     con.commit()
     con.close()
     ro = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
-    yield SimpleNamespace(sqlite=path, con=ro, data=data, papers=papers, inbox=inbox,
-                          db=mongo_db(tmp_path), body=body,
-                          lines=(papers / "PMID111" / "content.lines").read_text())
+    yield SimpleNamespace(
+        sqlite=path,
+        con=ro,
+        data=data,
+        papers=papers,
+        inbox=inbox,
+        db=mongo_db(tmp_path),
+        body=body,
+        lines=(papers / "PMID111" / "content.lines").read_text(),
+    )
     ro.close()
 
 
@@ -111,11 +212,18 @@ def test_copy_moves_every_row_and_is_rerunnable(old):
     for _ in range(2):
         assert migrate.copy(old.con, old.db)
         assert [old.db[t].count_documents({}) for t in ("decisions", "calls", "paper_meta")] == [
-            3, 2, 1]
+            3,
+            2,
+            1,
+        ]
     assert old.db.decisions.find_one({"model": "gpt-6-luna"})["response"] == {"refused": "bio"}
     assert sorted(c["_id"] for c in old.db.calls.find()) == ["sqlite-1", "sqlite-2"]
-    assert old.db.paper_meta.find_one({"_id": 111}) == {"_id": 111, "design": "rct",
-                                                        "design_p": 0.9, "citations": 12}
+    assert old.db.paper_meta.find_one({"_id": 111}) == {
+        "_id": 111,
+        "design": "rct",
+        "design_p": 0.9,
+        "citations": 12,
+    }
     old.db.calls.update_one({"_id": "sqlite-1"}, {"$set": {"cost_usd": 9.0}})
     assert not migrate.copy(old.con, old.db)  # a row that differs is found, and not overwritten
 
@@ -126,7 +234,11 @@ def test_uploads_step_moves_the_pdf_paper(old):
     m = read_meta(uid, old.papers)
     assert uid.startswith("UP111-") and uid == f"UP111-{m['content_sha'][:12]}"
     assert (m["owners"], m["added_at"], m["was_abstract"], m["source"]) == (
-        ["local"], ADDED, True, "pdf")
+        ["local"],
+        ADDED,
+        True,
+        "pdf",
+    )
     assert (old.data / "uploads" / uid / "content.lines").read_text() == old.lines
     assert read_meta("PMID111", old.papers)["source"] == "pubmed"  # the abstract again
     assert (old.inbox / "local" / "111.pdf").read_bytes() == PDF
@@ -135,7 +247,8 @@ def test_uploads_step_moves_the_pdf_paper(old):
     rng = old.body["id"].partition(":")[2]
     carried = list(old.db.decisions.find({}, {"_id": 0}))
     assert [(d["passage_id"], d["model"], d["response"]) for d in carried] == [
-        (f"{uid}:{rng}", "claude-opus-5-5", {"verdict": VERDICT})]
+        (f"{uid}:{rng}", "claude-opus-5-5", {"verdict": VERDICT})
+    ]
 
 
 def test_a_reread_is_carried_only_when_the_whole_paper_is_the_same(old):
@@ -143,19 +256,34 @@ def test_a_reread_is_carried_only_when_the_whole_paper_is_the_same(old):
     text is the paper it read, and counted so by check."""
     paper = read_paper("PMID111", old.papers).sha
     rw = sqlite3.connect(old.sqlite)
-    rw.executemany("INSERT INTO decisions VALUES (?,?,?,?,?,?,?,?,?,?)", [
-        ("reread", "claude-opus-5-5", "p3", cs, old.body["id"], s,
-         json.dumps({"verdict": VERDICT}), 30.0, 0.5, ADDED)
-        for cs, s in (("c1", paper), ("c2", "1" * 16))])  # c2: read another text of the paper
+    rw.executemany(
+        "INSERT INTO decisions VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                "reread",
+                "claude-opus-5-5",
+                "p3",
+                cs,
+                old.body["id"],
+                s,
+                json.dumps({"verdict": VERDICT}),
+                30.0,
+                0.5,
+                ADDED,
+            )
+            for cs, s in (("c1", paper), ("c2", "1" * 16))
+        ],
+    )  # c2: read another text of the paper
     rw.commit()
     rw.close()
     assert migrate.copy(old.con, old.db)
     assert migrate.uploads(old.con, old.db, "local", old.data)
     assert migrate.papers(old.con, old.db, old.data)
     uid = id_map(old)["PMID111"]
-    assert [(d["passage_id"], d["passage_sha"]) for d in old.db.decisions.find(
-        {"stage": "reread", "passage_id": {"$regex": "^UP"}})] == [
-        (uid + old.body["id"][len("PMID111"):], paper)]
+    assert [
+        (d["passage_id"], d["passage_sha"])
+        for d in old.db.decisions.find({"stage": "reread", "passage_id": {"$regex": "^UP"}})
+    ] == [(uid + old.body["id"][len("PMID111") :], paper)]
     assert migrate.check(old.con, old.db, "local", old.data, lambda *a: [])
 
 
@@ -174,12 +302,22 @@ def test_migrated_copies_trust_no_pdf_bytes(old):
         read.append(path)
         raise Unreadable("stop here")
 
-    kw = {"db": old.db, "http": web(), "indexer": lambda *a: 0, "read": reader,
-          "root": old.papers, "inbox": old.inbox}
+    kw = {
+        "db": old.db,
+        "http": web(),
+        "indexer": lambda *a: 0,
+        "read": reader,
+        "root": old.papers,
+        "inbox": old.inbox,
+    }
     assert add_pdf(111, PDF, viewer="bob", **kw)["outcome"] == "unreadable" and read
     assert add_pdf(111, PDF, viewer="local", **kw) == {
-        "outcome": "already_full_text", "pmid": 111, "id": uid, "source": "pdf",
-        "removable": True}
+        "outcome": "already_full_text",
+        "pmid": 111,
+        "id": uid,
+        "source": "pdf",
+        "removable": True,
+    }
 
 
 def test_every_inbox_file_moves_and_a_new_paper_leaves_the_corpus(old):
@@ -189,7 +327,8 @@ def test_every_inbox_file_moves_and_a_new_paper_leaves_the_corpus(old):
     assert old.db.papers.count_documents({}) == 0
     migrate.uploads(old.con, old.db, "local", old.data)
     assert sorted(p.name for p in (old.inbox / "local").iterdir()) == [
-        f"{n}.{x}" for n in (111, 444, 555) for x in ("json", "pdf")]
+        f"{n}.{x}" for n in (111, 444, 555) for x in ("json", "pdf")
+    ]
     assert [p.name for p in old.inbox.iterdir()] == ["local"]
     uid = id_map(old)["PMID444"]
     assert uid.startswith("UP444-") and read_meta(uid, old.papers)["was_abstract"] is False
@@ -203,6 +342,7 @@ def test_every_inbox_file_moves_and_a_new_paper_leaves_the_corpus(old):
 def test_uploads_finishes_once_after_a_stop(old, monkeypatch, stop):
     """Stopped while writing the first copy, or after its PDF folder is gone and before its
     abstract is back: running again finishes the job and duplicates nothing."""
+
     def boom(*a, **kw):
         raise RuntimeError("stopped")
 
@@ -230,8 +370,9 @@ def qdrant(old, monkeypatch):
     client = QdrantClient(":memory:")
     ensure_collection(client)
     index_passages(client, old.db, dense, sparse, old.papers)
-    monkeypatch.setattr("doculib.retrieve._real", {"client": client, "dense": dense,
-                                                   "sparse": sparse})
+    monkeypatch.setattr(
+        "doculib.retrieve._real", {"client": client, "dense": dense, "sparse": sparse}
+    )
     return client
 
 
@@ -247,8 +388,10 @@ def test_every_step_then_check_passes(old, qdrant):
     migrate_all(old, qdrant)
     assert migrate.check(old.con, old.db, "local", old.data, real_search(old.db))
     ids = id_map(old)
-    points = {p.payload["passage_id"]: p.payload.get("owners")
-              for p in qdrant.scroll("passages", limit=1000)[0]}
+    points = {
+        p.payload["passage_id"]: p.payload.get("owners")
+        for p in qdrant.scroll("passages", limit=1000)[0]
+    }
     assert old.body["id"] not in points  # the PDF's text no longer sits under PMID111
     assert "PMID111:2-4" in points and not any(k.startswith("PMID444") for k in points)
     assert {tuple(o) for k, o in points.items() if k.startswith("UP")} == {("local",)}

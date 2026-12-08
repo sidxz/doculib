@@ -34,10 +34,15 @@ def orcid_and_jev(request: httpx.Request) -> httpx.Response:
 @pytest.fixture
 def signing(claims_app):
     """make(site=…, **kw): a TestClient over https on a site with sign-in on."""
+
     def make(site: Site | None = None, **kw) -> TestClient:
-        app = claims_app(site=site or Site(signin=SIGNIN),
-                         http=httpx.Client(transport=httpx.MockTransport(orcid_and_jev)), **kw)
+        app = claims_app(
+            site=site or Site(signin=SIGNIN),
+            http=httpx.Client(transport=httpx.MockTransport(orcid_and_jev)),
+            **kw,
+        )
         return TestClient(app, base_url="https://testserver")
+
     return make
 
 
@@ -83,8 +88,10 @@ def test_a_session_names_the_viewer(signing, tiny_corpus):
 def test_a_tampered_or_expired_session_is_signed_out(signing):
     c = signing()
     good = orcid.make_session(SIGNIN.secret, IRIS)
-    for cookie in (good[:-1] + ("0" if good[-1] != "0" else "1"),
-                   orcid.make_session(SIGNIN.secret, IRIS, now=time.time() - 31 * 86400)):
+    for cookie in (
+        good[:-1] + ("0" if good[-1] != "0" else "1"),
+        orcid.make_session(SIGNIN.secret, IRIS, now=time.time() - 31 * 86400),
+    ):
         c.cookies.set(orcid.SESSION_COOKIE, cookie)
         assert c.post("/claims/support/stream", json=ASK).status_code == 401
         assert c.get("/me").json()["orcid"] is None
@@ -109,8 +116,11 @@ def test_sign_in_sends_the_reader_to_orcid(signing):
 
 def test_the_callback_signs_in_and_returns_to_the_public_url(signing):
     c = signing()
-    back = c.get("/auth/orcid/callback", params={"code": "ok", "state": start(c, "/x?y=1")},
-                 follow_redirects=False)
+    back = c.get(
+        "/auth/orcid/callback",
+        params={"code": "ok", "state": start(c, "/x?y=1")},
+        follow_redirects=False,
+    )
     assert back.status_code == 302 and back.headers["location"] == "https://doculib.example/x?y=1"
     attrs = cookie_attributes(back, orcid.SESSION_COOKIE)
     assert {"httponly", "secure"} <= set(attrs) and attrs["samesite"].lower() == "lax"
@@ -124,27 +134,34 @@ def test_a_callback_whose_state_does_not_match_goes_home_failed(signing):
     c = signing()
     start(c)
     for state in ("forged", "café"):
-        back = c.get("/auth/orcid/callback", params={"code": "ok", "state": state},
-                     follow_redirects=False)
+        back = c.get(
+            "/auth/orcid/callback", params={"code": "ok", "state": state}, follow_redirects=False
+        )
         assert back.headers["location"] == "https://doculib.example/?signin=failed"
-        assert not any(h.startswith(orcid.SESSION_COOKIE + "=")
-                       for h in back.headers.get_list("set-cookie"))
+        assert not any(
+            h.startswith(orcid.SESSION_COOKIE + "=") for h in back.headers.get_list("set-cookie")
+        )
         assert c.get("/me").json()["orcid"] is None
 
 
 def test_a_failed_exchange_returns_to_its_page_failed(signing):
     c = signing()
-    back = c.get("/auth/orcid/callback", params={"code": "bad", "state": start(c, "/?x=1")},
-                 follow_redirects=False)
+    back = c.get(
+        "/auth/orcid/callback",
+        params={"code": "bad", "state": start(c, "/?x=1")},
+        follow_redirects=False,
+    )
     assert back.headers["location"] == "https://doculib.example/?x=1&signin=failed"
     assert c.get("/me").json()["orcid"] is None
 
 
 def test_a_crafted_next_comes_back_home(signing):
     c = signing()
-    back = c.get("/auth/orcid/callback",
-                 params={"code": "ok", "state": start(c, "//evil.example/steal")},
-                 follow_redirects=False)
+    back = c.get(
+        "/auth/orcid/callback",
+        params={"code": "ok", "state": start(c, "//evil.example/steal")},
+        follow_redirects=False,
+    )
     assert back.headers["location"] == "https://doculib.example/"
 
 
@@ -164,8 +181,12 @@ def test_without_signin_there_is_no_sign_in_route(claims_app):
 
 
 def used(db, n: int, who: str = IRIS) -> None:
-    db.runs.insert_many([{"_id": str(uuid.uuid4()), "viewer": who,
-                          "started_at": datetime.now(UTC).isoformat()} for _ in range(n)])
+    db.runs.insert_many(
+        [
+            {"_id": str(uuid.uuid4()), "viewer": who, "started_at": datetime.now(UTC).isoformat()}
+            for _ in range(n)
+        ]
+    )
 
 
 def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
@@ -180,7 +201,8 @@ def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
 def test_the_open_group_refusal_says_the_site_is_used_up(signing, tiny_corpus):
     used(tiny_corpus[1], 1, who=OTHER)
     r = signed_in(signing(Site(signin=SIGNIN, open_per_day_total=1))).post(
-        "/claims/support/stream", json=ASK)
+        "/claims/support/stream", json=ASK
+    )
     assert r.status_code == 429
     assert r.json()["detail"].startswith("Today's credits for this site are used up; ")
 
@@ -208,6 +230,7 @@ def test_a_burst_of_asks_cannot_pass_the_count_together(signing, tiny_corpus):
 def test_a_count_that_fails_refuses_the_question(signing, tiny_corpus, monkeypatch):
     def down(*a, **kw):
         raise ServerSelectionTimeoutError("down")
+
     monkeypatch.setattr("doculib.api.allowance", down)
     assert signed_in(signing()).post("/claims/support/stream", json=ASK).status_code == 503
     assert tiny_corpus[1].runs.count_documents({}) == 0
@@ -227,9 +250,14 @@ def asked(c: TestClient, db) -> dict:
 
 def summary_of(run: dict, **source) -> dict:
     item = run["response"]["supports"][0]
-    return {"claim": ASK["claim"], "run_id": run["_id"], "sources": [
-        {"n": 1, "side": "supports", "text": "INJECTED", "passage_id": item["passage_id"]}
-        | source]}
+    return {
+        "claim": ASK["claim"],
+        "run_id": run["_id"],
+        "sources": [
+            {"n": 1, "side": "supports", "text": "INJECTED", "passage_id": item["passage_id"]}
+            | source
+        ],
+    }
 
 
 def test_a_signed_in_summary_needs_the_callers_own_finished_run(signing, tiny_corpus):

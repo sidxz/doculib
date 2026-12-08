@@ -45,16 +45,19 @@ def test_the_page_never_parses_api_text_as_html():
 def test_the_page_fetches_nothing_from_another_host():
     html = PAGE.read_text(encoding="utf-8")
     hosts = set(re.findall(r"""(?:src|href)=["'](https?://[^/"']+)""", html))
-    assert hosts == set()   # links to PMC, PubMed and doi.org are built in script, not in markup
+    assert hosts == set()  # links to PMC, PubMed and doi.org are built in script, not in markup
 
 
 def test_the_page_names_the_judge_not_claude():
     html = PAGE.read_text(encoding="utf-8")
-    render_foot = html[html.index("function renderFoot"):]
-    assert "servedAs(model, s.model)" in render_foot[:render_foot.index("\n}\n")]
+    render_foot = html[html.index("function renderFoot") :]
+    assert "servedAs(model, s.model)" in render_foot[: render_foot.index("\n}\n")]
     assert '["judge", "Judges passages"]' in html
-    assert not re.search(r"Claude's note|as Claude rates it|each read by\s+Claude"
-                         r"|Claude has not given|Claude marked no evidence", html)
+    assert not re.search(
+        r"Claude's note|as Claude rates it|each read by\s+Claude"
+        r"|Claude has not given|Claude marked no evidence",
+        html,
+    )
 
 
 def test_the_page_lets_a_person_choose_each_steps_model():
@@ -69,7 +72,7 @@ def test_the_page_lets_a_person_choose_each_steps_model():
 def test_cross_validation_is_off_until_it_is_ticked():
     html = PAGE.read_text(encoding="utf-8")
     assert '<input type="checkbox" id="cross-validate">' in html  # no `checked`
-    assert 'saved.crossValidate === true' in html
+    assert "saved.crossValidate === true" in html
     assert 'if (finished && summaryText && $("cross-validate").checked) reviewAnswer();' in html
 
 
@@ -111,15 +114,25 @@ def test_a_passage_shows_whole_and_the_reviewers_note_in_bold():
 
 def test_the_page_says_when_an_answer_and_its_summary_came_from_the_cache():
     html = PAGE.read_text(encoding="utf-8")
-    assert '<p id="cache-note" class="notice" role="status" hidden></p>' in html and "renderCacheNote();" in html
+    assert (
+        '<p id="cache-note" class="notice" role="status" hidden></p>' in html
+        and "renderCacheNote();" in html
+    )
     assert "fromCache(j.cached_at)" in html and "fromCache([ev.created_at, ev.created_at])" in html
 
 
 def test_the_page_adds_and_removes_a_paper():
     html = PAGE.read_text(encoding="utf-8")
     assert '<details class="settings" id="add-paper">' in html
-    for hook in ('id="add-pmid"', 'id="add-file"', 'id="add-go"', 'id="add-force"',
-                 'id="add-status"', 'id="add-remove"', 'accept="application/pdf,.pdf"'):
+    for hook in (
+        'id="add-pmid"',
+        'id="add-file"',
+        'id="add-go"',
+        'id="add-force"',
+        'id="add-status"',
+        'id="add-remove"',
+        'accept="application/pdf,.pdf"',
+    ):
         assert hook in html
     assert "`/papers/${pmid}/pdf`" in html and 'params.append("anyway", x)' in html
     assert "/pdf/stream?${params}" in html and 'id="add-steps"' in html
@@ -128,15 +141,23 @@ def test_the_page_adds_and_removes_a_paper():
     assert '<button type="button" class="plain" id="add-check">Check</button>' in html
     for outcome in ("abstract_only", "new"):  # what Check can answer beyond what Add does
         assert f"  {outcome}: " in html
-    for outcome in ("added", "already_full_text", "not_tb", "mismatch", "unknown_pmid",
-                    "unreadable", "no_text", "removed"):
+    for outcome in (
+        "added",
+        "already_full_text",
+        "not_tb",
+        "mismatch",
+        "unknown_pmid",
+        "unreadable",
+        "no_text",
+        "removed",
+    ):
         assert f"  {outcome}: " in html  # a message for every outcome the server gives
 
 
 def test_the_page_offers_the_whole_paper_reread_as_an_experimental_setting_ticked_by_default():
     html = PAGE.read_text(encoding="utf-8")
-    settings = html[html.index('<details class="settings" id="settings">'):]
-    settings = settings[:settings.index("</details>")]
+    settings = html[html.index('<details class="settings" id="settings">') :]
+    settings = settings[: settings.index("</details>")]
     assert ">Experimental<" in settings
     assert '<input type="checkbox" id="reread" checked>' in settings
     assert settings.index(">Experimental<") < settings.index('id="reread"')
@@ -155,8 +176,11 @@ def test_the_page_shows_the_reread_phase_each_change_and_its_tally():
 
 def test_the_page_lists_abstract_only_papers_after_the_near_misses():
     html = PAGE.read_text(encoding="utf-8")
-    assert (html.index('id="tab-near_misses"') < html.index('id="tab-more" data-tab="more"')
-            < html.index('id="tab-unjudged"'))
+    assert (
+        html.index('id="tab-near_misses"')
+        < html.index('id="tab-more" data-tab="more"')
+        < html.index('id="tab-unjudged"')
+    )
     assert ">More evidence required <span" in html
     assert 'more: "Every paper behind this answer has its full text."' in html
     assert "!item.provisional && !item.paper.has_fulltext" in html  # judged items, abstract only
@@ -165,12 +189,16 @@ def test_the_page_lists_abstract_only_papers_after_the_near_misses():
 
 def test_open_pdf_opens_its_tab_in_the_click_and_an_add_offers_ask_again():
     html = PAGE.read_text(encoding="utf-8")
-    open_pdf = html[html.index("async function openPdf"):]
-    open_pdf = open_pdf[:open_pdf.index("\n}\n")]
+    open_pdf = html[html.index("async function openPdf") :]
+    open_pdf = open_pdf[: open_pdf.index("\n}\n")]
     assert open_pdf.index('window.open("", "_blank")') < open_pdf.index("await fetch(")
     assert "fetch(`/papers/${pmid}/pdf-link`)" in open_pdf and "addFor(pmid)" in open_pdf
-    for label in ('button("Add its PDF", "add"', 'button("Open PDF", "open"', '"experimental")',
-                  'button("Ask again", "again"'):
+    for label in (
+        'button("Add its PDF", "add"',
+        'button("Open PDF", "open"',
+        '"experimental")',
+        'button("Ask again", "again"',
+    ):
         assert label in html
     assert 'if (out?.outcome === "added") {\n    addedPmids.add(pmid);' in html
 
@@ -181,7 +209,7 @@ def test_one_bar_runs_through_judging_and_rereading_and_is_seen_full():
     assert "judged + rereadDone, toJudge + (rereadTotal || rereadExpected)" in html
     assert "if (rereadAsked && willReread(ev.item)) rereadExpected += 1;" in html
     assert "setProgress(rereadDone, rereadTotal" not in html  # never back to the start
-    end = html[html.index("if (!ended) showError(DROPPED);"):html.index("const ON_EVENT")]
+    end = html[html.index("if (!ended) showError(DROPPED);") : html.index("const ON_EVENT")]
     assert '$("progress-bar").value = $("progress-bar").max;' in end
     assert "progressTimer = setTimeout(() => setProgress(null)" in end
 
@@ -189,8 +217,8 @@ def test_one_bar_runs_through_judging_and_rereading_and_is_seen_full():
 def test_an_add_clears_the_pmid_and_file_and_the_panel_offers_ask_again():
     html = PAGE.read_text(encoding="utf-8")
     assert '<button type="button" class="plain" id="add-again" hidden>Ask again</button>' in html
-    add = html[html.index("async function addPdf"):html.index("async function inboxCall")]
-    added = add[add.index('if (out?.outcome === "added") {'):]
+    add = html[html.index("async function addPdf") : html.index("async function inboxCall")]
+    added = add[add.index('if (out?.outcome === "added") {') :]
     assert added.index('$("add-pmid").value = "";') < added.index("}")
     assert added.index('$("add-file").value = "";') < added.index("}")
     assert '$("add-again").hidden = !(adding && out.outcome === "added" && answer);' in html
@@ -198,7 +226,7 @@ def test_an_add_clears_the_pmid_and_file_and_the_panel_offers_ask_again():
 
 def test_the_more_evidence_tab_follows_the_sort():
     html = PAGE.read_text(encoding="utf-8")
-    rows = html[html.index("function wanted()"):html.index("function wantedNode")]
+    rows = html[html.index("function wanted()") : html.index("function wantedNode")]
     assert "pairs.sort(([, a], [, b]) => SORTS[sortBy](a, b));" in rows  # across every side
 
 
@@ -211,10 +239,14 @@ def test_remove_is_hidden_for_now():
 
 def test_ask_again_closes_the_panel_and_asks_in_view():
     html = PAGE.read_text(encoding="utf-8")
-    again = html[html.index("function askAgain()"):]
-    again = again[:again.index("\n}\n")]
-    for step in ('$("add-paper").open = false;', "claimBox.value = answer.claim;",
-                 'form.scrollIntoView({ block: "start" });', "ask(answer.claim);"):
+    again = html[html.index("function askAgain()") :]
+    again = again[: again.index("\n}\n")]
+    for step in (
+        '$("add-paper").open = false;',
+        "claimBox.value = answer.claim;",
+        'form.scrollIntoView({ block: "start" });',
+        "ask(answer.claim);",
+    ):
         assert step in again
     assert '$("add-again").addEventListener("click", askAgain);' in html
     assert 'button("Ask again", "again", askAgain)' in html
@@ -222,19 +254,22 @@ def test_ask_again_closes_the_panel_and_asks_in_view():
 
 def test_the_add_panel_opens_the_pdf_of_the_pmid_entered():
     html = PAGE.read_text(encoding="utf-8")
-    row = html[html.index('id="add-check">Check</button>'):html.index('id="add-drop"')]
+    row = html[html.index('id="add-check">Check</button>') : html.index('id="add-drop"')]
     assert 'id="add-open">Open PDF' in row
     assert '<span class="exp" aria-hidden="true" title="Experimental">!</span>' in row
     assert '<span class="sr-only">(experimental)</span>' in row
-    handler = html[html.index('$("add-open").addEventListener("click"'):]
-    handler = handler[:handler.index("\n});\n")]
+    handler = html[html.index('$("add-open").addEventListener("click"') :]
+    handler = handler[: handler.index("\n});\n")]
     assert "pmidOf()" in handler and "openPdf(pmid)" in handler
 
 
 def test_neutral_passages_have_the_last_tab():
     html = PAGE.read_text(encoding="utf-8")
-    assert (html.index('id="tab-more"') < html.index('id="tab-unjudged"')
-            < html.index('id="tab-neutral" data-tab="neutral"'))
+    assert (
+        html.index('id="tab-more"')
+        < html.index('id="tab-unjudged"')
+        < html.index('id="tab-neutral" data-tab="neutral"')
+    )
     assert 'neutral: "No passage was judged neutral."' in html
     assert "neutral: answer.neutral," in html
     assert '![...BUCKETS, "neutral"].includes(item.bucket)' in html  # its own tab, not unjudged
@@ -248,8 +283,13 @@ def test_the_page_reads_me_and_applies_it():
 
 def test_the_page_offers_orcid_sign_in_and_sign_out():
     html = PAGE.read_text(encoding="utf-8")
-    for hook in ('href="/auth/orcid?next=/"', ">Sign in with ORCID<", 'id="signout"',
-                 '"/auth/signout"', "Sign-in with ORCID failed. Try again."):
+    for hook in (
+        'href="/auth/orcid?next=/"',
+        ">Sign in with ORCID<",
+        'id="signout"',
+        '"/auth/signout"',
+        "Sign-in with ORCID failed. Try again.",
+    ):
         assert hook in html
 
 
@@ -262,14 +302,22 @@ def test_the_page_counts_the_credits_left():
 
 def test_the_page_shows_who_is_signed_in():
     html = PAGE.read_text(encoding="utf-8")
-    for hook in ('id="who"', 'id="who-name"', 'class="orcid-icon"',
-                 '"https://orcid.org/" + me.orcid', "me.name || me.orcid"):
+    for hook in (
+        'id="who"',
+        'id="who-name"',
+        'class="orcid-icon"',
+        '"https://orcid.org/" + me.orcid',
+        "me.name || me.orcid",
+    ):
         assert hook in html
 
 
 def test_the_page_says_it_is_a_research_preview():
     html = PAGE.read_text(encoding="utf-8")
-    assert "This application is a research preview. Submitted questions are stored and processed by large language models (LLMs) for analysis." in html
+    assert (
+        "This application is a research preview. Submitted questions are stored and processed by large language models (LLMs) for analysis."
+        in html
+    )
     assert "Questions are sent to Anthropic, OpenAI and OpenRouter to be answered." not in html
     assert 'id="site-foot"' in html
 
@@ -288,17 +336,23 @@ def test_the_page_points_at_settings_only_when_there_are_settings():
 def test_the_page_reads_its_query_before_reset_clears_it():
     html = PAGE.read_text(encoding="utf-8")
     assert html.index("const landing = new URLSearchParams(location.search);") < html.index(
-        "\nreset();")
+        "\nreset();"
+    )
 
 
 def test_the_footer_links_are_flat_children():  # el() flattens one level; a link in a nested
-    html = PAGE.read_text(encoding="utf-8")       # array is printed as its href
+    html = PAGE.read_text(encoding="utf-8")  # array is printed as its href
     assert "me.footer_links.flatMap((l, i) =>" in html
 
 
 def test_settings_offer_a_jev_threshold_slider():
     html = PAGE.read_text(encoding="utf-8")
-    for hook in ('<input type="range" id="jev-threshold" min="0" max="1" step="0.01">',
-                 'id="jev-threshold-value"', "defaults.jev_threshold", "jev_threshold: jevThreshold()",
-                 "drops nothing", "jevThreshold:"):
+    for hook in (
+        '<input type="range" id="jev-threshold" min="0" max="1" step="0.01">',
+        'id="jev-threshold-value"',
+        "defaults.jev_threshold",
+        "jev_threshold: jevThreshold()",
+        "drops nothing",
+        "jevThreshold:",
+    ):
         assert hook in html

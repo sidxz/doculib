@@ -34,8 +34,13 @@ def world(tiny_corpus, monkeypatch):
     papers, db = tiny_corpus
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.jev")
-    w = {"db": db, "jev_calls": [], "status": 200, "fake": FakeClaude(answer),
-         "reply": jev_reply(0.01)}
+    w = {
+        "db": db,
+        "jev_calls": [],
+        "status": 200,
+        "fake": FakeClaude(answer),
+        "reply": jev_reply(0.01),
+    }
 
     def jev(request):
         w["jev_calls"].append(request)
@@ -44,8 +49,16 @@ def world(tiny_corpus, monkeypatch):
     http = httpx.Client(transport=httpx.MockTransport(jev))
 
     def run(edition="personal", fn=judge, **kw):
-        return fn(TEXT, edition, db=db, search_fn=lambda q, e, n, v: [HIT], http=http,
-                  call=w["fake"], root=papers, **kw)
+        return fn(
+            TEXT,
+            edition,
+            db=db,
+            search_fn=lambda q, e, n, v: [HIT],
+            http=http,
+            call=w["fake"],
+            root=papers,
+            **kw,
+        )
 
     w["run"] = run
     return w
@@ -74,12 +87,15 @@ def test_a_passage_jev_could_not_judge_is_kept(world):
 
 
 def test_a_refused_verdict_is_routed_from_jevs_answers(world):
-    parse_claim(world["db"], world["fake"], TEXT)        # the claim itself was answered
+    parse_claim(world["db"], world["fake"], TEXT)  # the claim itself was answered
     world["fake"] = FakeClaude(answer, refusal="bio")
     j = world["run"](drop=None)
     item = j.provisional[0]
     assert (item.decided_by, item.bucket, item.reason) == (
-        "jev", "near_misses", "condition not met or excluded")
+        "jev",
+        "near_misses",
+        "condition not met or excluded",
+    )
     assert j.counts["refused"] == 1 and item.provisional
 
 
@@ -131,13 +147,19 @@ def test_a_question_reports_what_it_cost(world):
     assert second["usd"] == 0 and second["usd_if_uncached"] == first["usd"]
     model = first["by_stage"]["judge"]["model"]
     assert first["by_stage"]["judge"]["served"] == {
-        model: {"usd": first["by_stage"]["judge"]["usd"], "calls": 1}}
+        model: {"usd": first["by_stage"]["judge"]["usd"], "calls": 1}
+    }
     assert first["by_stage"]["judge"]["cached_at"] is None
     oldest, newest = second["by_stage"]["judge"].pop("cached_at")  # the first ask's verdict
     assert oldest == newest
     assert second["by_stage"]["judge"] == {
-        "model": model, "usd": 0, "usd_if_uncached": first["by_stage"]["judge"]["usd"],
-        "calls": 0, "cached": 1, "served": {}}
+        "model": model,
+        "usd": 0,
+        "usd_if_uncached": first["by_stage"]["judge"]["usd"],
+        "calls": 0,
+        "cached": 1,
+        "served": {},
+    }
     assert (second["by_stage"]["jev"]["calls"], second["by_stage"]["jev"]["cached"]) == (0, 1)
 
 
@@ -155,7 +177,11 @@ def test_the_ask_counts_a_failed_verdict_in_its_cost(world):
     assert j.counts["claude_failed"] == 1
     judged = j.cost["by_stage"]["judge"]
     assert {k: judged[k] for k in ("usd", "usd_if_uncached", "calls", "cached")} == {
-        "usd": pytest.approx(0.00026), "usd_if_uncached": 0, "calls": 1, "cached": 0}
+        "usd": pytest.approx(0.00026),
+        "usd_if_uncached": 0,
+        "calls": 1,
+        "cached": 0,
+    }
     assert judged["served"] == {judged["model"]: {"usd": pytest.approx(0.00026), "calls": 1}}
     # claim (Opus), Jev, the verdict (luna: 100 in, 500 out)
     assert j.cost["usd"] == pytest.approx(0.0014 + 0.00004 + 0.00026)
@@ -167,21 +193,41 @@ def test_the_answer_says_whether_the_gate_was_validated(world):
 
 
 def _ranked_item(pid="P", weight=0.5, score=0.5, flagged=False, retracted=False):
-    return Item(passage_id=pid, paper={"is_retracted": retracted}, section="", kind="abstract",
-                lines=[1, 1], text=[], evidence=[], evidence_text=[], bucket="supports",
-                flagged=flagged, reason=None, provisional=False, decided_by="claude", jev=None,
-                verdict=None, score=score, weight=weight)
+    return Item(
+        passage_id=pid,
+        paper={"is_retracted": retracted},
+        section="",
+        kind="abstract",
+        lines=[1, 1],
+        text=[],
+        evidence=[],
+        evidence_text=[],
+        bucket="supports",
+        flagged=flagged,
+        reason=None,
+        provisional=False,
+        decided_by="claude",
+        jev=None,
+        verdict=None,
+        score=score,
+        weight=weight,
+    )
 
 
 def test_ranking_puts_retracted_last_then_flagged_then_weight():
-    want = [_ranked_item("a", 0.9), _ranked_item("b", 0.5, 0.9), _ranked_item("c", 0.5, 0.2),
-            _ranked_item("d", 1.0, flagged=True), _ranked_item("e", 0.0, retracted=True)]
+    want = [
+        _ranked_item("a", 0.9),
+        _ranked_item("b", 0.5, 0.9),
+        _ranked_item("c", 0.5, 0.2),
+        _ranked_item("d", 1.0, flagged=True),
+        _ranked_item("e", 0.0, retracted=True),
+    ]
     assert ranked([want[i] for i in (3, 0, 4, 2, 1)]) == want
     assert [i.passage_id for i in ranked([_ranked_item("y"), _ranked_item("x")])] == ["x", "y"]
 
 
 def test_an_item_nobody_could_judge_says_so(world):
-    parse_claim(world["db"], world["fake"], TEXT)        # the claim itself was answered
+    parse_claim(world["db"], world["fake"], TEXT)  # the claim itself was answered
     world["fake"], world["status"] = FakeClaude(answer, refusal="bio"), 503
     item = world["run"]().provisional[0]
     assert (item.decided_by, item.bucket) == ("none", "undecided")
@@ -194,7 +240,7 @@ def test_closing_the_events_keeps_every_verdict_already_asked(three_passages):
     def slow(p):  # the second verdict is still being asked when the events are closed
         if len(verdict_calls(fake)) == 2:
             in_flight.set()
-            time.sleep(0.2)                               # close() waits for it, so no Event
+            time.sleep(0.2)  # close() waits for it, so no Event
         return answer(p)
 
     fake = FakeClaude(slow)
@@ -208,19 +254,28 @@ def test_closing_the_events_keeps_every_verdict_already_asked(three_passages):
 
 @pytest.mark.parametrize("organism,flagged", [(None, False), (CLAIM.organism, True)])
 def test_an_unstated_organism_flags_claudes_item_only_when_the_claim_names_one(
-        world, organism, flagged):
+    world, organism, flagged
+):
     claim = CLAIM.model_copy(update={"organism": organism})
-    world["fake"] = FakeClaude(partial(answer, claim=claim,
-                                       verdict=VERDICT | {"organism_match": "not_stated"}))
+    world["fake"] = FakeClaude(
+        partial(answer, claim=claim, verdict=VERDICT | {"organism_match": "not_stated"})
+    )
     item = world["run"](drop=None).supports[0]
     assert (item.decided_by, item.flagged) == ("claude", flagged)
 
 
-@pytest.mark.parametrize("organism,same_organism,bucket,flagged", [
-    (None, "not_stated", "refutes", False), (CLAIM.organism, "not_stated", "refutes", True),
-    (None, "no", "refutes", False), (CLAIM.organism, "no", "near_misses", False)])
+@pytest.mark.parametrize(
+    "organism,same_organism,bucket,flagged",
+    [
+        (None, "not_stated", "refutes", False),
+        (CLAIM.organism, "not_stated", "refutes", True),
+        (None, "no", "refutes", False),
+        (CLAIM.organism, "no", "near_misses", False),
+    ],
+)
 def test_jevs_organism_answer_counts_only_when_the_claim_names_one(
-        world, organism, same_organism, bucket, flagged):
+    world, organism, same_organism, bucket, flagged
+):
     claim = CLAIM.model_copy(update={"organism": organism})
     parse_claim(world["db"], FakeClaude(partial(answer, claim=claim)), TEXT)
     world["fake"] = FakeClaude(answer, refusal="bio")
@@ -234,7 +289,9 @@ def test_jevs_organism_answer_counts_only_when_the_claim_names_one(
 
 FLAGGED = VERDICT | {"evidence_lines": [6], "condition_match": "not_stated"}
 REREAD = VERDICT | {"evidence_lines": [6], "context_lines": [8]}
-TALLY = dict.fromkeys(("cleared", "flipped", "still_flagged", "near_misses", "neutral", "failed"), 0)
+TALLY = dict.fromkeys(
+    ("cleared", "flipped", "still_flagged", "near_misses", "neutral", "failed"), 0
+)
 
 
 def _title(p):
@@ -255,13 +312,23 @@ def paper_world(full_corpus, monkeypatch):
 
     def reply(p):
         return {"Claim": CLAIM.model_dump_json(), "Verdict": json.dumps(FLAGGED)}.get(
-            _title(p), json.dumps(w["reread"]))
+            _title(p), json.dumps(w["reread"])
+        )
 
     w["fake"] = FakeClaude(reply)
 
     def run(fn=judge_events, call=None, **kw):
-        return fn(TEXT, "personal", db=db, search_fn=lambda q, e, n, v: [BODY_HIT],
-                  http=keeping_jev(), call=call or w["fake"], root=papers, drop=None, **kw)
+        return fn(
+            TEXT,
+            "personal",
+            db=db,
+            search_fn=lambda q, e, n, v: [BODY_HIT],
+            http=keeping_jev(),
+            call=call or w["fake"],
+            root=papers,
+            drop=None,
+            **kw,
+        )
 
     w["run"] = run
     return w
@@ -269,16 +336,30 @@ def paper_world(full_corpus, monkeypatch):
 
 def test_a_flagged_passage_is_reread_with_its_whole_paper(paper_world):
     events = list(paper_world["run"](reread=True))
-    assert [n for n, _ in events] == ["claim", "provisional", "verdict", "rereading", "reread",
-                                      "done"]
+    assert [n for n, _ in events] == [
+        "claim",
+        "provisional",
+        "verdict",
+        "rereading",
+        "reread",
+        "done",
+    ]
     assert events[3][1] == {"papers": 1, "passages": 1}
     first, item, j = events[2][1], events[4][1], events[5][1]
     assert first.flagged and (item.bucket, item.flagged) == ("supports", False)
     assert "[8] Extra methods." in rereads(paper_world["fake"])[0]["messages"][0]["content"]
     assert item.reread == {
-        "was": {"bucket": "supports", "flagged": True, "entity_match": "yes",
-                "organism_match": "yes", "condition_match": "not_stated", "note": "x"},
-        "context_lines": [8], "context_text": ["Extra methods."]}
+        "was": {
+            "bucket": "supports",
+            "flagged": True,
+            "entity_match": "yes",
+            "organism_match": "yes",
+            "condition_match": "not_stated",
+            "note": "x",
+        },
+        "context_lines": [8],
+        "context_text": ["Extra methods."],
+    }
     assert j.supports == [item]
     assert j.counts["reread"] == {"passages": 1, "papers": 1, **TALLY, "cleared": 1}
     assert j.cost["by_stage"]["reread"]["calls"] == 1 and "reread" in j.timing_ms
@@ -310,12 +391,15 @@ def test_a_refused_reread_keeps_the_first_verdict(paper_world):
     assert j.cost["by_stage"]["reread"]["calls"] == 1  # a refusal is still paid for
 
 
-@pytest.mark.parametrize("change,outcome,bucket", [
-    ({"label": "refutes"}, "flipped", "refutes"),
-    ({"condition_match": "no"}, "near_misses", "near_misses"),
-    ({"condition_match": "not_stated", "context_lines": []}, "still_flagged", "supports"),
-    ({"label": "neutral", "evidence_lines": [], "context_lines": []}, "neutral", "neutral"),
-])
+@pytest.mark.parametrize(
+    "change,outcome,bucket",
+    [
+        ({"label": "refutes"}, "flipped", "refutes"),
+        ({"condition_match": "no"}, "near_misses", "near_misses"),
+        ({"condition_match": "not_stated", "context_lines": []}, "still_flagged", "supports"),
+        ({"label": "neutral", "evidence_lines": [], "context_lines": []}, "neutral", "neutral"),
+    ],
+)
 def test_each_reread_outcome_is_tallied_apart(paper_world, change, outcome, bucket):
     paper_world["reread"] = REREAD | change
     j = paper_world["run"](fn=judge, reread=True)

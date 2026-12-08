@@ -65,6 +65,11 @@ def test_luna_has_a_price_and_an_effort():
 @pytest.mark.parametrize("model", ["gemini-3", "gpt-9"])  # no provider; no effort
 def test_a_setting_doculib_cannot_run_stops_the_import(tmp_path, model):
     env = os.environ | {"DOCULIB_ENV": str(tmp_path / "none"), "DOCULIB_JUDGE_MODEL": model}
-    r = subprocess.run([sys.executable, "-c", "import doculib.config"], check=False, env=env,
-                       capture_output=True, text=True)
+    r = subprocess.run(
+        [sys.executable, "-c", "import doculib.config"],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
     assert r.returncode == 1 and f"ValueError: DOCULIB_JUDGE_MODEL={model}" in r.stderr

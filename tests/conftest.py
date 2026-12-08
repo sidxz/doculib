@@ -44,11 +44,29 @@ from doculib.judge import judge_events
 from doculib.logs import configure
 from doculib.verdict import claude_iter
 
-REC = {"pmid": 111, "pmcid": None, "doi": None, "title": "A title.",
-       "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.", "journal": "J Test", "date": "2021-07-15",
-       "year": 2021, "authors": [], "pub_types": ["Journal Article"], "mesh": [], "is_book": False}
-HIT = {"passage_id": "PMID111:2-4", "score": 0.5, "paper_id": "PMID111", "first": 2, "last": 4,
-       "section": "Abstract", "kind": "abstract"}
+REC = {
+    "pmid": 111,
+    "pmcid": None,
+    "doi": None,
+    "title": "A title.",
+    "abstract": "BACKGROUND: One. Two.\nRESULTS: Three.",
+    "journal": "J Test",
+    "date": "2021-07-15",
+    "year": 2021,
+    "authors": [],
+    "pub_types": ["Journal Article"],
+    "mesh": [],
+    "is_book": False,
+}
+HIT = {
+    "passage_id": "PMID111:2-4",
+    "score": 0.5,
+    "paper_id": "PMID111",
+    "first": 2,
+    "last": 4,
+    "section": "Abstract",
+    "kind": "abstract",
+}
 
 
 _made: set[str] = set()  # the running test's databases
@@ -60,8 +78,10 @@ def _mongo_answers():
     try:
         client().admin.command("ping")
     except PyMongoError:
-        pytest.exit("doculib-mongo is not reachable at 127.0.0.1:27027; start it with"
-                    " scripts/compose.sh up -d doculib-mongo")
+        pytest.exit(
+            "doculib-mongo is not reachable at 127.0.0.1:27027; start it with"
+            " scripts/compose.sh up -d doculib-mongo"
+        )
     yield
     client().drop_database(MONGO_DB)
 
@@ -117,8 +137,15 @@ def tiny_corpus(tmp_path):
 
 # PMC999, full text from tests/fixtures/article.xml: 15 lines; lines 6-7 are a Results passage,
 # line 8 ("Extra methods.", Appendix A) lies outside it
-BODY_HIT = {"passage_id": "PMC999:6-7", "score": 0.5, "paper_id": "PMC999", "first": 6, "last": 7,
-            "section": "Results > MIC determination", "kind": "body"}
+BODY_HIT = {
+    "passage_id": "PMC999:6-7",
+    "score": 0.5,
+    "paper_id": "PMC999",
+    "first": 6,
+    "last": 7,
+    "section": "Results > MIC determination",
+    "kind": "body",
+}
 
 
 @pytest.fixture
@@ -126,9 +153,18 @@ def full_corpus(tmp_path):
     """(papers root, db) holding PMC999, a full-text paper."""
     papers, db = tmp_path / "papers", mongo_db(tmp_path)
     article = (Path(__file__).parent / "fixtures" / "article.xml").read_bytes()
-    build_paper(REC | {"pmid": 999, "pmcid": "PMC999"},
-                {"pmcid": "PMC999", "version": 1, "license_code": "CC BY", "is_manuscript": False,
-                 "is_retracted": False}, parse_jats(article), papers)
+    build_paper(
+        REC | {"pmid": 999, "pmcid": "PMC999"},
+        {
+            "pmcid": "PMC999",
+            "version": 1,
+            "license_code": "CC BY",
+            "is_manuscript": False,
+            "is_retracted": False,
+        },
+        parse_jats(article),
+        papers,
+    )
     rebuild(db, papers)
     return papers, db
 
@@ -139,11 +175,20 @@ CLAIM = Claim(
     entities=[Entity(name="DnaN", synonyms=["dnaN", "Rv0002", "beta clamp", "sliding clamp"])],
     organism="Mycobacterium tuberculosis",
     conditions=["non-replicating assay"],
-    exclusions=["caseum or a caseum surrogate"])
-VERDICT = {"label": "supports", "evidence_lines": [3], "entity_match": "yes",
-           "organism_match": "yes", "condition_match": "yes", "passage_entity": "DnaN",
-           "passage_organism": "M. tuberculosis", "evidence_kind": "own_data",
-           "strength": "strong", "note": "x"}
+    exclusions=["caseum or a caseum surrogate"],
+)
+VERDICT = {
+    "label": "supports",
+    "evidence_lines": [3],
+    "entity_match": "yes",
+    "organism_match": "yes",
+    "condition_match": "yes",
+    "passage_entity": "DnaN",
+    "passage_organism": "M. tuberculosis",
+    "evidence_kind": "own_data",
+    "strength": "strong",
+    "note": "x",
+}
 
 
 class FakeClaude:
@@ -155,10 +200,13 @@ class FakeClaude:
 
     def __call__(self, p):
         self.calls.append(p)
-        return self.answer(p), {"input_tokens": 100, "output_tokens": 50,
-                                "served_by": self.served or p["model"],
-                                "stop_reason": "refusal" if self.refusal else "end_turn",
-                                "refusal": self.refusal}
+        return self.answer(p), {
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "served_by": self.served or p["model"],
+            "stop_reason": "refusal" if self.refusal else "end_turn",
+            "refusal": self.refusal,
+        }
 
 
 def _schema(p: dict) -> str:
@@ -183,8 +231,9 @@ def jev_reply(relevant: float) -> dict:
 
 def keeping_jev() -> httpx.Client:
     """A Jev that finds every passage relevant (0.9), so the gate drops nothing."""
-    return httpx.Client(transport=httpx.MockTransport(
-        lambda r: httpx.Response(200, json=jev_reply(0.9))))
+    return httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=jev_reply(0.9)))
+    )
 
 
 @pytest.fixture
@@ -194,8 +243,16 @@ def claims_app(tiny_corpus, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     def make(**kw):
-        return create_app(**{"search_fn": lambda q, e, n, v: [HIT], "db": db, "root": papers,
-                             "call": FakeClaude(answer), "http": keeping_jev()} | kw)
+        return create_app(
+            **{
+                "search_fn": lambda q, e, n, v: [HIT],
+                "db": db,
+                "root": papers,
+                "call": FakeClaude(answer),
+                "http": keeping_jev(),
+            }
+            | kw
+        )
 
     return make
 
@@ -209,8 +266,14 @@ def three_passages(tmp_path, monkeypatch):
     monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
 
     def events(call):
-        return judge_events("Is DnaN a target?", "personal", db=db,
-                            search_fn=lambda q, e, n, v: hits_on(111, 222, 333), http=keeping_jev(),
-                            call=call, root=papers)
+        return judge_events(
+            "Is DnaN a target?",
+            "personal",
+            db=db,
+            search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
+            http=keeping_jev(),
+            call=call,
+            root=papers,
+        )
 
     return papers, db, events

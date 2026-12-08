@@ -14,8 +14,12 @@ from doculib.logs import configure
 
 DEFAULT_URL = "http://127.0.0.1:8100"
 DROPPED = "the connection dropped before the answer was complete"
-LISTS = {"supports": "Supporting", "refutes": "Refuting", "near_misses": "Near misses",
-         "provisional": "Unjudged"}
+LISTS = {
+    "supports": "Supporting",
+    "refutes": "Refuting",
+    "near_misses": "Near misses",
+    "provisional": "Unjudged",
+}
 SIDES = ("supports", "refutes", "near_misses")  # the summary's sources, in the page's order
 MAX_SOURCES = 40
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # Unicode's Cc, less tab and newline
@@ -104,8 +108,12 @@ def events(client: httpx.Client, path: str, body: dict) -> Iterator[dict]:
 
 def ask(client: httpx.Client, a: argparse.Namespace, include_context: bool) -> dict:
     """The support stream's answer; how far it has got goes to stderr."""
-    body = {"claim": a.claim, "edition": a.edition, "limit": a.limit,
-            "include_context": include_context}
+    body = {
+        "claim": a.claim,
+        "edition": a.edition,
+        "limit": a.limit,
+        "include_context": include_context,
+    }
     tty, judged, to_judge = sys.stderr.isatty(), 0, 0
     try:
         for ev in events(client, "/claims/support/stream", body):
@@ -113,8 +121,10 @@ def ask(client: httpx.Client, a: argparse.Namespace, include_context: bool) -> d
                 say(f"typed: {ev['typed_claim']['claim']}")
             elif ev["event"] == "provisional":
                 to_judge = ev["to_judge"]
-                say(f"{ev['retrieved']} retrieved, {ev['dropped']} dropped by the gate,"
-                    f" {to_judge} to judge")
+                say(
+                    f"{ev['retrieved']} retrieved, {ev['dropped']} dropped by the gate,"
+                    f" {to_judge} to judge"
+                )
             elif ev["event"] == "verdict":
                 judged += 1
                 if tty:
@@ -137,23 +147,37 @@ def sentences(item: dict) -> list[str]:
 def item_lines(item: dict) -> list[str]:
     p = item["paper"]
     tags = joined(p["design"], item["evidence_kind"], item["strength"], sep=", ")
-    head = joined("-", p["id"], p["year"] and f"({p['year']})", tags and f"[{tags}]", p["title"],
-                  item["flagged"] and "[flagged]", p["is_retracted"] and "[RETRACTED]")
-    return [head, *(f"    > {s}" for s in sentences(item)),
-            *([f"    Near miss: {item['reason']}"] if item["reason"] else [])]
+    head = joined(
+        "-",
+        p["id"],
+        p["year"] and f"({p['year']})",
+        tags and f"[{tags}]",
+        p["title"],
+        item["flagged"] and "[flagged]",
+        p["is_retracted"] and "[RETRACTED]",
+    )
+    return [
+        head,
+        *(f"    > {s}" for s in sentences(item)),
+        *([f"    Near miss: {item['reason']}"] if item["reason"] else []),
+    ]
 
 
 def foot(answer: dict) -> list[str]:
     """The cost and timing line, and the gate notice when it applies, worded as on the page."""
     c, t, cost, g = answer["counts"], answer["timing_ms"], answer["cost"], answer["gate"]
-    line = (f"this ask {usd(cost['usd'])} · {usd(cost['usd_if_uncached'])} with nothing cached"
-            f" · {t['total'] / 1000:.1f} s · {c['retrieved']} retrieved, {c['dropped']} dropped,"
-            f" {c['neutral']} neutral, {c['refused']} refused"
-            f" · judged by {answer['model_version']}")
+    line = (
+        f"this ask {usd(cost['usd'])} · {usd(cost['usd_if_uncached'])} with nothing cached"
+        f" · {t['total'] / 1000:.1f} s · {c['retrieved']} retrieved, {c['dropped']} dropped,"
+        f" {c['neutral']} neutral, {c['refused']} refused"
+        f" · judged by {answer['model_version']}"
+    )
     if not (g and g["validated"] is False and g["dropped"] > 0):
         return [line]
-    notice = (f"{plural(g['dropped'], 'passage was', 'passages were')} dropped by the Jev gate at"
-              f" {g['threshold']}. That threshold has not been hand-checked yet.")
+    notice = (
+        f"{plural(g['dropped'], 'passage was', 'passages were')} dropped by the Jev gate at"
+        f" {g['threshold']}. That threshold has not been hand-checked yet."
+    )
     return [line, notice]
 
 
@@ -182,13 +206,19 @@ def source(n: int, side: str, item: dict) -> dict:
     """One numbered source, cut to the lengths /claims/summarize accepts, as the page builds it."""
     p, authors = item["paper"], item["paper"]["authors"] or []
     first_author = (f"{authors[0]} et al." if len(authors) > 1 else authors[0]) if authors else None
-    return {"n": n, "side": side,
-            "text": cut(item["evidence"] or " ".join(item["context"] or []), 4000),
-            "title": cut(p["title"], 1000), "authors": cut(first_author, 1000),
-            "journal": cut(p["journal"], 300), "year": p["year"],
-            "design": cut(p["design"], 300), "evidence_kind": cut(item["evidence_kind"], 300),
-            "reason": cut(item["reason"], 1000) if side == "near_misses" else None,
-            "retracted": p["is_retracted"] is True}
+    return {
+        "n": n,
+        "side": side,
+        "text": cut(item["evidence"] or " ".join(item["context"] or []), 4000),
+        "title": cut(p["title"], 1000),
+        "authors": cut(first_author, 1000),
+        "journal": cut(p["journal"], 300),
+        "year": p["year"],
+        "design": cut(p["design"], 300),
+        "evidence_kind": cut(item["evidence_kind"], 300),
+        "reason": cut(item["reason"], 1000) if side == "near_misses" else None,
+        "retracted": p["is_retracted"] is True,
+    }
 
 
 def sources(answer: dict) -> list[tuple[dict, dict]]:
@@ -205,7 +235,7 @@ def sources(answer: dict) -> list[tuple[dict, dict]]:
         for s in SIDES:
             if take[s] < len(papers[s]) and sum(take.values()) < MAX_SOURCES:
                 take[s] += 1
-    numbered = [(side, item) for side in SIDES for item in papers[side][:take[side]]]
+    numbered = [(side, item) for side in SIDES for item in papers[side][: take[side]]]
     pairs = [(source(n, side, item), item) for n, (side, item) in enumerate(numbered, 1)]
     return [(s, item) for s, item in pairs if s["text"]]
 
@@ -215,8 +245,11 @@ def summarize(a: argparse.Namespace, client: httpx.Client) -> None:
     pairs = sources(answer)
     if not pairs:
         raise Failed("no passage supports, refutes or nearly meets the claim; nothing to summarize")
-    body = {"claim": answer["claim"], "sources": [s for s, _ in pairs],
-            "found": {side: answer["counts"][side] for side in SIDES}}
+    body = {
+        "claim": answer["claim"],
+        "sources": [s for s, _ in pairs],
+        "found": {side: answer["counts"][side] for side in SIDES},
+    }
     wrote = False
     try:
         for ev in events(client, "/claims/summarize", body):
@@ -231,8 +264,17 @@ def summarize(a: argparse.Namespace, client: httpx.Client) -> None:
     print()  # ev is now `done`: events ends there or raises
     for s, item in pairs:
         p = item["paper"]
-        print(clean(joined(f"[{s['n']}]", p["id"], p["year"] and f"({p['year']})", p["title"],
-                           p["is_retracted"] and "[RETRACTED]")))
+        print(
+            clean(
+                joined(
+                    f"[{s['n']}]",
+                    p["id"],
+                    p["year"] and f"({p['year']})",
+                    p["title"],
+                    p["is_retracted"] and "[RETRACTED]",
+                )
+            )
+        )
     print(f"\nevidence {usd(answer['cost']['usd'])} · summary {usd(ev['cost_usd'])}")
 
 
@@ -242,8 +284,17 @@ def search(a: argparse.Namespace, client: httpx.Client) -> None:
         print(json.dumps(body))
         return
     for h in body["results"]:
-        print(clean(joined(f"{h['score']:.3f}", h["passage_id"], h["section"],
-                           h["paper"]["title"], sep="  ")))
+        print(
+            clean(
+                joined(
+                    f"{h['score']:.3f}",
+                    h["passage_id"],
+                    h["section"],
+                    h["paper"]["title"],
+                    sep="  ",
+                )
+            )
+        )
         if h["text"]:
             print(clean(f"    {h['text'][0]}"))
 
@@ -254,9 +305,15 @@ def paper(a: argparse.Namespace, client: httpx.Client) -> None:
         print(json.dumps(body))
         return
     m = body["meta"]
-    facts = joined(m["journal"], m["year"], m["design"],
-                   m["citations"] is not None and plural(m["citations"], "citation", "citations"),
-                   m["doi"] and f"doi:{m['doi']}", m["is_retracted"] and "RETRACTED", sep=" · ")
+    facts = joined(
+        m["journal"],
+        m["year"],
+        m["design"],
+        m["citations"] is not None and plural(m["citations"], "citation", "citations"),
+        m["doi"] and f"doi:{m['doi']}",
+        m["is_retracted"] and "RETRACTED",
+        sep=" · ",
+    )
     lines = [joined(m["id"], m["title"], sep="  "), facts, ""]
     lines += [f"{n:>5}  {line}" for n, line in enumerate(body["lines"], 1)]
     print(clean("\n".join(lines)))
@@ -265,14 +322,17 @@ def paper(a: argparse.Namespace, client: httpx.Client) -> None:
 def serve(a: argparse.Namespace, client: None) -> None:
     import uvicorn  # only here: every other command must start without loading the server
 
-    uvicorn.run("doculib.api:app", host=a.host, port=a.port, log_config=None,
-                access_log=False)  # its line quotes the query string
+    uvicorn.run(
+        "doculib.api:app", host=a.host, port=a.port, log_config=None, access_log=False
+    )  # its line quotes the query string
 
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="doculib", description="Passages in the tuberculosis literature that support or"
-        " refute a claim, from a doculib server.")
+        prog="doculib",
+        description="Passages in the tuberculosis literature that support or"
+        " refute a claim, from a doculib server.",
+    )
     ap.add_argument("--url", help=f"the server (default: $DOCULIB_URL, else {DEFAULT_URL})")
     sub = ap.add_subparsers(dest="command", required=True)
     edition = {"choices": ("personal", "public"), "default": "personal"}
@@ -295,8 +355,12 @@ def parser() -> argparse.ArgumentParser:
     p = command("summarize", summarize, "A cited summary of a claim's evidence.")
     p.add_argument("claim")
     p.add_argument("--edition", **edition)
-    p.add_argument("--limit", type=int, default=200,  # the page's: the same sources, one cached summary
-                   help="the most items per list (default 200, as the page asks)")
+    p.add_argument(
+        "--limit",
+        type=int,
+        default=200,  # the page's: the same sources, one cached summary
+        help="the most items per list (default 200, as the page asks)",
+    )
     p = command("search", search, "Passages that match a query.")
     p.add_argument("query")
     p.add_argument("--edition", **edition)

@@ -15,8 +15,10 @@ from doculib.claims import (
 from doculib.decisions import get, put
 from doculib.llm import cost, read_message
 
-TEXT = ("Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay"
-        " (other than caseum)?")
+TEXT = (
+    "Has an inhibitor of DnaN shown activity against mTB in a non-replicating assay"
+    " (other than caseum)?"
+)
 
 
 def test_the_opus_claim_prompt_sha_is_unchanged():
@@ -58,8 +60,10 @@ def test_a_refused_claim_is_not_cached(tmp_path):
         parse_claim(db, refuser, "Is DnaN essential?")
     assert db.decisions.count_documents({}) == 0
     assert [c["outcome"] for c in db.calls.find()] == ["refused"]
-    assert parse_claim(db, FakeClaude(lambda p: CLAIM.model_dump_json()),
-                       "Is DnaN essential?") == CLAIM
+    assert (
+        parse_claim(db, FakeClaude(lambda p: CLAIM.model_dump_json()), "Is DnaN essential?")
+        == CLAIM
+    )
 
 
 def test_a_stored_refusal_is_asked_again(tmp_path):
@@ -76,15 +80,23 @@ def test_a_claim_typing_call_is_recorded(tmp_path):
     parse_claim(db, FakeClaude(lambda p: CLAIM.model_dump_json()), "Is DnaN essential?")
     with pytest.raises(ClaimError, match="refused"):
         parse_claim(db, FakeClaude(lambda p: None, refusal="bio"), "Is BioA essential?")
-    cut = {"input_tokens": 1000, "output_tokens": 500, "served_by": "claude-opus-5-5",
-           "stop_reason": "max_tokens", "refusal": None}
+    cut = {
+        "input_tokens": 1000,
+        "output_tokens": 500,
+        "served_by": "claude-opus-5-5",
+        "stop_reason": "max_tokens",
+        "refusal": None,
+    }
     with pytest.raises(ClaimError, match="max_tokens"):
         parse_claim(db, lambda p: (None, cut), "Is DnaE1 essential?")
     with pytest.raises(ClaimError, match="malformed"):
         parse_claim(db, FakeClaude(lambda p: '{"claim": "x"}'), "Is BioB essential?")
     assert [(c["stage"], c["outcome"], c["cost_usd"]) for c in db.calls.find().sort("_id")] == [
-        ("claim", "answer", pytest.approx(0.0014)), ("claim", "refused", pytest.approx(0.0014)),
-        ("claim", "cut_off", pytest.approx(0.014)), ("claim", "malformed", pytest.approx(0.0014))]
+        ("claim", "answer", pytest.approx(0.0014)),
+        ("claim", "refused", pytest.approx(0.0014)),
+        ("claim", "cut_off", pytest.approx(0.014)),
+        ("claim", "malformed", pytest.approx(0.0014)),
+    ]
 
 
 def test_search_query_adds_each_synonym_once():
@@ -93,8 +105,13 @@ def test_search_query_adds_each_synonym_once():
 
 
 def _msg(stop_reason, content, stop_details=None, **usage):
-    return NS(stop_reason=stop_reason, content=content, stop_details=stop_details,
-              model="claude-opus-5-5", usage=NS(input_tokens=10, output_tokens=5, **usage))
+    return NS(
+        stop_reason=stop_reason,
+        content=content,
+        stop_details=stop_details,
+        model="claude-opus-5-5",
+        usage=NS(input_tokens=10, output_tokens=5, **usage),
+    )
 
 
 def test_read_message_reads_refusals_and_the_text_after_a_fallback():
@@ -103,23 +120,33 @@ def test_read_message_reads_refusals_and_the_text_after_a_fallback():
     t, info = read_message(_msg("refusal", [], NS(category="bio", explanation="x")))
     assert t is None and info["refusal"] == "bio"
     assert read_message(_msg("refusal", [], None))[1]["refusal"] == "unknown"
-    assert read_message(_msg("max_tokens", [text('{"a"')])) == (None, read_message(
-        _msg("max_tokens", [text('{"a"')]))[1])
+    assert read_message(_msg("max_tokens", [text('{"a"')])) == (
+        None,
+        read_message(_msg("max_tokens", [text('{"a"')]))[1],
+    )
     rescued = _msg("end_turn", [text('{"part'), NS(type="fallback"), text('{"b": 2}')])
     assert read_message(rescued)[0] == '{"b": 2}'
 
 
 def test_read_message_lists_each_attempt_of_a_fallback():
-    tries = [NS(type="message", model="claude-opus-5-5", input_tokens=2000, output_tokens=0),
-             NS(type="message", model="claude-opus-5", input_tokens=2000, output_tokens=200)]
+    tries = [
+        NS(type="message", model="claude-opus-5-5", input_tokens=2000, output_tokens=0),
+        NS(type="message", model="claude-opus-5", input_tokens=2000, output_tokens=200),
+    ]
     assert read_message(_msg("end_turn", [], iterations=tries))[1]["attempts"] == [
-        ("claude-opus-5-5", 2000, 0), ("claude-opus-5", 2000, 200)]
+        ("claude-opus-5-5", 2000, 0),
+        ("claude-opus-5", 2000, 200),
+    ]
     assert read_message(_msg("end_turn", []))[1]["attempts"] == []
 
 
 def test_a_fallback_reply_is_priced_per_attempt():
-    info = {"input_tokens": 2000, "output_tokens": 200, "served_by": "claude-opus-5",
-            "attempts": [("claude-opus-5-5", 2000, 0), ("claude-opus-5", 2000, 200)]}
+    info = {
+        "input_tokens": 2000,
+        "output_tokens": 200,
+        "served_by": "claude-opus-5",
+        "attempts": [("claude-opus-5-5", 2000, 0), ("claude-opus-5", 2000, 200)],
+    }
     assert cost("claude-opus-5-5", info) == pytest.approx(0.008 + 0.010 + 0.005)
     assert cost("claude-opus-5-5", info, batch=True) == pytest.approx(0.0115)
     plain = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-opus-5-5"}
@@ -135,7 +162,9 @@ def test_a_rescue_by_opus_4_8_is_priced_as_opus_4_8():
 def test_an_unpriced_model_costs_the_dearest_row_and_is_warned_of_once(caplog):
     info = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-unpriced-test"}
     dearest = 0.012  # gpt-6.2-astra's $8 / $40 per 1M
-    assert cost("claude-haiku-5-5", info) == cost("claude-haiku-5-5", info) == pytest.approx(dearest)
+    assert (
+        cost("claude-haiku-5-5", info) == cost("claude-haiku-5-5", info) == pytest.approx(dearest)
+    )
     warned = [r for r in caplog.records if r.name == "doculib.llm" and r.levelname == "WARNING"]
     assert len(warned) == 1 and "claude-unpriced-test" in warned[0].getMessage()
 

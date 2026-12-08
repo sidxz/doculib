@@ -80,12 +80,17 @@ def test_jev_calls_are_recorded(setup):
     jev_all(db, serve(reply)[0], CLAIM, cands)
     reply["answers"]["relevant"] = {"type": "refusal"}  # paid for, though it decides nothing
     jev_all(db, serve(reply)[0], CLAIM, [replace(cands[0], sha="changed")])
-    jev_all(db, serve({"error": "busy"}, status=503)[0], CLAIM,
-            [replace(cands[0], sha="down")], tries=1)  # no reply, no usage: nothing to record
+    jev_all(
+        db, serve({"error": "busy"}, status=503)[0], CLAIM, [replace(cands[0], sha="down")], tries=1
+    )  # no reply, no usage: nothing to record
     served = ("typesafe/jev-1.13-20260917", 900, 200, 0.00004)
-    assert [tuple(c[k] for k in ("stage", "served_by", "input_tokens", "output_tokens",
-                                 "cost_usd", "outcome")) for c in db.calls.find().sort("_id")] == [
-        ("jev", *served, "answer"), ("jev", *served, "malformed")]
+    assert [
+        tuple(
+            c[k]
+            for k in ("stage", "served_by", "input_tokens", "output_tokens", "cost_usd", "outcome")
+        )
+        for c in db.calls.find().sort("_id")
+    ] == [("jev", *served, "answer"), ("jev", *served, "malformed")]
 
 
 def test_a_missing_key_fails_before_any_call(setup, monkeypatch):
@@ -110,8 +115,9 @@ def test_one_bad_passage_does_not_discard_the_others_answers(setup, monkeypatch)
     good = cands[0]
     bad = replace(good, passage_id="PMID111:9-9", sha="other")
     http, _ = serve(json.loads(FIXTURE.read_text()))
-    monkeypatch.setattr("doculib.jev.state_text",
-                        lambda claim, c: 1 / 0 if c.passage_id.endswith("9-9") else "s")
+    monkeypatch.setattr(
+        "doculib.jev.state_text", lambda claim, c: 1 / 0 if c.passage_id.endswith("9-9") else "s"
+    )
     out = jev_all(db, http, CLAIM, [good, bad], workers=2)
     assert out[bad.passage_id] is None and out[good.passage_id] is not None
     assert db.decisions.count_documents({}) == 1

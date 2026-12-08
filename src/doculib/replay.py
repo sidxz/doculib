@@ -19,8 +19,16 @@ from doculib.logs import configure
 from doculib.retrieve import Search, real_search
 
 VOLATILE = ("id", "timing_ms", "cost", "gate")
-ITEM_KEYS = ("passage_id", "bucket", "evidence_lines", "flagged", "reason", "provisional",
-             "decided_by", "strength")
+ITEM_KEYS = (
+    "passage_id",
+    "bucket",
+    "evidence_lines",
+    "flagged",
+    "reason",
+    "provisional",
+    "decided_by",
+    "strength",
+)
 PAPER_KEYS = ("id", "title", "design", "citations", "is_retracted")
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
 
@@ -37,9 +45,10 @@ def stored_texts(db: Db) -> list[tuple[str, str]]:
     """(text, claim model) of each claim answer stored under today's prompt, oldest first; an
     answer under an older prompt would be typed again by today's code, so it cannot be replayed."""
     out: dict[tuple[str, str], None] = {}
-    for d in db.decisions.find({"stage": "claim", "response.text": {"$ne": None}},
-                               {"model": 1, "prompt_sha": 1, "response.text": 1}
-                               ).sort([("created_at", 1), ("_id", 1)]):
+    for d in db.decisions.find(
+        {"stage": "claim", "response.text": {"$ne": None}},
+        {"model": 1, "prompt_sha": 1, "response.text": 1},
+    ).sort([("created_at", 1), ("_id", 1)]):
         try:
             if d["prompt_sha"] == claim_prompt_sha(d["model"]):
                 out[(d["response"]["text"], d["model"])] = None
@@ -53,13 +62,16 @@ def normalize(body: dict) -> dict:
     store must reproduce."""
     out = {k: v for k, v in body.items() if k not in VOLATILE}
     for name in LISTS:
-        out[name] = [{**{k: i[k] for k in ITEM_KEYS},
-                      "paper": {k: i["paper"][k] for k in PAPER_KEYS}} for i in body[name]]
+        out[name] = [
+            {**{k: i[k] for k in ITEM_KEYS}, "paper": {k: i["paper"][k] for k in PAPER_KEYS}}
+            for i in body[name]
+        ]
     return out
 
 
-def capture(texts: list[tuple[str, str]], *, db: Db, search_fn: Search, root: Path,
-            out: Path) -> int:
+def capture(
+    texts: list[tuple[str, str]], *, db: Db, search_fn: Search, root: Path, out: Path
+) -> int:
     """Write (truncating `out`) one JSON line per (text, claim model, judge model, reread) of
     `texts`, a list of (text, claim model); returns the lines."""
     n = 0
@@ -67,24 +79,43 @@ def capture(texts: list[tuple[str, str]], *, db: Db, search_fn: Search, root: Pa
         for text, cm in texts:
             hit = get(db, claim_key(text, cm))
             claim = Claim.model_validate(hit["response"]["claim"]) if hit else None
-            judges = sorted(db.decisions.distinct(
-                "model", {"stage": "claude", "claim_sha": claim_sha(claim)})) if claim else []
+            judges = (
+                sorted(
+                    db.decisions.distinct(
+                        "model", {"stage": "claude", "claim_sha": claim_sha(claim)}
+                    )
+                )
+                if claim
+                else []
+            )
             for jm in judges or [JUDGE_MODEL]:
-                for rr in ((False, True) if claim else (False,)):
+                for rr in (False, True) if claim else (False,):
                     line = {"text": text, "claim_model": cm, "judge_model": jm, "reread": rr}
                     try:
                         if claim is None:
                             raise LookupError("claim not stored")
                         with closing(_blocked_http()) as http:
-                            j = judge(text, "personal", db=db, search_fn=search_fn, http=http,
-                                      call=_blocked, model=jm, claim_model=cm, reread=rr,
-                                      root=root, viewer=USER)  # as the server asks
-                        req = SupportRequest(claim=text, claim_model=cm, judge_model=jm,
-                                             reread_flagged=rr)
+                            j = judge(
+                                text,
+                                "personal",
+                                db=db,
+                                search_fn=search_fn,
+                                http=http,
+                                call=_blocked,
+                                model=jm,
+                                claim_model=cm,
+                                reread=rr,
+                                root=root,
+                                viewer=USER,
+                            )  # as the server asks
+                        req = SupportRequest(
+                            claim=text, claim_model=cm, judge_model=jm, reread_flagged=rr
+                        )
                         line["answer"] = normalize(support_body(j, req, root))
                     except Exception as e:  # noqa: BLE001 - one claim's failure must not stop the run
-                        line["error"] = str(e) if isinstance(e, LookupError) else \
-                            f"{type(e).__name__}: {e}"
+                        line["error"] = (
+                            str(e) if isinstance(e, LookupError) else f"{type(e).__name__}: {e}"
+                        )
                     f.write(json.dumps(line) + "\n")
                     n += 1
     return n
@@ -101,6 +132,7 @@ def _load(path: Path) -> dict[tuple, dict]:
 
 def _mapped(line: dict, id_map: dict[str, str]) -> dict:
     """The answer with every passage and paper id of the first run renamed through `id_map`."""
+
     def pid(x: str) -> str:
         head, sep, tail = x.partition(":")
         return id_map.get(x) or id_map.get(head, head) + sep + tail
@@ -147,8 +179,10 @@ def diff(before: Path, after: Path, id_map: dict[str, str]) -> str:
             by = {i["passage_id"]: i for i in x.get(name, [])}
             for i in y.get(name, []):
                 if i["passage_id"] in by and by[i["passage_id"]] != i:
-                    out.append(f"  - {name}: {i['passage_id']} differs in "
-                               + ", ".join(f for f in i if by[i["passage_id"]][f] != i[f]))
+                    out.append(
+                        f"  - {name}: {i['passage_id']} differs in "
+                        + ", ".join(f for f in i if by[i["passage_id"]][f] != i[f])
+                    )
         rest = [f for f in x.keys() | y.keys() if f not in LISTS and x.get(f) != y.get(f)]
         if rest:
             out.append(f"  - other fields differ: {', '.join(sorted(rest))}")

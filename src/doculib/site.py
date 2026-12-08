@@ -13,8 +13,12 @@ from doculib.db import Db
 
 DAY = timedelta(hours=24)  # "a day" is the last 24 hours, not a calendar day
 ORCID_ID = re.compile(r"[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]")
-_SIGNIN = ("DOCULIB_SECRET", "DOCULIB_ORCID_CLIENT_ID", "DOCULIB_ORCID_CLIENT_SECRET",
-           "DOCULIB_PUBLIC_URL")
+_SIGNIN = (
+    "DOCULIB_SECRET",
+    "DOCULIB_ORCID_CLIENT_ID",
+    "DOCULIB_ORCID_CLIENT_SECRET",
+    "DOCULIB_PUBLIC_URL",
+)
 
 
 @dataclass(frozen=True)
@@ -43,14 +47,18 @@ class Site:
     def from_settings(cls) -> "Site":
         """The site the settings describe; a malformed value is a ValueError naming its setting,
         so the server stops at start rather than run a site nobody asked for."""
-        site = cls(settings=_flag("DOCULIB_SETTINGS"), add_paper=_flag("DOCULIB_ADD_PAPER"),
-                   review=_flag("DOCULIB_REVIEW"), signin=_signin(),
-                   ask_per_day=_count("DOCULIB_ASK_PER_DAY", cls.ask_per_day),
-                   collaborator_per_day=_count("DOCULIB_COLLABORATOR_PER_DAY",
-                                               cls.collaborator_per_day),
-                   open_per_day_total=_count("DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
-                   collaborators=_collaborators(), footer_links=_footer_links(),
-                   analytics=_analytics())
+        site = cls(
+            settings=_flag("DOCULIB_SETTINGS"),
+            add_paper=_flag("DOCULIB_ADD_PAPER"),
+            review=_flag("DOCULIB_REVIEW"),
+            signin=_signin(),
+            ask_per_day=_count("DOCULIB_ASK_PER_DAY", cls.ask_per_day),
+            collaborator_per_day=_count("DOCULIB_COLLABORATOR_PER_DAY", cls.collaborator_per_day),
+            open_per_day_total=_count("DOCULIB_OPEN_PER_DAY_TOTAL", cls.open_per_day_total),
+            collaborators=_collaborators(),
+            footer_links=_footer_links(),
+            analytics=_analytics(),
+        )
         if site.signin and site.review:  # it reads the browser's text and no allowance counts it
             raise ValueError("DOCULIB_REVIEW must be off when ORCID sign-in is on")
         return site
@@ -75,13 +83,17 @@ def allowance(db: Db, site: Site, viewer: str, now: datetime | None = None) -> A
     now = now or datetime.now(UTC)
     limits = [("own", {"viewer": viewer}, per_day(site, viewer))]
     if viewer not in site.collaborators:
-        limits.append(("open", {"viewer": {"$nin": sorted(site.collaborators)}},
-                       site.open_per_day_total))
+        limits.append(
+            ("open", {"viewer": {"$nin": sorted(site.collaborators)}}, site.open_per_day_total)
+        )
     left, refused = [], []
     for name, query, most in limits:
-        starts = [r["started_at"] for r in db.runs.find(
-            query | {"started_at": {"$gte": (now - DAY).isoformat()}},
-            {"started_at": 1}).sort("started_at", 1)]
+        starts = [
+            r["started_at"]
+            for r in db.runs.find(
+                query | {"started_at": {"$gte": (now - DAY).isoformat()}}, {"started_at": 1}
+            ).sort("started_at", 1)
+        ]
         left.append(most - len(starts))
         if len(starts) >= most:  # one opens when enough of the oldest leave the window
             opens = datetime.fromisoformat(starts[len(starts) - most]) + DAY
@@ -92,7 +104,7 @@ def allowance(db: Db, site: Site, viewer: str, now: datetime | None = None) -> A
 
 
 def wait_text(seconds: float) -> str:
-    """"3 h 5 min", or "5 min" under an hour; minutes rounded up, at least 1."""
+    """ "3 h 5 min", or "5 min" under an hour; minutes rounded up, at least 1."""
     hours, minutes = divmod(max(1, math.ceil(seconds / 60)), 60)
     return f"{hours} h {minutes} min" if hours else f"{minutes} min"
 
@@ -123,11 +135,16 @@ def _signin() -> SignIn | None:
     if not any(values.values()):
         return None
     if missing := [name for name, v in values.items() if not v]:
-        raise ValueError(f"ORCID sign-in needs all of {', '.join(_SIGNIN)}; "
-                         f"{', '.join(missing)} not set")
-    return SignIn(values["DOCULIB_SECRET"], values["DOCULIB_ORCID_CLIENT_ID"],
-                  values["DOCULIB_ORCID_CLIENT_SECRET"], values["DOCULIB_PUBLIC_URL"].rstrip("/"),
-                  orcid_base=(_get("DOCULIB_ORCID_BASE") or SignIn.orcid_base).rstrip("/"))
+        raise ValueError(
+            f"ORCID sign-in needs all of {', '.join(_SIGNIN)}; {', '.join(missing)} not set"
+        )
+    return SignIn(
+        values["DOCULIB_SECRET"],
+        values["DOCULIB_ORCID_CLIENT_ID"],
+        values["DOCULIB_ORCID_CLIENT_SECRET"],
+        values["DOCULIB_PUBLIC_URL"].rstrip("/"),
+        orcid_base=(_get("DOCULIB_ORCID_BASE") or SignIn.orcid_base).rstrip("/"),
+    )
 
 
 def _is_orcid(x: str) -> bool:
@@ -145,8 +162,10 @@ def _is_orcid(x: str) -> bool:
 def _collaborators() -> frozenset[str]:
     ids = [x.strip() for x in _get("DOCULIB_COLLABORATORS").split(",") if x.strip()]
     if bad := [x for x in ids if not _is_orcid(x)]:
-        raise ValueError(f"DOCULIB_COLLABORATORS: {', '.join(bad)} is not an ORCID iD; check "
-                         "each digit (0000-0000-0000-000X, with a capital X)")
+        raise ValueError(
+            f"DOCULIB_COLLABORATORS: {', '.join(bad)} is not an ORCID iD; check "
+            "each digit (0000-0000-0000-000X, with a capital X)"
+        )
     return frozenset(ids)
 
 
@@ -157,14 +176,20 @@ def _footer_links() -> tuple[dict, ...]:
     try:
         links = json.loads(raw)
         ok = isinstance(links, list) and all(
-            isinstance(x, dict) and set(x) == {"label", "url"} and isinstance(x["label"], str)
-            and x["label"].strip() and isinstance(x["url"], str)
-            and x["url"].startswith("https://") for x in links)
+            isinstance(x, dict)
+            and set(x) == {"label", "url"}
+            and isinstance(x["label"], str)
+            and x["label"].strip()
+            and isinstance(x["url"], str)
+            and x["url"].startswith("https://")
+            for x in links
+        )
     except json.JSONDecodeError:
         ok = False
     if not ok:
-        raise ValueError('DOCULIB_FOOTER_LINKS must be a JSON list of {"label": …, "url": '
-                         '"https://…"}')
+        raise ValueError(
+            'DOCULIB_FOOTER_LINKS must be a JSON list of {"label": …, "url": "https://…"}'
+        )
     return tuple({"label": x["label"], "url": x["url"]} for x in links)
 
 
@@ -173,6 +198,7 @@ def _analytics() -> dict | None:
     if not (src or website_id):
         return None
     if not (src.startswith("https://") and website_id):
-        raise ValueError("Umami needs both DOCULIB_UMAMI_SRC (an https:// address) and "
-                         "DOCULIB_UMAMI_WEBSITE_ID")
+        raise ValueError(
+            "Umami needs both DOCULIB_UMAMI_SRC (an https:// address) and DOCULIB_UMAMI_WEBSITE_ID"
+        )
     return {"src": src, "website_id": website_id}

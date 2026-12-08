@@ -12,8 +12,21 @@ from doculib.folders import paper_dir, read_blocks, read_lines, read_meta
 from doculib.passages import make_passages
 
 Db = Database
-_DOC = ("id", "pmid", "pmcid", "doi", "title", "journal", "year", "date", "source",
-        "has_fulltext", "license_code", "is_manuscript", "is_retracted")
+_DOC = (
+    "id",
+    "pmid",
+    "pmcid",
+    "doi",
+    "title",
+    "journal",
+    "year",
+    "date",
+    "source",
+    "has_fulltext",
+    "license_code",
+    "is_manuscript",
+    "is_retracted",
+)
 _UPLOAD = ("owners", "pdf_shas", "anyway", "content_sha", "added_at", "was_abstract")
 _clients: dict[str, MongoClient] = {}
 _ensured: set[tuple[str, str]] = set()
@@ -37,8 +50,13 @@ def connect(url: str = MONGO_URL, name: str = MONGO_DB) -> Db:
         db.papers.create_index("pmid")
         db.uploads.create_index("pmid")
         db.uploads.create_index("owners")
-        db.decisions.create_index([(f, 1) for f in (
-            "stage", "model", "prompt_sha", "claim_sha", "passage_id", "passage_sha")], unique=True)
+        db.decisions.create_index(
+            [
+                (f, 1)
+                for f in ("stage", "model", "prompt_sha", "claim_sha", "passage_id", "passage_sha")
+            ],
+            unique=True,
+        )
         db.calls.create_index([(f, 1) for f in ("stage", "model", "claim_sha", "created_at")])
         db.runs.create_index([("viewer", 1), ("started_at", 1)])  # the allowance's count
         _ensured.add((url, name))
@@ -50,11 +68,26 @@ def record_of(pid: str, root: Path) -> dict:
     passages' line ranges."""
     m = read_meta(pid, root)
     ps = make_passages(pid, read_blocks(pid, root), read_lines(pid, 1, m["n_lines"], root))
-    return {"_id": pid, **{k: m[k] for k in _DOC}, "pub_types": m["pub_types"],
-            "editions": m["editions"], "n_lines": m["n_lines"],
-            **{k: m[k] for k in _UPLOAD if pid.startswith("UP")},
-            "passages": [{"id": p.id, "first": p.first, "last": p.last, "section": p.section,
-                          "kind": p.kind, "n_words": p.n_words, "sha": p.sha} for p in ps]}
+    return {
+        "_id": pid,
+        **{k: m[k] for k in _DOC},
+        "pub_types": m["pub_types"],
+        "editions": m["editions"],
+        "n_lines": m["n_lines"],
+        **{k: m[k] for k in _UPLOAD if pid.startswith("UP")},
+        "passages": [
+            {
+                "id": p.id,
+                "first": p.first,
+                "last": p.last,
+                "section": p.section,
+                "kind": p.kind,
+                "n_words": p.n_words,
+                "sha": p.sha,
+            }
+            for p in ps
+        ],
+    }
 
 
 def put_paper(db: Db, pid: str, root: Path = PAPERS) -> int:

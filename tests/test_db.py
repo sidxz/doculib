@@ -18,11 +18,14 @@ def test_rebuild_indexes_the_folders_and_spares_other_collections(tmp_path):
     assert rebuild(db, papers) == (1, 1)  # a second run gives the same result
     assert [d["k"] for d in db.decisions.find()] == ["keep me"]
     d = db.papers.find_one()
-    assert tuple(d[k] for k in ("id", "pmid", "title", "year", "source", "has_fulltext",
-                                "editions", "n_lines")) == (
-        "PMID111", 111, "A title.", 2021, "pubmed", 0, ["personal"], 4)
-    assert [tuple(p[k] for k in ("id", "first", "last", "section", "kind", "n_words"))
-            for p in d["passages"]] == [("PMID111:2-4", 2, 4, "Abstract", "abstract", 5)]
+    assert tuple(
+        d[k]
+        for k in ("id", "pmid", "title", "year", "source", "has_fulltext", "editions", "n_lines")
+    ) == ("PMID111", 111, "A title.", 2021, "pubmed", 0, ["personal"], 4)
+    assert [
+        tuple(p[k] for k in ("id", "first", "last", "section", "kind", "n_words"))
+        for p in d["passages"]
+    ] == [("PMID111:2-4", 2, 4, "Abstract", "abstract", 5)]
 
 
 def test_rebuild_writes_one_record_per_folder(tiny_corpus):
@@ -67,10 +70,16 @@ def test_put_paper_keeps_an_upload_in_uploads_with_its_owners(tmp_path):
     papers, db = tmp_path / "papers", mongo_db(tmp_path)
     build_paper(REC, None, None, papers)
     rebuild(db, papers)
-    extra = {"owners": ["local"], "pdf_shas": ["ab"], "anyway": ["mismatch"], "added_at": "t",
-             "was_abstract": True}
-    uid = build_upload(REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], extra,
-                       papers)
+    extra = {
+        "owners": ["local"],
+        "pdf_shas": ["ab"],
+        "anyway": ["mismatch"],
+        "added_at": "t",
+        "was_abstract": True,
+    }
+    uid = build_upload(
+        REC, [Block("para", ("Results",), " ".join(["word"] * 200) + ".")], extra, papers
+    )
     assert put_paper(db, uid, papers) == 2  # the abstract and the body
     rec = db.uploads.find_one(uid)
     assert {k: rec[k] for k in extra} == extra and rec["content_sha"].startswith(uid[-12:])
