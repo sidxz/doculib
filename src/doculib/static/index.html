@@ -57,6 +57,9 @@ button, select, textarea { font: inherit; color: inherit; }
   align-items: center; margin-top: .6rem;
 }
 .settings .help { margin: .5rem 0 0; }
+.settings .slider { display: flex; align-items: center; gap: .6rem; }
+.settings .slider input { width: 14rem; accent-color: var(--ink); }
+.settings .slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
 .settings h3 { font: 600 .9375rem var(--sans); margin: 1.1rem 0 0; }
 #add-paper summary { right: 6.5rem; }  /* beside Settings */
 .account {  /* where Settings is, centred on the title's line */
@@ -422,6 +425,9 @@ mark {
       <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
       <label for="fresh">Skip the cache</label>
       <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
+      <label for="jev-threshold">Jev threshold</label>
+      <span class="slider"><input type="range" id="jev-threshold" min="0" max="1" step="0.01">
+        <output id="jev-threshold-value" for="jev-threshold"></output></span>
       </div>
       <h3>Experimental</h3>
       <div class="grid">
@@ -763,7 +769,7 @@ async function ask(claim) {
       method: "POST", headers: JSON_HEADERS,
       body: JSON.stringify({ claim, include_context: true, limit: 200,
         claim_model: chosen("claim"), judge_model: chosen("judge"), fresh: $("fresh").checked,
-        reread_flagged: $("reread").checked }),
+        reread_flagged: $("reread").checked, jev_threshold: jevThreshold() }),
     });
     if (!response.ok) {
       ended = true;
@@ -1704,6 +1710,17 @@ function effortOf(step) {  // "high" for a high-effort choice; null leaves the s
   return (box && box.value.split("@")[1]) || null;
 }
 
+function jevThreshold() {  // null leaves Jev's threshold to the server
+  const box = $("jev-threshold");
+  return site.settings && box.dataset.server ? Number(box.value) : null;
+}
+
+function showThreshold() {
+  const box = $("jev-threshold"), v = Number(box.value);
+  $("jev-threshold-value").textContent = v === 0 ? "0, drops nothing"
+    : `${v.toFixed(2)}${box.value === box.dataset.server ? " (server default)" : ""}`;
+}
+
 async function loadModels() {
   let saved = {};
   try {
@@ -1733,6 +1750,14 @@ async function loadModels() {
       box.value = [...box.options].some((o) => o.value === saved[step]) ? saved[step]
         : defaults[step];
     }
+    const jev = $("jev-threshold");
+    if (typeof defaults.jev_threshold === "number") {
+      jev.value = jev.dataset.server = String(defaults.jev_threshold);
+      if (typeof saved.jevThreshold === "number") jev.value = String(saved.jevThreshold);
+      showThreshold();
+    } else {  // the server drops nothing, so there is no threshold to move
+      jev.closest("span").hidden = document.querySelector('label[for="jev-threshold"]').hidden = true;
+    }
   } catch (err) {
     console.error(err);  // the server's settings apply; there is nothing to choose
     $("settings").hidden = true;
@@ -1745,11 +1770,14 @@ $("settings").addEventListener("change", () => {
       ...Object.fromEntries(modelBoxes.map((b) => [b.dataset.step, b.value])),
       reread: $("reread").checked, reviewWeb: $("review-web").checked,
       crossValidate: $("cross-validate").checked,
+      ...($("jev-threshold").dataset.server ? { jevThreshold: Number($("jev-threshold").value) } : {}),
     }));
   } catch (err) {
     console.error(err);  // not saved, still used for this page
   }
 });
+
+$("jev-threshold").addEventListener("input", showThreshold);
 
 // ---- what this site allows, and who is signed in
 

@@ -39,6 +39,7 @@ from doculib import links, orcid, runs
 from doculib.claims import ClaimError, search_query
 from doculib.config import (
     CLAIM_MODEL,
+    DROP,
     EFFORT,
     INBOX,
     JUDGE_MODEL,
@@ -117,11 +118,17 @@ class SupportRequest(BaseModel):
     judge_model: step_model("judge") | None = None
     fresh: bool = False  # skip the cache: ask every step again, store the answers in its place
     reread_flagged: bool = False  # experimental: judge each flagged passage again, whole paper
+    # Jev drops a passage it finds less relevant than this; None is the server's, 0 drops nothing
+    jev_threshold: float | None = Field(None, ge=0, le=1)
 
     def models(self) -> dict:
-        """judge's keyword arguments for the models this request chose, and the re-read."""
+        """judge's keyword arguments for the models this request chose, the re-read, and Jev's
+        drop: the server's, at this request's threshold when it chose one."""
+        drop = DROP if self.jev_threshold is None or DROP is None else (
+            self.jev_threshold, *DROP[1:])
         return {"claim_model": self.claim_model or CLAIM_MODEL,
-                "model": self.judge_model or JUDGE_MODEL, "reread": self.reread_flagged}
+                "model": self.judge_model or JUDGE_MODEL, "reread": self.reread_flagged,
+                "drop": drop}
 
     def as_run(self) -> dict:
         """The request as its run's record keeps it, the server's models filled in."""
@@ -131,11 +138,11 @@ class SupportRequest(BaseModel):
 
 def pinned_support(req: SupportRequest, site: Site) -> SupportRequest:
     """`req`, or with Settings off a copy that leaves every choice the panel makes to the server:
-    its models, the cache always used, the re-read on."""
+    its models and Jev's threshold, the cache always used, the re-read on."""
     if site.settings:
         return req
     return req.model_copy(update={"claim_model": None, "judge_model": None, "fresh": False,
-                                  "reread_flagged": True})
+                                  "reread_flagged": True, "jev_threshold": None})
 
 
 def pinned_summary(req: SummaryRequest, site: Site) -> SummaryRequest:
@@ -508,7 +515,7 @@ def create_app(search_fn: Search | None = None, db: Db | None = None, root: Path
                            for m in EFFORT],
                 "steps": STEP_MODELS,
                 "defaults": {"claim": CLAIM_MODEL, "judge": JUDGE_MODEL, "summary": SUMMARY_MODEL,
-                             "review": REVIEW_MODEL}}
+                             "review": REVIEW_MODEL, "jev_threshold": DROP and DROP[0]}}
 
     def admitted(d: Db, viewer: str, start: Callable[[], str]) -> str:
         """start(), the run's id, if the viewer has a question left; else a 429. With sign-in off

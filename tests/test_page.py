@@ -273,3 +273,11 @@ def test_the_page_reads_its_query_before_reset_clears_it():
 def test_the_footer_links_are_flat_children():  # el() flattens one level; a link in a nested
     html = PAGE.read_text(encoding="utf-8")       # array is printed as its href
     assert "me.footer_links.flatMap((l, i) =>" in html
+
+
+def test_settings_offer_a_jev_threshold_slider():
+    html = PAGE.read_text(encoding="utf-8")
+    for hook in ('<input type="range" id="jev-threshold" min="0" max="1" step="0.01">',
+                 'id="jev-threshold-value"', "defaults.jev_threshold", "jev_threshold: jevThreshold()",
+                 "drops nothing", "jevThreshold:"):
+        assert hook in html

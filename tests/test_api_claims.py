@@ -23,6 +23,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from doculib import api
 from doculib.claims import claim_sha, parse_claim
 from doculib.llm import ModelError, make_call
+from doculib.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
@@ -115,7 +116,8 @@ def test_the_models_a_page_may_choose_are_listed(claims_app):
     assert "gpt-6.2-astra" not in r["steps"]["judge"] + r["steps"]["claim"]
     assert {"id": "gpt-6-luna", "usd_per_million": {"input": 0.10, "output": 0.50}} in r["models"]
     assert r["defaults"] == {"claim": "claude-opus-5-5", "judge": "gpt-6-luna",
-                             "summary": "claude-opus-5-5", "review": "gpt-6.2-sol"}
+                             "summary": "claude-opus-5-5", "review": "gpt-6.2-sol",
+                             "jev_threshold": 0.67}
     assert r["steps"]["review"] == ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna",
                                     "claude-opus-5-5", "claude-haiku-5-5"]
 
@@ -389,3 +391,30 @@ def test_the_stream_rereads_flagged_passages_only_when_asked(claims_app, full_co
     assert not item["flagged"] and item["reread"]["context_text"] == ["Extra methods."]
     assert done["supports"] == [item] and done["counts"]["reread"]["cleared"] == 1
     assert done["timing_ms"]["reread"] >= 0 and done["cost"]["by_stage"]["reread"]["calls"] == 1
+
+
+def doubting_jev() -> httpx.Client:
+    """A Jev that finds every passage barely relevant (0.3), below the server's 0.67."""
+    return httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=jev_reply(0.3))))
+
+
+@pytest.mark.parametrize(("threshold", "dropped"), [(None, 1), (0.5, 1), (0.2, 0), (0, 0)])
+def test_the_jev_threshold_decides_what_reaches_the_judge(claims_app, threshold, dropped):
+    ask = ASK | ({} if threshold is None else {"jev_threshold": threshold})
+    r = TestClient(claims_app(http=doubting_jev())).post("/claims/support", json=ask).json()
+    assert r["counts"]["dropped"] == dropped
+    assert r["gate"]["threshold"] == (0.67 if threshold is None else threshold)
+
+
+def test_a_jev_threshold_outside_zero_to_one_is_refused(claims_app):
+    c = TestClient(claims_app())
+    for bad in (-0.1, 1.5):
+        assert c.post("/claims/support", json=ASK | {"jev_threshold": bad}).status_code == 422
+
+
+def test_without_settings_the_server_keeps_its_jev_threshold(claims_app):
+    site = Site(settings=False)
+    r = TestClient(claims_app(http=doubting_jev(), site=site)).post(
+        "/claims/support", json=ASK | {"jev_threshold": 0}).json()
+    assert r["counts"]["dropped"] == 1 and r["gate"]["threshold"] == 0.67
