@@ -27,6 +27,5 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --frozen
-      - run: uv run ruff check .
-      # fixtures and fakes only: no test reaches a model, PubMed or the corpus in data/
-      - run: uv run pytest -q
+      # the tests use fixtures and fakes only: none reaches a model, PubMed or the corpus in data/
+      - run: make check

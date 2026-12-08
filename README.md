@@ -42,6 +42,27 @@ place of a key. Every decision is cached in MongoDB's `decisions` collection, so
 asking again costs nothing.
 
 `data/` holds everything fetched and built.
+
+## API
+
+The API is under `/v1`; the page, `/health` and ORCID sign-in are at the root. `openapi.json` is
+the contract: every route, every response, and each NDJSON stream's events. It describes the
+whole API; a deployment's settings may leave parts of it off, and `GET /v1/me` says which. Within
+`/v1` changes are additive only; a change that breaks a client goes to `/v2`. After changing the
+API, regenerate the contract (the tests fail until it matches):
+
+```bash
+make openapi > openapi.json
+```
+
+## Develop
+
+```bash
+make check    # ruff, the format, mypy, the import rules and the tests, as CI runs them
+```
+
+The tests need the `doculib-mongo` container up.
+
 ## Licence
 
 MIT; see `LICENSE`.

@@ -36,8 +36,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run pytest -q
+      - run: make check
       - name: Drop the test venv, for the build's room
         run: rm -rf .venv && uv cache clean
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -72,6 +71,7 @@ jobs:
           docker run -d --name smoke -p 8100:8100 doculib:smoke
           for i in $(seq 1 60); do curl -fsS localhost:8100/ >/dev/null && break; sleep 1; done
           curl -fsS localhost:8100/ | grep -q 'id="claim"'
+          curl -fsS localhost:8100/v1/me | grep -q '"orcid":null'  # signed out: no database asked
           docker rm -f smoke
       - name: Push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
