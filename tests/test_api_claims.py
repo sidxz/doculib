@@ -512,3 +512,11 @@ def test_without_settings_the_server_keeps_its_jev_threshold(claims_app):
         .json()
     )
     assert r["counts"]["dropped"] == 1 and r["gate"]["threshold"] == 0.67
+
+
+def test_a_line_separator_in_the_claim_does_not_split_a_stream_line(claims_app):
+    """httpx's iter_lines, as the CLI reads the stream, splits at U+2028 too; JSON escapes it."""
+    c = TestClient(claims_app())
+    r = c.post("/v1/claims/support/stream", json=ASK | {"claim": ASK["claim"] + "\u2028\u00e9"})
+    lines = [json.loads(x) for x in r.iter_lines()]
+    assert lines[-1]["event"] == "done" and lines[-1]["response"]["claim"].endswith("\u2028\u00e9")

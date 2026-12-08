@@ -140,7 +140,23 @@ def support_stream(
     )
 
 
-@router.post("/claims/summarize", **ndjson("SummaryEvent"))
+# FastAPI's 422 lists what failed validation; own_run's says in a sentence which run it cannot use
+SUMMARY_422 = {
+    "description": "Invalid, or not a run it can summarize",
+    "content": {
+        "application/json": {
+            "schema": {
+                "anyOf": [
+                    {"$ref": "#/components/schemas/HTTPValidationError"},
+                    {"$ref": "#/components/schemas/ErrorDetail"},
+                ]
+            }
+        }
+    },
+}
+
+
+@router.post("/claims/summarize", **ndjson("SummaryEvent", {422: SUMMARY_422}))
 def summarize_endpoint(
     req: SummaryRequest,
     viewer: Viewer,

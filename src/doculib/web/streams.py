@@ -36,8 +36,9 @@ slog = structlog.get_logger(__name__)
 
 
 def _line(event: BaseModel) -> str:
-    """One NDJSON line: the event without the optional keys it was not given."""
-    return event.model_dump_json(exclude_unset=True) + "\n"
+    """One NDJSON line: the event without the optional keys it was not given, in ASCII, so a
+    reader that also splits at U+2028 or U+0085 (httpx's iter_lines) still reads one line."""
+    return event.model_dump_json(exclude_unset=True, ensure_ascii=True) + "\n"
 
 
 def _release(events: Events, left: Callable[[], None] | None = None) -> None:

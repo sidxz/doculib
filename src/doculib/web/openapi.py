@@ -8,13 +8,14 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter
 
 from doculib.settings import Settings
-from doculib.web.schemas import EVENTS
+from doculib.web.schemas import EVENTS, ErrorDetail
 from doculib.web.site import Site
 
 
 def openapi_with_events(app: FastAPI) -> dict[str, Any]:
     """FastAPI's schema with each stream's union of events, and the models in it, added to
-    components.schemas; built once and kept on app.openapi_schema."""
+    components.schemas, and the errors every operation can answer; built once and kept on
+    app.openapi_schema."""
     if app.openapi_schema is not None:
         return app.openapi_schema
     schema = FastAPI.openapi(app)  # builds and keeps app.openapi_schema, which this extends
@@ -26,6 +27,13 @@ def openapi_with_events(app: FastAPI) -> dict[str, Any]:
         for model, model_schema in events.pop("$defs", {}).items():
             components.setdefault(model, model_schema)
         components[name] = events
+    # FastAPI's own 422, where it adds one, stays: an explicit code outranks a range
+    components["ErrorDetail"] = ErrorDetail.model_json_schema()
+    error = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}
+    for ops in schema["paths"].values():
+        for op in ops.values():
+            op["responses"]["4XX"] = {"description": "Refused; `detail` says why", "content": error}
+            op["responses"]["5XX"] = {"description": "Failed; `detail` says why", "content": error}
     return schema
 
 

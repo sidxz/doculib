@@ -316,6 +316,12 @@ class Health(BaseModel):
     status: Literal["ok"]
 
 
+class ErrorDetail(BaseModel):
+    """An error the API answers itself; a request that fails validation gets FastAPI's 422."""
+
+    detail: str
+
+
 # --- stream events: one JSON object a line ---
 
 
@@ -415,11 +421,12 @@ EVENTS: dict[str, Any] = {
 }
 
 
-def ndjson(union: str) -> dict[str, Any]:
+def ndjson(union: str, also: dict[int | str, Any] | None = None) -> dict[str, Any]:
     """A stream route's decorator arguments: its body is NDJSON lines, each one of the union's
-    events, and no JSON body is described."""
+    events, and no JSON body is described; `also` adds other responses."""
     schema = {"$ref": f"#/components/schemas/{union}"}
     return {
         "response_class": StreamingResponse,
-        "responses": {200: {"content": {"application/x-ndjson": {"schema": schema}}}},
+        "responses": {200: {"content": {"application/x-ndjson": {"schema": schema}}}}
+        | (also or {}),
     }

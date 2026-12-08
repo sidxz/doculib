@@ -41,6 +41,13 @@ from doculib.web.schemas import (
 from doculib.web.streams import INTERNAL, _line
 
 MAX_PDF_BYTES = 100 * 2**20
+# the body is the PDF itself, read raw (adding), so FastAPI cannot see it
+PDF_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}},
+    }
+}
 BUSY = "another paper is being added or removed; try again when it is done"
 PMID = Annotated[int, PathParam(ge=1)]
 Anyway = Annotated[list[Literal["not_tb", "mismatch"]], Query()]
@@ -102,7 +109,12 @@ async def adding(
     )
 
 
-@router.put("/papers/{pmid}/pdf", response_model=PdfAdded, response_model_exclude_unset=True)
+@router.put(
+    "/papers/{pmid}/pdf",
+    response_model=PdfAdded,
+    response_model_exclude_unset=True,
+    openapi_extra=PDF_BODY,
+)
 async def add_pdf_endpoint(
     pmid: PMID,
     request: Request,
@@ -121,7 +133,7 @@ async def add_pdf_endpoint(
     return await run_in_threadpool(await adding(pmid, request, anyway, viewer, db, kw))
 
 
-@router.put("/papers/{pmid}/pdf/stream", **ndjson("AddPdfEvent"))
+@router.put("/papers/{pmid}/pdf/stream", **ndjson("AddPdfEvent"), openapi_extra=PDF_BODY)
 async def add_pdf_stream(
     pmid: PMID,
     request: Request,
