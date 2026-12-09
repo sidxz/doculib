@@ -79,9 +79,10 @@ button, select, textarea { font: inherit; color: inherit; }
   border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .14);
 }
 #add-paper .panel { width: min(40rem, calc(100vw - 2rem)); }
-.settings .grid {
-  display: grid; grid-template-columns: max-content minmax(0, 30rem); gap: .4rem .75rem;
-  align-items: center; margin-top: .6rem;
+#settings .panel { width: min(62rem, calc(100vw - 2rem)); padding: 1.25rem 1.5rem 1.4rem; }
+.settings .grid {  /* one grid, so every control lines up under the others */
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .7rem 1.25rem;
+  align-items: center;
 }
 .settings .help { margin: .5rem 0 0; }
 .settings .grid select { max-width: 100%; }  /* a long model name stays in its panel */
@@ -90,7 +91,7 @@ button, select, textarea { font: inherit; color: inherit; }
 .settings .slider { display: flex; align-items: center; gap: .6rem; }
 .settings .slider input { width: 14rem; accent-color: var(--ink); }
 .settings .slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
-.settings h3 { font: 600 .9375rem var(--sans); margin: 1.1rem 0 0; }
+.settings h3 { grid-column: 1 / -1; font: 600 .9375rem var(--sans); margin: .8rem 0 0; }
 .avatar {
   display: inline-grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%;
   font-size: .75rem; font-weight: 600; color: var(--focus);
@@ -525,8 +526,6 @@ mark {
     <details class="settings menu" id="settings">
       <summary class="ghost" aria-label="Settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></summary>
       <div class="panel">
-        <p class="help">Which model does each step. Saved in this browser; a claim asked again
-          with another model is read afresh, at that model's price.</p>
         <div class="grid">
         <label for="claim-model" id="claim-stage">Reads the claim</label>
         <span class="pair"><select id="claim-route" data-step="claim" aria-labelledby="claim-stage"></select>
@@ -542,9 +541,7 @@ mark {
         <label for="jev-threshold">Jev threshold</label>
         <span class="slider"><input type="range" id="jev-threshold" min="0" max="1" step="0.01">
           <output id="jev-threshold-value" for="jev-threshold"></output></span>
-        </div>
         <h3>Experimental</h3>
-        <div class="grid">
         <label for="reread">Re-read flagged passages with the whole paper</label>
         <span><input type="checkbox" id="reread" checked></span>
         <label for="cross-validate">LLM cross validation</label>
@@ -941,7 +938,7 @@ const SHOW_FAILED = "Something went wrong showing the results.";  // the cause g
 // ---- asking
 
 async function ask(claim) {
-  document.querySelector("main").classList.remove("landing");  // the box moves up, for good
+  form.closest("main").classList.remove("landing");  // the box moves up, for good
   reset();
   running = true;
   rereadAsked = $("reread").checked;
@@ -1922,8 +1919,10 @@ async function loadModels() {
     saved = {};
   }
   $("reread").checked = saved.reread !== false;
-  $("review-web").checked = saved.reviewWeb !== false;
-  $("cross-validate").checked = saved.crossValidate === true;  // off unless ticked
+  // off unless ticked, and searching the web unless unticked; read under new names, so a browser
+  // that saved these before 2026-12-09 starts from these defaults
+  $("review-web").checked = saved.crossWeb !== false;
+  $("cross-validate").checked = saved.crossCheck === true;
   try {
     const response = await fetch("/v1/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
@@ -1975,8 +1974,8 @@ $("settings").addEventListener("change", (e) => {
     localStorage.setItem(SAVED_MODELS, JSON.stringify({
       ...Object.fromEntries(modelBoxes.map((b) => [b.dataset.step,
         { route: $(`${b.dataset.step}-route`).value, model: b.value }])),
-      reread: $("reread").checked, reviewWeb: $("review-web").checked,
-      crossValidate: $("cross-validate").checked,
+      reread: $("reread").checked, crossWeb: $("review-web").checked,
+      crossCheck: $("cross-validate").checked,
       ...($("jev-threshold").dataset.server ? { jevThreshold: Number($("jev-threshold").value) } : {}),
     }));
   } catch (err) {

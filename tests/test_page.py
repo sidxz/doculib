@@ -81,7 +81,8 @@ def test_the_page_lets_a_person_choose_each_steps_model():
 def test_cross_validation_is_off_until_it_is_ticked():
     html = PAGE.read_text(encoding="utf-8")
     assert '<input type="checkbox" id="cross-validate">' in html  # no `checked`
-    assert "saved.crossValidate === true" in html
+    assert "saved.crossCheck === true" in html and "saved.crossWeb !== false" in html
+    assert '<input type="checkbox" id="review-web" checked>' in html
     assert 'if (finished && summaryText && $("cross-validate").checked) reviewAnswer();' in html
 
 
@@ -463,3 +464,17 @@ def test_the_first_visit_goes_on_to_connect_an_ai_account_unless_skipped():
     assert '!sessionStorage.getItem(SKIP_CONNECT)) location.replace("/settings");' in html
     assert 'sessionStorage.setItem(SKIP_CONNECT, "1");' in html
     assert '$("providers-title").textContent = none ? "Connect an AI account"' in html
+
+
+def test_asking_moves_the_claim_pages_box_up_not_the_cards():
+    html = PAGE.read_text(encoding="utf-8")
+    assert html.index('<main id="cards" hidden>') < html.index('<main class="landing" hidden>')
+    assert 'form.closest("main").classList.remove("landing");' in html
+    assert 'document.querySelector("main")' not in html
+
+
+def test_the_gear_is_one_grid_without_a_help_line():
+    html = PAGE.read_text(encoding="utf-8")
+    gear = html[html.index('<details class="settings menu" id="settings">') :]
+    gear = gear[: gear.index("</details>")]
+    assert gear.count('<div class="grid">') == 1 and "Which model does each step" not in gear
