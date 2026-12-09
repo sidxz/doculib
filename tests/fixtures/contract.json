@@ -6,24 +6,16 @@
   "add_paper": "bool",
   "analytics": "null",
   "footer_links": [],
-  "left": "number",
   "name": "null",
   "orcid": "str",
-  "per_day": "number",
-  "review": "bool",
-  "settings": "bool",
   "signin": "bool"
  },
  "me_signed_out": {
   "add_paper": "bool",
   "analytics": "null",
   "footer_links": [],
-  "left": "null",
   "name": "null",
   "orcid": "null",
-  "per_day": "null",
-  "review": "bool",
-  "settings": "bool",
   "signin": "bool"
  },
  "models": {

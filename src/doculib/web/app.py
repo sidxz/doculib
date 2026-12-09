@@ -3,6 +3,7 @@ The API is under /v1; the page, /health and ORCID sign-in are at the root, as OR
 the callback it has registered. Run it with uvicorn's factory: doculib.web.app:create_app."""
 
 import importlib.metadata
+import os
 import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -30,19 +31,26 @@ API = "/v1"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """At start the model keys from the env file; at shutdown the HTTP client, if one was built.
-    MongoDB is not touched: the page is served while it is down."""
-    load_env(env_file())
+    """At shutdown the HTTP client, if one was built. MongoDB is not touched at start: the page is
+    served while it is down."""
     yield
     if (http := app.state.clients.get("http")) is not None:
         http.close()
 
 
 def create_app(settings: Settings | None = None, site: Site | None = None) -> FastAPI:
-    """The app on `settings`, else the process's, for `site`, else the one they describe."""
+    """The app on `settings`, else the process's, for `site`, else the one they describe. It will
+    not start with a model key in the environment or the env file: each person's own is used."""
+    load_env(env_file())
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        if os.environ.get(name):
+            raise RuntimeError(
+                f"{name} is set; remove it from the env file and the environment: "
+                "doculib uses each person's own saved keys"
+            )
     settings = settings if settings is not None else get_settings()
     site = site if site is not None else Site.from_settings(settings)
-    # a public site does not describe its API
+    # a site with sign-in does not describe its API
     no_docs: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(
         title="doculib",
@@ -57,9 +65,6 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
     app.state.policy = page.page_policy(page.PAGE.read_text(encoding="utf-8"), site.analytics)
     app.state.clients = {}  # deps: each client built once, on first use
     app.state.lock = threading.Lock()
-    # ponytail: one in-process lock, as the API is one process; a counter in MongoDB if it ever
-    # runs more
-    app.state.counting = threading.Lock()
     app.state.one_paper = threading.Lock()  # one add or remove at a time
 
     @app.middleware("http")
@@ -84,13 +89,13 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
     if site.signin:
         app.include_router(account.auth)
     api = (
-        (papers.router, not site.signin),  # a public site's page does not use them
+        (papers.router, not site.signin),  # only openapi.contract() has no sign-in
         (claims.direct, not site.signin),
         (claims.router, True),
-        (review.router, site.review),
+        (review.router, True),
         (pdfs.router, site.add_paper),
         (pdfs.link, True),
-        (models.router, site.settings),
+        (models.router, True),
         (account.router, True),
     )
     for router, on in api:

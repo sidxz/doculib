@@ -1,7 +1,7 @@
 import time
 
 import pytest
-from conftest import HIT, REC, TEST, FakeClaude, answer, corpus, make_app
+from conftest import HIT, REC, TEST, VIEWER, FakeClaude, answer, corpus, make_app
 from fastapi.testclient import TestClient
 
 
@@ -21,7 +21,7 @@ def client(tmp_path):
 
 def test_search_joins_the_text_and_the_paper(client):
     r = client.get("/v1/search", params={"q": "one", "limit": 7}).json()
-    assert client.asked == [("one", "personal", 7, "local")]
+    assert client.asked == [("one", "personal", 7, VIEWER)]
     assert (r["query"], r["edition"]) == ("one", "personal") and set(r["timing_ms"]) == {
         "search",
         "total",

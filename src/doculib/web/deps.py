@@ -10,7 +10,6 @@ import structlog
 from fastapi import Depends, HTTPException, Request
 
 from doculib import inbox as pdf_inbox
-from doculib.config import check_viewer
 from doculib.db import Db, connect
 from doculib.llm import Call, StreamCall, make_call, make_stream_call
 from doculib.retrieve import Indexer, Search, real_indexer, real_search
@@ -94,20 +93,16 @@ def get_read_pdf() -> ReadPdf:
 
 
 async def current_viewer(request: Request) -> str:
-    """Who is asking: with ORCID sign-in on, the session's iD (signed out is a 401); without it,
-    the setting DOCULIB_USER, checked again here. Async so the viewer it binds to the log
-    context reaches the endpoint: a sync dependency runs, and binds, in a thread of its own."""
+    """Who is asking: the session's iD; signed out, or a site without sign-in, is a 401. Async so
+    the viewer it binds to the log context reaches the endpoint: a sync dependency runs, and
+    binds, in a thread of its own."""
     site = get_site(request)
+    viewer = None
     if site.signin:
         cookie = request.cookies.get(orcid.SESSION_COOKIE)
         viewer = site.approved(orcid.read_session(site.signin.secret, cookie))  # listed only
-        if viewer is None:
-            raise HTTPException(401, "sign in with ORCID")
-    else:
-        try:
-            viewer = check_viewer(app_settings(request).user)
-        except ValueError:
-            raise HTTPException(403, "not a valid user id") from None
+    if viewer is None:
+        raise HTTPException(401, "sign in with ORCID")
     structlog.contextvars.bind_contextvars(viewer=viewer)
     return viewer
 

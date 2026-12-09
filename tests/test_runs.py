@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import FakeClaude, answer
+from conftest import VIEWER, FakeClaude, answer
 from fastapi.testclient import TestClient
 from test_review import REQ as REVIEW_REQ
 from test_review import REVIEWED, openai
@@ -11,6 +11,7 @@ from test_summary import REQ as SUMMARY_REQ
 from doculib import runs
 from doculib.decisions import sha
 from doculib.summary import SummaryRequest
+from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 
@@ -25,7 +26,7 @@ def test_a_run_is_recorded_from_its_first_line_to_its_answer(claims_app, tiny_co
     run_id, answer_ = events[0]["id"], events[-1]["response"]
     assert answer_["id"] == run_id and answer_["supports"][0]["context"]
     rec = db.runs.find_one({"_id": run_id})
-    assert (rec["status"], rec["streamed"], rec["viewer"]) == ("done", True, "local")
+    assert (rec["status"], rec["streamed"], rec["viewer"]) == ("done", True, VIEWER)
     assert rec["request"]["claim"] == ASK["claim"]
     assert (rec["request"]["claim_model"], rec["request"]["judge_model"]) == (
         "claude-opus-5-5",
@@ -61,9 +62,10 @@ def test_a_failed_run_is_recorded_with_why(claims_app, tiny_corpus, path):
 
 def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
     _, db = tiny_corpus
-    run_id = runs.start(db, "local", ASK, streamed=True)
+    run_id = runs.start(db, VIEWER, ASK, streamed=True)
     c = TestClient(
         claims_app(
+            site=Site(),
             call=openai([json.dumps(REVIEWED)])[0],
             stream_call=FakeStream("Yes\n\nSupported by ", "[1].", INFO),
         )
@@ -81,16 +83,3 @@ def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
     assert db.decisions.find_one({"stage": "summary"})["claim_sha"] == sha(
         SummaryRequest(**SUMMARY_REQ).model_dump_json()
     )
-
-
-def test_a_run_allows_two_summary_attempts(tiny_corpus):
-    db = tiny_corpus[1]
-    run_id = runs.start(db, "me", {"claim": "x"}, streamed=True)
-    assert runs.reserve_summary(db, run_id, "me") is None  # still running
-    runs.finish(db, run_id, "done")
-    assert runs.reserve_summary(db, run_id, "someone else") is None
-    assert runs.reserve_summary(db, run_id, "me")["_id"] == run_id
-    assert runs.reserve_summary(db, run_id, "me")["_id"] == run_id
-    assert runs.reserve_summary(db, run_id, "me") is None
-    runs.give_back(db, run_id)
-    assert runs.reserve_summary(db, run_id, "me")["_id"] == run_id

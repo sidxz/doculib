@@ -1,17 +1,15 @@
-"""The flags in the API: a route a flag turns off is not served, and with Settings off every
-choice is the server's."""
+"""The site in the API: uploads are the one flag, and no allowance counts a question."""
 
 import json
 
-from conftest import TEST, served
+from conftest import SIGNIN_SITE, served
 from fastapi.testclient import TestClient
-from test_summary import INFO, REQ, FakeStream
+from test_summary import INFO, FakeStream
 
-from doculib.config import DEFAULT_MODELS, SUMMARY_EFFORT
 from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
-OFF = Site(settings=False, add_paper=False, review=False)
+OFF = Site(add_paper=False)
 PDF = {
     ("GET", "/v1/papers/{pmid}/pdf"),
     ("PUT", "/v1/papers/{pmid}/pdf"),
@@ -20,52 +18,33 @@ PDF = {
 }
 
 
-def test_todays_site_serves_every_route(claims_app):
-    app = claims_app(site=Site())
+def test_review_and_models_are_served_on_a_signed_in_site(claims_app):
+    app = claims_app(site=SIGNIN_SITE)
     assert TestClient(app).get("/v1/models").status_code == 200
     assert {("POST", "/v1/claims/review"), ("GET", "/v1/papers/{pmid}/pdf-link")} | PDF <= served(
         app
     )
 
 
-def test_settings_off_serves_no_models_and_pins_every_choice(claims_app, tiny_corpus):
-    c = TestClient(claims_app(site=Site(settings=False)))
-    assert c.get("/v1/models").status_code == 404
-    r = c.post(
-        "/v1/claims/support/stream",
-        json=ASK
-        | {
-            "claim_model": "claude-haiku-5-5",
-            "judge_model": "claude-haiku-5-5",
-            "fresh": True,
-            "reread_flagged": False,
-        },
-    )
-    assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
-    request = tiny_corpus[1].runs.find_one()["request"]
-    assert (request["claim_model"], request["judge_model"]) == (
-        DEFAULT_MODELS["claim"],
-        DEFAULT_MODELS["judge"],
-    )
-    assert request["fresh"] is False and request["reread_flagged"] is True
+def test_a_signed_in_viewer_asks_without_any_count(claims_app, tiny_corpus):
+    c = TestClient(claims_app(site=SIGNIN_SITE))
+    for _ in range(60):
+        assert c.post("/v1/claims/support/stream", json=ASK).status_code == 200
+    assert tiny_corpus[1].runs.count_documents({}) == 60
 
 
-def test_settings_on_keeps_the_requests_choices(claims_app, tiny_corpus):
-    c = TestClient(claims_app(site=Site()))
-    c.post("/v1/claims/support/stream", json=ASK | {"judge_model": "claude-haiku-5-5"})
-    assert tiny_corpus[1].runs.find_one()["request"]["judge_model"] == "claude-haiku-5-5"
-
-
-def test_settings_off_pins_the_summary(claims_app):
+def test_a_third_summary_of_one_answer_is_allowed(claims_app, tiny_corpus):
     fake = FakeStream("Yes\n\nSupported [1].", INFO)
-    r = TestClient(claims_app(site=Site(settings=False), stream_call=fake)).post(
-        "/v1/claims/summarize",
-        json=REQ | {"model": "claude-haiku-5-5", "effort": "high", "fresh": True},
-    )
-    assert r.status_code == 200
-    [params] = fake.calls
-    assert params["model"] == DEFAULT_MODELS["summary"]
-    assert params["output_config"]["effort"] == SUMMARY_EFFORT
+    c = TestClient(claims_app(site=SIGNIN_SITE, stream_call=fake))
+    r = c.post("/v1/claims/support/stream", json=ASK)
+    run_id = json.loads(r.text.splitlines()[0])["id"]
+    item = tiny_corpus[1].runs.find_one({"_id": run_id})["response"]["supports"][0]
+    for n in (1, 2, 3):  # different sources, so none is from the cache
+        src = {"n": n, "side": "supports", "text": "x", "passage_id": item["passage_id"]}
+        r = c.post(
+            "/v1/claims/summarize", json={"claim": ASK["claim"], "run_id": run_id, "sources": [src]}
+        )
+        assert r.status_code == 200
 
 
 def test_add_paper_off_serves_no_pdf_routes(claims_app):
@@ -81,48 +60,10 @@ def test_add_paper_off_serves_no_pdf_routes(claims_app):
         assert r.status_code in (404, 405)
 
 
-def test_review_off_serves_no_review(claims_app):
-    assert (
-        TestClient(claims_app(site=Site(review=False)))
-        .post("/v1/claims/review", json={})
-        .status_code
-        == 404
-    )
-
-
-def test_me_says_which_panels_exist(claims_app):
-    link = {"label": "P", "url": "https://e.org"}
-    site = Site(settings=False, add_paper=False, review=False, footer_links=(link,))
-    assert TestClient(claims_app(site=site)).get("/v1/me").json() == {
-        "signin": False,
-        "orcid": None,
-        "name": None,
-        "per_day": None,
-        "left": None,
-        "settings": False,
-        "add_paper": False,
-        "review": False,
-        "footer_links": [link],
-        "analytics": None,
-    }
-    assert TestClient(claims_app(site=Site())).get("/v1/me").json() | {"footer_links": []} == {
-        "signin": False,
-        "orcid": None,
-        "name": None,
-        "per_day": None,
-        "left": None,
-        "settings": True,
-        "add_paper": True,
-        "review": True,
-        "footer_links": [],
-        "analytics": None,
-    }
+def test_me_has_no_allowance_or_flags_but_uploads(claims_app):
+    r = TestClient(claims_app(site=SIGNIN_SITE, signed_in=False)).get("/v1/me")
+    assert set(r.json()) == {"signin", "orcid", "name", "add_paper", "footer_links", "analytics"}
 
 
 def test_health_pings_the_database(claims_app):
     assert TestClient(claims_app(site=OFF)).get("/health").json() == {"status": "ok"}
-
-
-def test_the_app_reads_its_site_from_the_settings_when_given_none(claims_app):
-    app = claims_app(settings=TEST.model_copy(update={"review": "off"}))
-    assert TestClient(app).post("/v1/claims/review", json={}).status_code == 404

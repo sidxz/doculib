@@ -25,7 +25,6 @@ from doculib.claims import claim_sha, parse_claim
 from doculib.llm import ModelError, make_call
 from doculib.web import streams
 from doculib.web.answers import SupportRequest
-from doculib.web.site import Site
 
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
@@ -478,16 +477,6 @@ def test_a_jev_threshold_outside_zero_to_one_is_refused(claims_app):
     c = TestClient(claims_app())
     for bad in (-0.1, 1.5):
         assert c.post("/v1/claims/support", json=ASK | {"jev_threshold": bad}).status_code == 422
-
-
-def test_without_settings_the_server_keeps_its_jev_threshold(claims_app):
-    site = Site(settings=False)
-    r = (
-        TestClient(claims_app(http=doubting_jev(), site=site))
-        .post("/v1/claims/support", json=ASK | {"jev_threshold": 0})
-        .json()
-    )
-    assert r["counts"]["dropped"] == 1 and r["gate"]["threshold"] == 0.67
 
 
 def test_a_line_separator_in_the_claim_does_not_split_a_stream_line(claims_app):

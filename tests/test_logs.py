@@ -6,7 +6,7 @@ import sys
 import threading
 
 import httpx
-from conftest import CLAIM
+from conftest import CLAIM, VIEWER
 from fastapi.testclient import TestClient
 from qdrant_client.http.exceptions import UnexpectedResponse
 
@@ -33,7 +33,7 @@ def test_an_ask_logs_one_line_with_its_cost(claims_app, capsys):
     assert TestClient(claims_app()).post("/v1/claims/support", json=ASK).status_code == 200
     [r] = [r for r in records(capsys) if r["event"] == "ask"]
     assert r["claim_sha"] == claim_sha(CLAIM) and "usd" in r and r["request_id"]
-    assert (r["path"], r["viewer"]) == ("/v1/claims/support", "local")
+    assert (r["path"], r["viewer"]) == ("/v1/claims/support", VIEWER)
 
 
 def test_no_text_in_the_logs(claims_app, tiny_corpus, capsys):

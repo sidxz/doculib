@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import QDRANT, REC, FakeClaude, answer, make_app, mongo_db, no_sleep
+from conftest import QDRANT, REC, VIEWER, FakeClaude, answer, make_app, mongo_db, no_sleep
 from fastapi.testclient import TestClient
 from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
@@ -106,7 +106,7 @@ def by_doi(path: Path) -> list[dict]:  # the PDF carries its own paper's DOI
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """PMID111 abstract-only and PMC999 (PMID 222) in full, both indexed; `make(**kw)` builds the
-    app with these fakes and the real indexer, acting for "local", whose PDFs are in `mine`;
+    app with these fakes and the real indexer, acting for VIEWER, whose PDFs are in `mine`;
     `points(pid)` lists a paper's passage ids in Qdrant."""
     no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")  # retries, rate limits
     papers, db, inbox = tmp_path / "papers", mongo_db(tmp_path), tmp_path / "inbox"
@@ -152,7 +152,7 @@ def world(tmp_path, monkeypatch):
         "papers": papers,
         "db": db,
         "inbox": inbox,
-        "mine": inbox / "local",
+        "mine": inbox / VIEWER,
         "uploads": tmp_path / "uploads",
         "points": points,
         "rows": rows,

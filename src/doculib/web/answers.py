@@ -11,8 +11,7 @@ from doculib.config import DROP
 from doculib.folders import read_meta
 from doculib.judge import Item, Judgement
 from doculib.settings import Settings
-from doculib.summary import ClaimModel, JudgeModel, SummaryRequest
-from doculib.web.site import Site
+from doculib.summary import ClaimModel, JudgeModel
 
 Edition = Literal["personal", "public"]
 LISTS = ("supports", "refutes", "near_misses", "neutral", "provisional")
@@ -47,29 +46,6 @@ class SupportRequest(BaseModel):
         """The request as its run's record keeps it, the server's models filled in."""
         m = self.models(s)
         return self.model_dump() | {"claim_model": m["claim_model"], "judge_model": m["model"]}
-
-
-def pinned_support(req: SupportRequest, site: Site) -> SupportRequest:
-    """`req`, or with Settings off a copy that leaves every choice the panel makes to the server:
-    its models and Jev's threshold, the cache always used, the re-read on."""
-    if site.settings:
-        return req
-    return req.model_copy(
-        update={
-            "claim_model": None,
-            "judge_model": None,
-            "fresh": False,
-            "reread_flagged": True,
-            "jev_threshold": None,
-        }
-    )
-
-
-def pinned_summary(req: SummaryRequest, site: Site) -> SummaryRequest:
-    """As pinned_support, for a summary: the server's model and effort, the cache always used."""
-    if site.settings:
-        return req
-    return req.model_copy(update={"model": None, "effort": None, "fresh": False})
 
 
 def evidence(item: Item, include_context: bool, root: Path) -> dict[str, Any]:

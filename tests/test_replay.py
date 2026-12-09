@@ -36,6 +36,7 @@ def _first(three_passages):
         "Is DnaN a target?",
         "personal",
         db=db,
+        viewer="local",
         search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
         http=keeping_jev(),
         call=fake,
@@ -72,6 +73,7 @@ def test_capture_reads_only_the_cache(three_passages, tmp_path):
     n = capture(
         [("Is DnaN a target?", CLAIM_MODEL)],
         db=db,
+        viewer="local",
         search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
         s=TEST.model_copy(update={"data": papers.parent}),
         out=out,
@@ -90,6 +92,7 @@ def test_capture_asks_as_the_server_does(three_passages, tmp_path):
     capture(
         [("Is DnaN a target?", CLAIM_MODEL)],
         db=db,
+        viewer="local",
         s=TEST.model_copy(update={"data": papers.parent}),
         out=tmp_path / "out.jsonl",
         search_fn=lambda q, e, n, v: seen.add(v) or hits_on(111, 222, 333),
@@ -103,6 +106,7 @@ def test_capture_unstored_claim(three_passages, tmp_path):
     capture(
         [("Never typed.", CLAIM_MODEL)],
         db=db,
+        viewer="local",
         search_fn=lambda q, e, n, v: [],
         s=TEST.model_copy(update={"data": papers.parent}),
         out=out,

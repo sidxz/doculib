@@ -35,24 +35,9 @@ def start(db: Db, viewer: str, request: dict[str, Any], streamed: bool) -> str:
             "request": request,
             "summaries": [],
             "reviews": [],
-            "summary_attempts": 0,
         }
     )
     return run_id
-
-
-def reserve_summary(db: Db, run_id: str, viewer: str, most: int = 2) -> dict[str, Any] | None:
-    """Run `run_id`, one more summary attempt counted on it, if it is `viewer`'s, done, and has
-    had fewer than `most`; else None. One update, so two at once cannot both take the last."""
-    return db.runs.find_one_and_update(
-        {"_id": run_id, "viewer": viewer, "status": "done", "summary_attempts": {"$lt": most}},
-        {"$inc": {"summary_attempts": 1}},
-    )
-
-
-def give_back(db: Db, run_id: str) -> None:
-    """An attempt that cost nothing, not counted after all."""
-    db.runs.update_one({"_id": run_id}, {"$inc": {"summary_attempts": -1}})
 
 
 def finish(db: Db, run_id: str, status: str, **fields: Any) -> None:

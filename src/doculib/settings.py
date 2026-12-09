@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from doculib.config import DEFAULT_MODELS, check_viewer, runnable
+from doculib.config import DEFAULT_MODELS, runnable
 
 
 def env_file() -> Path:
@@ -33,35 +33,21 @@ class Settings(BaseSettings):
     qdrant_key: SecretStr | None = None  # None: a keyless Qdrant, and no key is sent
     dense_datatype: Literal["float32", "float16"] = "float32"
     log_level: str = "INFO"
-    user: str = "local"  # the one viewer when ORCID sign-in is off
     claim_model: str = DEFAULT_MODELS["claim"]
     judge_model: str = DEFAULT_MODELS["judge"]
     summary_model: str = DEFAULT_MODELS["summary"]
     review_model: str = DEFAULT_MODELS["review"]
     # the site's raw values: web.site.Site.from_settings parses and checks them
-    settings_panel: str = Field("", validation_alias="DOCULIB_SETTINGS")
     add_paper: str = ""
-    review: str = ""
     secret: SecretStr = SecretStr("")
     orcid_client_id: str = ""
     orcid_client_secret: SecretStr = SecretStr("")
     public_url: str = ""
     orcid_base: str = ""
-    ask_per_day: str = ""
-    collaborator_per_day: str = ""
-    open_per_day_total: str = ""
     collaborators: str = ""
     footer_links: str = ""
     umami_src: str = ""
     umami_website_id: str = ""
-
-    @field_validator("user")
-    @classmethod
-    def _a_user_id(cls, v: str) -> str:
-        try:
-            return check_viewer(v)
-        except ValueError as e:
-            raise ValueError(f"DOCULIB_USER: {e}") from None
 
     @field_validator("claim_model", "judge_model", "summary_model", "review_model")
     @classmethod

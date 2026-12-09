@@ -10,9 +10,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
 from doculib.web import orcid
-from doculib.web.deps import HttpDep, SiteDep, get_db, resolved
+from doculib.web.deps import HttpDep, SiteDep
 from doculib.web.schemas import Me
-from doculib.web.site import SignIn, Site, allowance, per_day
+from doculib.web.site import SignIn, Site
 
 router = APIRouter()
 auth = APIRouter(include_in_schema=False)
@@ -30,12 +30,7 @@ def me(request: Request, site: SiteDep) -> dict[str, Any]:
         "signin": site.signin is not None,
         "orcid": who or None,
         "name": name or None,
-        "per_day": per_day(site, who) if who else None,
-        # signed out, the database is not asked: the page loads with it down
-        "left": allowance(resolved(request, get_db), site, who).left if who else None,
-        "settings": site.settings,
         "add_paper": site.add_paper,
-        "review": site.review,
         "footer_links": list(site.footer_links),
         "analytics": site.analytics,
     }

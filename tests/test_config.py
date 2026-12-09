@@ -84,8 +84,6 @@ def test_importing_doculib_reads_no_setting(tmp_path):
     env = os.environ | {
         "DOCULIB_ENV": str(tmp_path / "none"),
         "DOCULIB_JUDGE_MODEL": "gemini-3",
-        "DOCULIB_USER": "not a user!",
-        "DOCULIB_REVIEW": "maybe",
     }
     r = subprocess.run(
         [
@@ -105,8 +103,3 @@ def test_importing_doculib_reads_no_setting(tmp_path):
 def test_a_model_doculib_cannot_run_stops_the_start(model):
     with pytest.raises(ValidationError, match=f"DOCULIB_JUDGE_MODEL={model}"):
         Settings(_env_file=None, judge_model=model)
-
-
-def test_a_bad_user_stops_the_start():
-    with pytest.raises(ValidationError, match="DOCULIB_USER"):
-        Settings(_env_file=None, user="../x")

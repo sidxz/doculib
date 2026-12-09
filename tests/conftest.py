@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import structlog
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from pydantic import SecretStr
@@ -28,6 +29,7 @@ from doculib.settings import Settings, env_file
 from doculib.verdict import claude_iter
 from doculib.web.app import create_app
 from doculib.web.deps import (
+    current_viewer,
     get_call,
     get_db,
     get_http,
@@ -67,9 +69,7 @@ TEST = Settings(
     data=Path(tempfile.gettempdir()) / f"doculib-test-data-{uuid.uuid4().hex}",  # never data/
 )
 QDRANT = {"qdrant_url": TEST.qdrant_url, "qdrant_key": None}
-SIGNIN_SITE = Site(
-    review=False, signin=SignIn("s", "id", "secret", "https://doculib.example")
-)  # for real_search, real_indexer
+SIGNIN_SITE = Site(signin=SignIn("s", "id", "secret", "https://doculib.example"))
 
 REC = {
     "pmid": 111,
@@ -301,10 +301,22 @@ def _given(value):
     return lambda: value
 
 
-def make_app(*, settings: Settings = TEST, site: Site | None = None, **overrides) -> FastAPI:
-    """create_app(settings, site), each of `overrides` (named as PROVIDERS) given in place of the
-    real one."""
-    app = create_app(settings, site)
+VIEWER = "0000-0002-1825-0097"  # a valid ORCID iD
+
+
+async def _viewer() -> str:  # async, bound to the log context as the real dependency does
+    structlog.contextvars.bind_contextvars(viewer=VIEWER)
+    return VIEWER
+
+
+def make_app(
+    *, settings: Settings = TEST, site: Site | None = None, signed_in: bool = True, **overrides
+) -> FastAPI:
+    """create_app(settings, site) with VIEWER signed in (signed_in=False: nobody is), each of
+    `overrides` (named as PROVIDERS) given in place of the real one."""
+    app = create_app(settings, site if site is not None else Site())
+    if signed_in:
+        app.dependency_overrides[current_viewer] = _viewer
     for name, value in overrides.items():
         app.dependency_overrides[PROVIDERS[name]] = _given(value)
     return app

@@ -10,6 +10,7 @@ from typing import Any, NoReturn
 import httpx
 
 from doculib.claims import Claim, claim_key, claim_prompt_sha, claim_sha
+from doculib.config import check_viewer
 from doculib.db import Db, connect
 from doculib.decisions import get
 from doculib.judge import judge
@@ -71,7 +72,13 @@ def normalize(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def capture(
-    texts: list[tuple[str, str]], *, db: Db, search_fn: Search, s: Settings, out: Path
+    texts: list[tuple[str, str]],
+    *,
+    db: Db,
+    search_fn: Search,
+    s: Settings,
+    viewer: str,
+    out: Path,
 ) -> int:
     """Write (truncating `out`) one JSON line per (text, claim model, judge model, reread) of
     `texts`, a list of (text, claim model), asked as the server on `s` asks; returns the lines."""
@@ -107,7 +114,7 @@ def capture(
                                 claim_model=cm,
                                 reread=rr,
                                 root=s.papers,
-                                viewer=s.user,
+                                viewer=viewer,
                             )  # as the server asks
                         req = SupportRequest(
                             claim=text, claim_model=cm, judge_model=jm, reread_flagged=rr
@@ -198,6 +205,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
     c.add_argument("--mongo-db", default=s.mongo_db)
+    c.add_argument("--viewer", type=check_viewer, required=True, help="the viewer asked as")
     c.add_argument("--out", type=Path, required=True)
     d = sub.add_parser("diff")
     d.add_argument("before", type=Path)
@@ -209,7 +217,7 @@ def main(argv: list[str] | None = None) -> None:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         db = connect(s.mongo, a.mongo_db)
         search_fn = real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)
-        n = capture(stored_texts(db), db=db, search_fn=search_fn, s=s, out=a.out)
+        n = capture(stored_texts(db), db=db, search_fn=search_fn, s=s, viewer=a.viewer, out=a.out)
         print(f"{n} lines written to {a.out}")
     else:
         print(diff(a.before, a.after, json.loads(a.id_map.read_text()) if a.id_map else {}))

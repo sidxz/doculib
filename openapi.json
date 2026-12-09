@@ -1628,39 +1628,9 @@
             ],
             "title": "Name"
           },
-          "per_day": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Per Day"
-          },
-          "left": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Left"
-          },
-          "settings": {
-            "type": "boolean",
-            "title": "Settings"
-          },
           "add_paper": {
             "type": "boolean",
             "title": "Add Paper"
-          },
-          "review": {
-            "type": "boolean",
-            "title": "Review"
           },
           "footer_links": {
             "items": {
@@ -1685,11 +1655,7 @@
           "signin",
           "orcid",
           "name",
-          "per_day",
-          "left",
-          "settings",
           "add_paper",
-          "review",
           "footer_links",
           "analytics"
         ],

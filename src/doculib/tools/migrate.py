@@ -314,7 +314,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument("step", choices=(*STEPS, "all"))
     ap.add_argument("--sqlite", type=Path, required=True)
-    ap.add_argument("--user", type=check_viewer, default=s.user, help="the uploads' owner")
+    ap.add_argument("--user", type=check_viewer, required=True, help="the uploads' owner")
     a = ap.parse_args(argv)
     if not a.sqlite.is_file():
         ap.error(f"no SQLite file at {a.sqlite}")

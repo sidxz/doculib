@@ -11,7 +11,6 @@ from conftest import (
     HIT,
     QDRANT,
     REC,
-    TEST,
     FakeClaude,
     answer,
     corpus,
@@ -20,7 +19,6 @@ from conftest import (
     no_sleep,
 )
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 from pymongo.collection import Collection
 from pymongo.errors import AutoReconnect
 from qdrant_client import QdrantClient
@@ -33,7 +31,6 @@ from doculib.folders import read_meta
 from doculib.inbox import add_pdf
 from doculib.index import ensure_collection, index_passages, prune, set_owners
 from doculib.retrieve import candidates, real_indexer, real_search
-from doculib.settings import Settings
 from doculib.tools.pilot import build
 from doculib.web.deps import current_viewer
 
@@ -58,6 +55,7 @@ def world(tmp_path, monkeypatch):
 
     def app(viewer="local", **kw):
         a = make_app(
+            signed_in=False,
             **{
                 "search_fn": real_search(db, **QDRANT),
                 "db": db,
@@ -68,7 +66,7 @@ def world(tmp_path, monkeypatch):
                 "read_pdf": by_doi,
                 "inbox": w.inbox,
             }
-            | kw
+            | kw,
         )
         if viewer is not None:
             a.dependency_overrides[current_viewer] = lambda: viewer
@@ -172,16 +170,14 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
         with pytest.raises(ValueError):
             check_viewer(bad)
     assert check_viewer("local") == "local" and check_viewer("A-b_9") == "A-b_9"
-    with pytest.raises(ValidationError, match="DOCULIB_USER"):  # at start
-        Settings(_env_file=None, user="../x")
-    # by the dependency, should a bad one get past the settings
-    c = world.app(viewer=None, settings=TEST.model_copy(update={"user": "../x"}))
-    assert c.get("/v1/search", params={"q": "three"}).status_code == 403
-    assert c.get("/v1/papers/PMID111").status_code == 403
-    assert c.get("/v1/papers/111/pdf").status_code == 403
-    assert put(c, 111).status_code == 403
-    assert c.delete("/v1/papers/111/pdf").status_code == 403
-    assert c.post("/v1/claims/support", json={"claim": "Is DnaN a target?"}).status_code == 403
+    # no one is signed in: the dependency answers 401 before any of them is asked
+    c = world.app(viewer=None)
+    assert c.get("/v1/search", params={"q": "three"}).status_code == 401
+    assert c.get("/v1/papers/PMID111").status_code == 401
+    assert c.get("/v1/papers/111/pdf").status_code == 401
+    assert put(c, 111).status_code == 401
+    assert c.delete("/v1/papers/111/pdf").status_code == 401
+    assert c.post("/v1/claims/support", json={"claim": "Is DnaN a target?"}).status_code == 401
     # and by the inbox itself
     with pytest.raises(ValueError):
         add_pdf(

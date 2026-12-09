@@ -303,11 +303,7 @@ class Me(BaseModel):
     signin: bool
     orcid: str | None
     name: str | None
-    per_day: int | None
-    left: int | None
-    settings: bool
     add_paper: bool
-    review: bool
     footer_links: list[FooterLink]
     analytics: Analytics | None
 
