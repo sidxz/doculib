@@ -148,7 +148,6 @@ def test_a_fallback_reply_is_priced_per_attempt():
         "attempts": [("claude-opus-5-5", 2000, 0), ("claude-opus-5", 2000, 200)],
     }
     assert cost("claude-opus-5-5", info) == pytest.approx(0.008 + 0.010 + 0.005)
-    assert cost("claude-opus-5-5", info, batch=True) == pytest.approx(0.0115)
     plain = {"input_tokens": 1000, "output_tokens": 100, "served_by": "claude-opus-5-5"}
     assert cost("claude-opus-5-5", plain) == pytest.approx(0.006)
     assert cost("claude-opus-5-5", plain | {"served_by": "claude-opus-5"}) == pytest.approx(0.0075)

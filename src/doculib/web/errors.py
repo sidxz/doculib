@@ -11,7 +11,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from doculib.claims import ClaimError
 from doculib.judge import ReferenceClaim
-from doculib.llm import ModelError
+from doculib.llm import KeyRefused, ModelError
 from doculib.logs import cause
 
 INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one it cannot use
@@ -52,6 +52,8 @@ def _failure(e: Exception) -> tuple[int, str]:
         return 503, "the search index is not reachable; start the doculib-qdrant container"
     if isinstance(e, PyMongoError):
         return 503, "the database is not reachable; start the doculib-mongo container"
+    if isinstance(e, KeyRefused):  # the person's key: 402 for no credit, else 409 as a missing key
+        return (402 if e.status_code == 402 else 409), str(e)
     if isinstance(e, ModelError):
         return 502, f"a model service failed ({e}); try again"  # its words are ours
     # the type and status only: an upstream body may quote what was sent, key and all

@@ -43,7 +43,35 @@ _unpriced: set[str] = set()  # served models PRICE lacks, already warned about
 
 
 class ModelError(Exception):
-    """A model service failed in a way that is not a refusal."""
+    """A model service failed in a way that is not a refusal; `status_code` is the HTTP status it
+    answered with, if any."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+KEY_FAILS = (401, 402, 403)  # the provider refused the person's key, or found no credit on it
+
+
+class KeyRefused(ModelError):
+    """The person's own key failed (KEY_FAILS): the ask stops instead of failing open. The message
+    names the provider and the status, never the key."""
+
+    def __init__(self, route: Route, status: int):
+        name = ROUTE_NAMES[route]
+        super().__init__(
+            f"{name} says your account has no credit (status 402)"
+            if status == 402
+            else f"{name} refused your key (status {status}); check it in Settings",
+            status,
+        )
+
+
+def _own_key(route: Route, e: Exception) -> None:
+    """Raise KeyRefused when `e` is the provider refusing the person's key or its credit."""
+    if (status := getattr(e, "status_code", None)) in KEY_FAILS:
+        raise KeyRefused(route, status) from e
 
 
 class NoKey(Exception):
@@ -96,7 +124,7 @@ def openai_client(base_url: str | None, key: str) -> Any:
 def params(
     model: str, system: str, user: str, schema: dict[str, Any], max_tokens: int = 16000
 ) -> dict[str, Any]:
-    """One request; valid for messages.create and as a batch request's params."""
+    """One request, as messages.create takes it."""
     return {
         "model": model,
         "max_tokens": max_tokens,
@@ -138,8 +166,8 @@ def read_message(m: Any) -> tuple[str | None, dict[str, Any]]:
 def call_claude(
     client: Any, p: dict[str, Any], plain: bool = False
 ) -> tuple[str | None, dict[str, Any]]:
-    """The real `Call`. Opus carries the server-side refusal fallback (batches cannot, and
-    `plain` requests, which OpenRouter needs, go without it)."""
+    """The real `Call`. Opus carries the server-side refusal fallback; `plain` requests, which
+    OpenRouter needs, go without it."""
     if p["model"].startswith("claude-opus") and not plain:
         m = client.beta.messages.create(**p, betas=[FALLBACK_BETA], fallbacks="default")
     else:
@@ -252,7 +280,7 @@ def _rejected(p: dict[str, Any], e: Any) -> dict[str, Any]:
     if e.code not in POLICY:
         slog.error("OpenAI failed a request", model=p["model"], **cause(e))
         status = getattr(e, "status_code", None)  # never str(e): it may quote the key
-        raise ModelError(f"{type(e).__name__} (status {status})") from e
+        raise ModelError(f"{type(e).__name__} (status {status})", status) from e
     return {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -367,12 +395,16 @@ def make_call(
 
     def call(p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
         name, q = send(p)
-        if route != "openrouter":
-            return (call_claude if name == "anthropic" else call_openai)(client(name), q)
-        if name == "openai":
-            text, info = call_openai(client(name), q)
-            return text, _home(info)
-        text, info = call_claude(client(name), q, plain=True)
+        try:
+            if route != "openrouter":
+                return (call_claude if name == "anthropic" else call_openai)(client(name), q)
+            if name == "openai":
+                text, info = call_openai(client(name), q)
+                return text, _home(info)
+            text, info = call_claude(client(name), q, plain=True)
+        except Exception as e:
+            _own_key(route, e)
+            raise
         info = _home(info)
         if info["refusal"]:
             info["keep_refusal"] = False
@@ -392,25 +424,30 @@ def make_stream_call(
 
     def stream_call(p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
         name, q = send(p)
-        if route != "openrouter":
-            yield from (stream_claude if name == "anthropic" else stream_openai)(client(name), q)
-            return
-        pieces = (
-            stream_openai(client(name), q)
-            if name == "openai"
-            else stream_claude(client(name), q, plain=True)
-        )
-        for x in pieces:
-            if isinstance(x, dict):
-                x = _home(x)
-                if name == "anthropic" and x["refusal"]:
-                    x["keep_refusal"] = False
-            yield x
+        try:
+            if route != "openrouter":
+                own = stream_claude if name == "anthropic" else stream_openai
+                yield from own(client(name), q)
+                return
+            pieces = (
+                stream_openai(client(name), q)
+                if name == "openai"
+                else stream_claude(client(name), q, plain=True)
+            )
+            for x in pieces:
+                if isinstance(x, dict):
+                    x = _home(x)
+                    if name == "anthropic" and x["refusal"]:
+                        x["keep_refusal"] = False
+                yield x
+        except Exception as e:
+            _own_key(route, e)
+            raise
 
     return stream_call
 
 
-def cost(model: str, info: dict[str, Any], batch: bool = False) -> float:
+def cost(model: str, info: dict[str, Any]) -> float:
     """Each attempt at its own model's price: a declined attempt is still billed for its input."""
     attempts = info.get("attempts") or [
         (info.get("served_by"), info["input_tokens"], info["output_tokens"])
@@ -419,7 +456,7 @@ def cost(model: str, info: dict[str, Any], batch: bool = False) -> float:
     for served, tin, tout in attempts:
         pin, pout = PRICE[model] if not served else PRICE.get(served) or _dearest(served)
         usd += tin * pin + tout * pout
-    return float((usd / 1e6 + info.get("searches", 0) * WEB_SEARCH_USD) * (0.5 if batch else 1))
+    return float(usd / 1e6 + info.get("searches", 0) * WEB_SEARCH_USD)
 
 
 def _dearest(served: str) -> tuple[float, float]:

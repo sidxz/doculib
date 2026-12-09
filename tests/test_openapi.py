@@ -44,6 +44,8 @@ def test_every_operation_describes_the_errors_it_answers():
                 want["422"] = VALIDATION
             if path == "/v1/claims/summarize":
                 want["422"] = {"anyOf": [VALIDATION, ERROR]}
+            if path == "/v1/claims/support":  # a key the ask needs: no credit; missing or refused
+                want |= {"402": ERROR, "409": ERROR}
             assert got == want, (method, path)
 
 

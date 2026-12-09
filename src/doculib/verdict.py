@@ -14,7 +14,7 @@ from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
 from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, Stance, claim_block, passage_header
-from doculib.llm import Call, cost, params, schema_of
+from doculib.llm import Call, KeyRefused, cost, params, schema_of
 from doculib.retrieve import Candidate
 
 VERDICT_SYSTEM = """\
@@ -114,7 +114,7 @@ def prompt_sha(model: str) -> str:
 
 
 def verdict_key(model: str, claim_sha_: str, cand: Candidate) -> Key:
-    """The one place a verdict cache key is built; the batch collector writes the same rows."""
+    """The one place a verdict cache key is built; the experiment reads the same rows."""
     return Key("claude", model, prompt_sha(model), claim_sha_, cand.passage_id, cand.sha)
 
 
@@ -187,7 +187,7 @@ def route(v: Verdict, *, organism_named: bool = True) -> Routed:
 
 
 def answer_record(checked: Checked, info: dict[str, Any]) -> dict[str, Any]:
-    """What the decisions table stores for an answer; the batch collector stores the same."""
+    """What the decisions table stores for an answer."""
     return {
         "verdict": checked.verdict.model_dump(),
         "evidence": checked.evidence,
@@ -233,7 +233,8 @@ def claude_iter(
 ) -> Generator[tuple[Candidate, Checked | Refusal | None], None, None]:
     """Cached verdicts first, in candidate order; then each fresh one as its call completes.
 
-    None where the call failed (not cached, asked again). A fresh result is stored before it is
+    None where the call failed (not cached, asked again), unless the person's key failed: then
+    KeyRefused, once the calls in flight are stored. A fresh result is stored before it is
     yielded, and only here, on the consumer's thread, with every paid call recorded in `calls`
     whatever its outcome; closing the stream early cancels the calls not yet started and stores
     every one that ran. use_cache=False neither reads nor writes decisions (latency runs), but
@@ -264,6 +265,8 @@ def claude_iter(
         try:
             text, info = call(step.params(claim, c, model))
             paid = (info, cost(model, info), time.perf_counter() - t0)
+        except KeyRefused:
+            raise  # the ask stops rather than answer with passages left unjudged
         except Exception:  # noqa: BLE001 - fail open: an API error keeps the passage, caches
             return c, None, None, None  # nothing and records nothing (no usage to price)
         if info["refusal"]:
@@ -298,7 +301,7 @@ def claude_iter(
             yield f.result()[:2]
     finally:  # also on an early close: what was paid for is kept
         pool.shutdown(wait=True, cancel_futures=True)
-        store([f.result() for f in running if not f.cancelled()])
+        store([f.result() for f in running if not f.cancelled() and f.exception() is None])
 
 
 def claude_all(

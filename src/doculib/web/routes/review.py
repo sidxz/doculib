@@ -33,6 +33,7 @@ def review_endpoint(
         runs.attach(
             db,
             req.run_id,
+            viewer,
             "reviews",
             {
                 "at": at,

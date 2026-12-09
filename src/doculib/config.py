@@ -71,7 +71,7 @@ PRICE = {
     "gpt-6.1-terra": (1.0, 5.0),
     "gpt-6.2-sol": (2.0, 10.0),
     "gpt-6.2-astra": (8.0, 40.0),
-}  # $/1M in, out, under 272K input; batch halves
+}  # $/1M in, out, under 272K input
 # ponytail: OpenAI's 2025 list price for a web search call, and Anthropic's ($10 per 1,000); the
 # pages it reads are billed as input tokens. Check it against the invoice if the cost matters.
 WEB_SEARCH_USD = 0.01
@@ -135,7 +135,6 @@ DROP: tuple[float, str, str] | None = (0.67, "89931cf0afba5063", "typesafe/jev-1
 # set it to True only when `python -m doculib.tools.experiment report` prints PASS on the filled
 # hand-check
 DROP_VALIDATED = False
-MAX_SPEND_USD = 60.0  # the experiment's outside spend; submit refuses past it
 # the kept set, in the same words for Jev's `relevant` question and Claude's verdict
 NEIGHBOUR = (
     "A passage is relevant when a reader judging the claim would want to see it: it reports, "

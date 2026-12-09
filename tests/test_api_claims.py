@@ -4,6 +4,8 @@ from functools import partial
 from types import SimpleNamespace as NS
 
 import httpx
+import httpx2
+import openai
 import pytest
 from conftest import (
     BODY_HIT,
@@ -613,3 +615,48 @@ def test_support_sends_jev_the_viewers_openrouter_key(claims_app):
     c = TestClient(claims_app(http=jev, keys={"openrouter": "mine", "anthropic": "decoy"}))
     assert c.post("/v1/claims/support", json=ASK).status_code == 200
     assert sent == {"Bearer mine"}
+
+
+KEY = "sk-or-v1-secret-7777"
+
+
+def stops_on_both_endpoints(c: TestClient, status: int, detail: str) -> None:
+    """The plain endpoint answers `status` with `detail`; the stream ends on it as its error event,
+    with no answer; neither says the key."""
+    r = c.post("/v1/claims/support", json=ASK)
+    assert (r.status_code, r.json()["detail"]) == (status, detail)
+    events = lines(c, ASK)
+    assert events[-1] == {"event": "error", "status": status, "detail": detail}
+    assert "done" not in [e["event"] for e in events]
+    assert KEY not in r.text + json.dumps(events)
+
+
+def test_a_key_the_judges_provider_refuses_stops_the_ask_and_says_so(claims_app, tiny_corpus):
+    parse_claim(tiny_corpus[1], FakeClaude(answer), ASK["claim"])  # the judge's is the first call
+
+    def refuse(**kw):
+        request = httpx2.Request("POST", "https://openrouter.ai/api/v1/responses")
+        raise openai.AuthenticationError(
+            f"Invalid key {KEY}", body=None, response=httpx2.Response(401, request=request)
+        )
+
+    client = NS(responses=NS(create=refuse))
+    c = with_factory(
+        claims_app(keys={"openrouter": KEY}),
+        lambda route, key: make_call(route, key, openai=lambda b, k: client),
+    )
+    refused = "OpenRouter refused your key (status 401); check it in Settings"
+    stops_on_both_endpoints(c, 409, refused)
+    assert {r["status"] for r in tiny_corpus[1].runs.find()} == {"error"}
+
+
+def test_an_openrouter_account_without_credit_stops_the_ask_at_jev_and_says_so(claims_app):
+    fake = FakeClaude(answer)
+    jev = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(402, json={"error": {"message": f"no credit on {KEY}"}})
+        )
+    )
+    c = TestClient(claims_app(call=fake, http=jev, keys={"openrouter": KEY}))
+    stops_on_both_endpoints(c, 402, "OpenRouter says your account has no credit (status 402)")
+    assert verdict_calls(fake) == []

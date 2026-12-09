@@ -60,6 +60,23 @@ def test_a_failed_run_is_recorded_with_why(claims_app, tiny_corpus, path):
     assert rec["streamed"] == path.endswith("stream")
 
 
+def test_a_summary_and_a_review_join_only_the_viewers_own_run(claims_app, tiny_corpus):
+    _, db = tiny_corpus
+    run_id = runs.start(db, "0000-0001-5109-3700", ASK, streamed=True)  # another viewer's
+    c = TestClient(
+        claims_app(
+            site=Site(),
+            call=openai([json.dumps(REVIEWED)])[0],
+            stream_call=FakeStream("Yes\n\nSupported by ", "[1].", INFO),
+        )
+    )
+    summary = SUMMARY_REQ | {"sources": [SOURCE | {"passage_id": "PMID111:2-4"}], "run_id": run_id}
+    assert c.post("/v1/claims/summarize", json=summary).status_code == 200
+    assert c.post("/v1/claims/review", json=REVIEW_REQ | {"run_id": run_id}).status_code == 200
+    rec = db.runs.find_one({"_id": run_id})
+    assert rec["summaries"] == [] and rec["reviews"] == []
+
+
 def test_a_summary_and_a_review_join_their_run(claims_app, tiny_corpus):
     _, db = tiny_corpus
     run_id = runs.start(db, VIEWER, ASK, streamed=True)

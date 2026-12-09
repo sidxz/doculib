@@ -51,12 +51,14 @@ def finish(db: Db, run_id: str, status: str, **fields: Any) -> None:
         log.warning("run not recorded", run_id=run_id, **cause(e))
 
 
-def attach(db: Db, run_id: str | None, field: str, entry: dict[str, Any]) -> None:
-    """One summary or review added to run `run_id`'s `field`; None, a request naming no run."""
+def attach(db: Db, run_id: str | None, viewer: str, field: str, entry: dict[str, Any]) -> None:
+    """One summary or review added to `field` of run `run_id`, if it is `viewer`'s; None, a
+    request naming no run."""
     if run_id is None:
         return
     try:
-        if not db.runs.update_one({"_id": run_id}, {"$push": {field: entry}}).matched_count:
+        mine = {"_id": run_id, "viewer": viewer}
+        if not db.runs.update_one(mine, {"$push": {field: entry}}).matched_count:
             log.warning("no such run", run_id=run_id, field=field)
     except PyMongoError as e:
         log.warning("run not recorded", run_id=run_id, field=field, **cause(e))

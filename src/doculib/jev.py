@@ -12,6 +12,7 @@ from doculib.claims import Claim, Entity, claim_sha
 from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
+from doculib.llm import KEY_FAILS, KeyRefused
 from doculib.retrieve import Candidate
 
 YNS = {
@@ -192,9 +193,10 @@ def jev_all(
     tries: int = 3,
     fresh: bool = False,
 ) -> dict[str, JevDecision | None]:
-    """Jev's decision per passage id; None where Jev failed, which keeps the passage. `fresh`
-    asks again and stores each answer in place of the old one. With no `key` nothing is asked: the
-    cache is read, and every other passage is None."""
+    """Jev's decision per passage id; None where Jev failed, which keeps the passage, unless the
+    key failed: KeyRefused, once what was paid for is kept. `fresh` asks again and stores each
+    answer in place of the old one. With no `key` nothing is asked: the cache is read, and every
+    other passage is None."""
     cs = claim_sha(claim)
     keys = {c.passage_id: jev_key(cs, c) for c in cands}
     out: dict[str, JevDecision | None] = {}
@@ -209,6 +211,7 @@ def jev_all(
         out |= dict.fromkeys(c.passage_id for c in todo)
     elif todo:
         headers = {"Authorization": f"Bearer {key}"}
+        refused: list[int] = []  # the status of each call whose key failed
 
         def one(
             c: Candidate,
@@ -217,7 +220,9 @@ def jev_all(
             try:
                 body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
                 raw = post_json(http, JEV_URL, body, headers, tries)
-            except Exception:  # noqa: BLE001 - fail open: keep the passage, whatever broke;
+            except Exception as e:  # noqa: BLE001 - fail open: keep the passage, whatever broke;
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in KEY_FAILS:
+                    refused.append(e.response.status_code)  # but a failed key stops the ask
                 return c, None, None, None  # no reply, so no usage to record
             latency = time.perf_counter() - t0
             try:
@@ -247,4 +252,6 @@ def jev_all(
                 rows.append((keys[c.passage_id], raw, latency, usage.get("cost")))
         record(db, calls)  # first: a decision is never kept without the call that paid for it
         put_many(db, rows, replace=fresh)
+        if refused:
+            raise KeyRefused("openrouter", refused[0])  # Jev runs on the OpenRouter key
     return {c.passage_id: out[c.passage_id] for c in cands}

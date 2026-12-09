@@ -2,6 +2,7 @@ import copy
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
 
+import anthropic
 import httpx2
 import openai
 import pytest
@@ -10,6 +11,7 @@ from doculib.claims import Claim
 from doculib.llm import (
     FALLBACK_BETA,
     OPENROUTER,
+    KeyRefused,
     ModelError,
     NoKey,
     anthropic_client,
@@ -364,7 +366,23 @@ def test_a_failing_call_never_puts_the_key_in_the_log_or_the_error(caplog):
         call(params(LUNA, "SYS", "USER", schema_of(Verdict)))
     assert "AuthenticationError" in caplog.text  # it was logged, and without the key
     assert key not in str(e.value) and key not in caplog.text
-    assert "AuthenticationError" in str(e.value) and "401" in str(e.value)
+    assert str(e.value) == "OpenAI refused your key (status 401); check it in Settings"
+
+
+def test_a_stream_on_an_account_without_credit_says_so_and_names_the_provider():
+    key = "sk-ant-secret-0000"
+
+    def stream(**kw):
+        request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        raise anthropic.APIStatusError(
+            f"no credit on {key}", body=None, response=httpx2.Response(402, request=request)
+        )
+
+    client = NS(beta=NS(messages=NS(stream=stream)), messages=NS(stream=stream))
+    call = make_stream_call("anthropic", key, anthropic=lambda b, k: client, openai=never)
+    with pytest.raises(KeyRefused) as e:
+        list(call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict))))
+    assert str(e.value) == "Anthropic says your account has no credit (status 402)"
 
 
 def test_a_claude_stream_through_openrouter_is_plain_mapped_back_and_not_kept_on_refusal():

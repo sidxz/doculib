@@ -55,7 +55,23 @@ def support_routes(
     }
 
 
-@direct.post("/claims/support", response_model=SupportAnswer, response_model_exclude_unset=True)
+ERROR = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}
+KEY_FAILED: dict[int | str, dict[str, Any]] = {
+    402: {"description": "A model provider says the account has no credit", "content": ERROR},
+    409: {
+        "description": "A model key the ask needs is not saved, or its provider refused it; or a"
+        " fresh ask of an experiment claim",
+        "content": ERROR,
+    },
+}
+
+
+@direct.post(
+    "/claims/support",
+    response_model=SupportAnswer,
+    response_model_exclude_unset=True,
+    responses=KEY_FAILED,
+)
 def support_endpoint(
     req: SupportRequest,
     viewer: Viewer,
@@ -172,14 +188,17 @@ def summarize_endpoint(
     }
     return StreamingResponse(
         summary_lines(
-            summarize(db, stream_calls(route, keys[route]), req), partial(noted, db, req, asked)
+            summarize(db, stream_calls(route, keys[route]), req),
+            partial(noted, db, req, viewer, asked),
         ),
         media_type="application/x-ndjson",
     )
 
 
-def noted(db: Db, req: SummaryRequest, asked: dict[str, Any], got: dict[str, Any]) -> None:
-    runs.attach(db, req.run_id, "summaries", asked | got)
+def noted(
+    db: Db, req: SummaryRequest, viewer: str, asked: dict[str, Any], got: dict[str, Any]
+) -> None:
+    runs.attach(db, req.run_id, viewer, "summaries", asked | got)
 
 
 def own_run(db: Db, req: SummaryRequest, viewer: str, root: Path) -> SummaryRequest:

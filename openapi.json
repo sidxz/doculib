@@ -227,6 +227,26 @@
               }
             }
           },
+          "402": {
+            "description": "A model provider says the account has no credit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A model key the ask needs is not saved, or its provider refused it; or a fresh ask of an experiment claim",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {

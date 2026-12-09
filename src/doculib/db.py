@@ -58,7 +58,6 @@ def connect(url: str, name: str) -> Db:
             unique=True,
         )
         db.calls.create_index([(f, 1) for f in ("stage", "model", "claim_sha", "created_at")])
-        db.runs.create_index([("viewer", 1), ("started_at", 1)])  # lookups by viewer
         _ensured.add((url, name))
     return db
 

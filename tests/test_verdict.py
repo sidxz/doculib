@@ -9,6 +9,7 @@ from conftest import CLAIM, HIT, FakeClaude
 from doculib.claims import claim_sha
 from doculib.config import NEIGHBOUR
 from doculib.decisions import get
+from doculib.llm import KeyRefused
 from doculib.retrieve import candidates
 from doculib.verdict import (
     Checked,
@@ -262,3 +263,17 @@ def test_closing_the_stream_keeps_what_was_paid_for(tiny_corpus, cand):
     assert get(db, verdict_key(OPUS, claim_sha(CLAIM), cands[0])) is not None
     assert len(fake.calls) <= 2
     assert db.decisions.count_documents({}) == len(fake.calls)
+
+
+def test_a_refused_key_stops_the_verdicts_and_keeps_what_was_paid_for(tiny_corpus, cand):
+    db, cands = tiny_corpus[1], _three(cand)
+
+    def answer(p):  # the first passage's call is answered, last; the others' key is refused
+        if "Line " in p["messages"][0]["content"]:
+            raise KeyRefused("openrouter", 401)
+        time.sleep(0.2)
+        return json.dumps(VERDICT)
+
+    with pytest.raises(KeyRefused, match="OpenRouter refused your key"):
+        claude_all(db, FakeClaude(answer), CLAIM, cands, OPUS, workers=3)
+    assert get(db, verdict_key(OPUS, claim_sha(CLAIM), cands[0])) is not None
