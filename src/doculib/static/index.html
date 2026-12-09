@@ -455,6 +455,7 @@ mark {
           <button type="button" class="plain" id="add-check">Check</button>
           <button type="button" class="plain" id="add-open">Open PDF
             <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
+          <button type="button" class="plain" id="add-libkey">Open in LibKey</button>
         </div>
         <label class="drop" id="add-drop" for="add-file">
           <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
@@ -2163,6 +2164,13 @@ $("add-open").addEventListener("click", () => {
   const pmid = pmidOf();
   if (pmid === null) showAdd("Enter the paper's PMID, a number.", { tone: "bad" });
   else openPdf(pmid);
+});
+// LibKey (Third Iron) takes a PMID as is and opens the paper through the reader's own library:
+// it asks for the library once, kept in their browser, and the library's login gives access.
+$("add-libkey").addEventListener("click", () => {
+  const pmid = pmidOf();
+  if (pmid === null) showAdd("Enter the paper's PMID, a number.", { tone: "bad" });
+  else window.open(`https://libkey.io/${pmid}`, "_blank", "noopener");
 });
 $("add-pmid").addEventListener("keydown", (e) => {  // Enter in the PMID box checks it
   if (e.key === "Enter") $("add-check").click();
