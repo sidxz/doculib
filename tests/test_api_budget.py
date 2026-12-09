@@ -36,10 +36,23 @@ def test_a_budget_is_saved_read_back_and_removed(client, tiny_corpus):
 
 @pytest.mark.parametrize(
     "bad",
-    [{"tz": "Mars/Olympus_Mons"}, {"tz": "../../etc/passwd"}, {"usd": 0}, {"reset": "daily"}],
+    [
+        {"tz": "Mars/Olympus_Mons"},
+        {"tz": "../../etc/passwd"},
+        {"tz": "America"},  # a folder of zones, not a zone
+        {"usd": 0},
+        {"reset": "daily"},
+    ],
 )
 def test_a_budget_the_server_cannot_keep_is_a_422(client, bad):
     assert client.put("/v1/budget", json=WEEKLY | bad).status_code == 422
+
+
+@pytest.mark.parametrize("usd", ["Infinity", "NaN"])
+def test_a_budget_of_no_number_is_a_422(client, usd):
+    body = f'{{"usd": {usd}, "reset": "weekly", "tz": "UTC"}}'  # JSON the server's parser allows
+    r = client.put("/v1/budget", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422
 
 
 def test_signed_out_there_is_no_budget_to_read_or_set(tiny_corpus):

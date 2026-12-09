@@ -325,7 +325,7 @@ class BudgetIn(BaseModel):
     """A budget to keep; `usd` None removes it. `tz` is the browser's IANA time zone, in which
     the week starts Monday and the month on the 1st."""
 
-    usd: Annotated[float, Field(gt=0)] | None
+    usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None
     reset: Literal["weekly", "monthly", "never"]
     tz: str
 
@@ -334,7 +334,7 @@ class BudgetIn(BaseModel):
     def known_zone(cls, tz: str) -> str:
         try:
             ZoneInfo(tz)
-        except (ValueError, ZoneInfoNotFoundError):
+        except (ValueError, OSError, ZoneInfoNotFoundError):  # OSError: a folder such as "America"
             raise ValueError(f"{tz!r} is not a time zone") from None
         return tz
 

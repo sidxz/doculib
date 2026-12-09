@@ -125,8 +125,12 @@ def test_the_header_shows_what_the_persons_keys_paid_for_and_settings_holds_thei
     # the bar replaces the tab's own running total, and follows every paid step
     assert "Cumulative Session Cost" not in html and "spend(" not in html
     assert "sessionStorage.getItem(SESSION_COST)" not in html
-    for after in ("answer = ev.response;", "summaryRuns.push(", "reviewRuns.push("):
-        assert "loadUsage();" in html[html.index(after) : html.index(after) + 400]
+    for paid in ("ask(claim)", "summarize()", "reviewAnswer()", "addPdf(pmid, file)"):
+        body = html[html.index(f"async function {paid} {{") :]
+        body = body[: body.index("\n}\n")]
+        # once it settles, ok or not: a step that failed was still billed
+        assert "loadUsage();" in body[body.index("} catch (e) {") :], paid
+    assert ".budget .how" in html  # the budget's help line looks like the providers'
 
 
 def test_the_page_maps_supporting_and_refuting_papers_by_year():

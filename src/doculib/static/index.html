@@ -115,7 +115,7 @@ button, select, textarea { font: inherit; color: inherit; }
   padding: .9rem 0; border-top: 1px solid var(--rule);
 }
 .provider > label { display: block; font-weight: 600; margin-bottom: .2rem; }
-.provider .how { flex-basis: 100%; margin: 0; color: var(--soft); }
+.provider .how, .budget .how { flex-basis: 100%; margin: 0; color: var(--soft); }
 .rec {
   margin-left: .4rem; padding: 0 .45rem; border: 1px solid currentColor; border-radius: 99px;
   color: var(--supports); font: 500 .75rem var(--sans); vertical-align: 1px;
@@ -1000,6 +1000,7 @@ async function ask(claim) {
   }
   if (!ended) showError(DROPPED);
   running = false;
+  loadUsage();  // ok or not: a step that failed was still billed
   setStatus("");
   if (answer && !$("progress").hidden) {  // seen full a moment, then gone
     $("progress-bar").value = $("progress-bar").max;
@@ -1049,7 +1050,6 @@ const ON_EVENT = {
   },
   done(ev) {
     answer = ev.response;
-    loadUsage();
     typedClaim = answer.typed_claim;
     lists = {
       supports: answer.supports, refutes: answer.refutes, near_misses: answer.near_misses,
@@ -1720,7 +1720,6 @@ async function summarize() {
           finished = true;
           summaryRuns.push({ model: ev.model, asked, usd: ev.cost_usd || 0, cached: ev.cached,
             ms: performance.now() - t0 });
-          loadUsage();
         }
         else {
           summaryText = "";  // a summary that failed part-way shows only why
@@ -1739,6 +1738,7 @@ async function summarize() {
       summaryNote = { text: "Something went wrong showing the summary.", bad: true };
     }
   }
+  loadUsage();  // ok or not: a summary cut off was still billed
   if (abort.signal.aborted) return;
   if (!ended) {
     summaryText = "";
@@ -1798,13 +1798,13 @@ async function reviewAnswer() {
       next = await response.json();
       reviewRuns.push({ model: next.model, asked, usd: next.cost_usd || 0, cached: next.cached,
         ms: performance.now() - t0 });
-      loadUsage();
     }
   } catch (e) {
     if (abort.signal.aborted) return;  // a new ask or summary replaced this review
     console.error(e);
     next = { error: "The connection dropped before the cross validation came back." };
   }
+  loadUsage();  // ok or not: a malformed review was still billed
   if (abort.signal.aborted) return;
   review = next;
   render();
@@ -2426,6 +2426,7 @@ async function addPdf(pmid, file) {
   } finally {
     busy(false);
   }
+  loadUsage();  // the design check may have been paid
   stepsEnd(out?.outcome === "added");
   if (out?.outcome === "added") {
     addedPmids.add(pmid);

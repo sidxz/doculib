@@ -3,6 +3,7 @@ The API is under /v1; the page, /health and ORCID sign-in are at the root, as OR
 the callback it has registered. Run it with uvicorn's factory: doculib.web.app:create_app."""
 
 import importlib.metadata
+import math
 import os
 import threading
 import uuid
@@ -13,6 +14,8 @@ from typing import Any
 
 import structlog
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pymongo.errors import PyMongoError
 
@@ -76,6 +79,13 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex, path=request.url.path)
         return await call_next(request)
+
+    @app.exception_handler(RequestValidationError)
+    def unprocessable(request: Request, e: RequestValidationError) -> JSONResponse:
+        """FastAPI's own 422, except that it repeats a NaN or Infinity sent as text: as a number
+        it is not JSON, and the 422 would fail to be written."""
+        finite = {float: lambda x: x if math.isfinite(x) else str(x)}
+        return JSONResponse({"detail": jsonable_encoder(e.errors(), custom_encoder=finite)}, 422)
 
     @app.exception_handler(PyMongoError)
     def database_down(request: Request, e: PyMongoError) -> JSONResponse:
