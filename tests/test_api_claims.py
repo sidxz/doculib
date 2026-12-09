@@ -275,32 +275,6 @@ def test_a_model_service_failure_is_a_502_and_an_error_event(claims_app):
     assert (event["event"], event["status"]) == ("error", 502)
 
 
-def test_a_missing_key_is_a_503(claims_app, monkeypatch):
-    c = TestClient(claims_app())
-    monkeypatch.delenv("OPENROUTER_API_KEY")
-    r = c.post("/v1/claims/support", json=ASK)
-    assert r.status_code == 503 and "OPENROUTER_API_KEY" in r.json()["detail"]
-    events = lines(c, ASK)
-    assert [e["event"] for e in events] == ["claim", "error"] and events[1]["status"] == 503
-
-
-@pytest.mark.parametrize(
-    ("model", "key"), [("gpt-6-luna", "OPENAI_API_KEY"), ("claude-opus-5-5", "ANTHROPIC_API_KEY")]
-)
-def test_a_judge_whose_key_is_missing_is_a_503_not_every_verdict_failing(
-    claims_app, monkeypatch, model, key
-):
-    monkeypatch.delenv(key)
-    monkeypatch.setattr(
-        "anthropic.lib.credentials.default_credentials", lambda **kw: None
-    )  # and no `ant auth login` profile either
-    # the claim typed on a fake Claude, as it needs no key here
-    c = TestClient(claims_app(settings=TEST.model_copy(update={"judge_model": model})))
-    r = c.post("/v1/claims/support", json=ASK)
-    assert r.status_code == 503 and key in r.json()["detail"]
-    assert lines(c, ASK)[-1]["status"] == 503
-
-
 def test_bad_requests_are_rejected_before_any_call(claims_app):
     fake = FakeClaude(answer)
     c = TestClient(claims_app(call=fake))

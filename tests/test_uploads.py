@@ -44,7 +44,6 @@ FIX = Path(__file__).parent / "fixtures"
 def world(tmp_path, monkeypatch):
     """PMID111 abstract-only and indexed; the real search and indexer over an in-memory Qdrant.
     `app(viewer)` is a client acting for `viewer` (None: the app's own current_viewer)."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")
     papers, db = corpus(tmp_path, REC)
     client = QdrantClient(":memory:")
@@ -195,8 +194,30 @@ def test_viewer_must_be_a_safe_name(world, tmp_path, monkeypatch):
             read=by_doi,
             root=world.papers,
             inbox=world.inbox,
+            openrouter_key="test-key",
         )
     assert not world.inbox.exists() and not (tmp_path / "x").exists()
+
+
+def test_an_upload_without_an_openrouter_key_is_added_with_no_design_and_no_jev_call(world):
+    seen = []
+    http = web()
+    http.event_hooks["request"].append(lambda r: seen.append(str(r.url)))
+    out = add_pdf(
+        555,
+        PDF,
+        viewer="local",
+        anyway=frozenset({"not_tb"}),
+        db=world.db,
+        http=http,
+        indexer=real_indexer(**QDRANT),
+        read=by_doi,
+        root=world.papers,
+        inbox=world.inbox,
+        openrouter_key=None,
+    )
+    assert out["outcome"] == "added" and out["ranking"]["design"] is False
+    assert seen and not any("decisions" in u for u in seen)
 
 
 def test_remove_puts_the_abstract_back_for_the_uploader(world):
@@ -214,7 +235,7 @@ def test_a_new_pmid_is_an_upload_only(world):
     local, bob = world.app("local"), world.app("bob")
     out = put(local, 555, anyway=("not_tb",)).json()
     assert out["outcome"] == "added" and out["id"].startswith("UP555-")
-    assert out["was_abstract"] is False and out["ranking"] == {"citations": True, "design": True}
+    assert out["was_abstract"] is False and out["ranking"] == {"citations": True, "design": False}
     assert not (world.papers / "PMID555").exists() and world.db.papers.count_documents({}) == 1
     assert read_meta(out["id"], world.papers)["anyway"] == ["not_tb"]
     assert local.get("/v1/papers/555/pdf").json()["removable"] is True

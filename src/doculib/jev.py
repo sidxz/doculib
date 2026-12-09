@@ -12,7 +12,6 @@ from doculib.claims import Claim, Entity, claim_sha
 from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
-from doculib.llm import require
 from doculib.retrieve import Candidate
 
 YNS = {
@@ -187,12 +186,15 @@ def jev_all(
     http: httpx.Client,
     claim: Claim,
     cands: list[Candidate],
+    *,
+    key: str | None,
     workers: int = JEV_WORKERS,
     tries: int = 3,
     fresh: bool = False,
 ) -> dict[str, JevDecision | None]:
     """Jev's decision per passage id; None where Jev failed, which keeps the passage. `fresh`
-    asks again and stores each answer in place of the old one."""
+    asks again and stores each answer in place of the old one. With no `key` nothing is asked: the
+    cache is read, and every other passage is None."""
     cs = claim_sha(claim)
     keys = {c.passage_id: jev_key(cs, c) for c in cands}
     out: dict[str, JevDecision | None] = {}
@@ -203,8 +205,10 @@ def jev_all(
             todo.append(c)
         else:
             out[c.passage_id] = normalize(hit["response"])
-    if todo:
-        headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
+    if todo and key is None:
+        out |= dict.fromkeys(c.passage_id for c in todo)
+    elif todo:
+        headers = {"Authorization": f"Bearer {key}"}
 
         def one(
             c: Candidate,

@@ -108,7 +108,6 @@ def world(tmp_path, monkeypatch):
     """PMID111 abstract-only and PMC999 (PMID 222) in full, both indexed; `make(**kw)` builds the
     app with these fakes and the real indexer, acting for "local", whose PDFs are in `mine`;
     `points(pid)` lists a paper's passage ids in Qdrant."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")  # retries, rate limits
     papers, db, inbox = tmp_path / "papers", mongo_db(tmp_path), tmp_path / "inbox"
     build_paper(REC, None, None, papers)

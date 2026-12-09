@@ -13,7 +13,6 @@ from doculib.config import ICITE, ICITE_BATCH, JEV_MODEL, JEV_URL, JEV_WORKERS
 from doculib.db import Db
 from doculib.folders import read_blocks, read_lines
 from doculib.jev import post_json
-from doculib.llm import require
 from doculib.pmc import retrying_get
 from doculib.rank import DESIGNS, design_from_types
 
@@ -150,6 +149,7 @@ def classify_designs(
     db: Db,
     http: httpx.Client,
     *,
+    key: str,
     root: Path,
     max_usd: float,
     limit: int | None = None,
@@ -168,7 +168,7 @@ def classify_designs(
         key=lambda d: (not d["has_fulltext"], d["year"] is None, -(d["year"] or 0), d["pmid"])
     )
     todo = [(d["_id"], d["pmid"], d["title"]) for d in silent]
-    headers = {"Authorization": f"Bearer {require('OPENROUTER_API_KEY')}"}
+    headers = {"Authorization": f"Bearer {key}"}
 
     def one(paper: tuple[str, int, str]) -> tuple[tuple[int, str, float], float] | None:
         pid, pmid, title = paper

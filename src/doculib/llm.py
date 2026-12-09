@@ -22,7 +22,6 @@ from doculib.config import (
     served_on,
 )
 from doculib.logs import cause
-from doculib.settings import env_file
 
 Call = Callable[
     [dict[str, Any]], tuple[str | None, dict[str, Any]]
@@ -80,12 +79,6 @@ def load_env(path: Path) -> None:
             os.environ.setdefault(k.strip(), v.strip().strip("'\""))
 
 
-def require(name: str) -> str:
-    if not os.environ.get(name):
-        raise RuntimeError(f"{name} is not set; put it in {env_file()}")
-    return os.environ[name]
-
-
 def anthropic_client(base_url: str | None, key: str) -> Any:
     import anthropic
 
@@ -98,20 +91,6 @@ def openai_client(base_url: str | None, key: str) -> Any:
     import openai
 
     return openai.OpenAI(api_key=key, base_url=base_url, max_retries=4)
-
-
-def require_key(model: str) -> None:
-    """The 503 naming the key `model` needs, for a step whose calls fail open one by one and
-    would each swallow it: a missing OpenAI key, or Claude with no key, token or profile."""
-    if provider(model) == "openai":
-        require("OPENAI_API_KEY")
-    elif not os.environ.get("ANTHROPIC_API_KEY"):
-        from anthropic.lib.credentials import default_credentials  # what the client would find
-
-        if default_credentials() is None:
-            raise RuntimeError(
-                f"ANTHROPIC_API_KEY is not set; put it in {env_file()} or run `ant auth login`"
-            )
 
 
 def params(

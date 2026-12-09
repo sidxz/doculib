@@ -12,6 +12,7 @@ from conftest import (
     HIT,
     VERDICT,
     FakeClaude,
+    _schema,
     answer,
     jev_reply,
     keeping_jev,
@@ -32,7 +33,6 @@ CAL = (0.5, JEV_PROMPT_SHA, "typesafe/jev-1.13-20260917")
 def world(tiny_corpus, monkeypatch):
     """Run `judge` (or `fn`) on the tiny corpus with a fake Jev (relevant 0.01) and fake Claude."""
     papers, db = tiny_corpus
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.jev")
     w = {
         "db": db,
@@ -55,6 +55,7 @@ def world(tiny_corpus, monkeypatch):
             db=db,
             search_fn=lambda q, e, n, v: [HIT],
             http=http,
+            openrouter_key="test-key",
             call=w["fake"],
             root=papers,
             **kw,
@@ -252,6 +253,14 @@ def test_closing_the_events_keeps_every_verdict_already_asked(three_passages):
     assert stored == len(verdict_calls(fake)) >= 2
 
 
+def test_the_claim_is_typed_with_the_claim_call_and_judged_with_the_judge_call(three_passages):
+    _, _, run = three_passages
+    typer, judge_call = FakeClaude(answer), FakeClaude(answer)
+    list(run(judge_call, claim_call=typer))
+    assert {_schema(p) for p in typer.calls} == {"Claim"}
+    assert {_schema(p) for p in judge_call.calls} == {"Verdict"}
+
+
 @pytest.mark.parametrize("organism,flagged", [(None, False), (CLAIM.organism, True)])
 def test_an_unstated_organism_flags_claudes_item_only_when_the_claim_names_one(
     world, organism, flagged
@@ -307,7 +316,6 @@ def paper_world(full_corpus, monkeypatch):
     """run(fn, **kw) on PMC999's Results passage: the judge flags its condition as not stated;
     a re-read answers w["reread"]."""
     papers, db = full_corpus
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     w = {"reread": REREAD}
 
     def reply(p):
@@ -324,6 +332,7 @@ def paper_world(full_corpus, monkeypatch):
             db=db,
             search_fn=lambda q, e, n, v: [BODY_HIT],
             http=keeping_jev(),
+            openrouter_key="test-key",
             call=call or w["fake"],
             root=papers,
             drop=None,

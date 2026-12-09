@@ -204,6 +204,8 @@ def judge_events(
     search_fn: Search,
     http: httpx.Client,
     call: Call,
+    claim_call: Call | None = None,
+    openrouter_key: str | None = None,
     model: str = DEFAULT_MODELS["judge"],
     claim_model: str = DEFAULT_MODELS["claim"],
     fresh: bool = False,
@@ -222,7 +224,7 @@ def judge_events(
     at `reference_run`. Searches as `viewer` (None: the corpus only)."""
     since = datetime.now(UTC).isoformat()  # the format of decisions.record and put_many
     t = [time.perf_counter()]
-    claim = parse_claim(db, call, text, claim_model, fresh)
+    claim = parse_claim(db, claim_call or call, text, claim_model, fresh)
     if fresh and reference_run and claim_sha(claim) in reference_shas(reference_run):
         raise ReferenceClaim(
             "This claim is one of the experiment's, whose stored answers are its "
@@ -234,7 +236,7 @@ def judge_events(
         search_fn(search_query(claim), edition, limit, viewer), edition, db, root, viewer
     )
     t.append(time.perf_counter())
-    jev = jev_all(db, http, claim, cands, fresh=fresh) if cands else {}
+    jev = jev_all(db, http, claim, cands, key=openrouter_key, fresh=fresh) if cands else {}
     t.append(time.perf_counter())
     cs = claim_sha(claim)
     kept = [
@@ -400,6 +402,8 @@ def judge(
     search_fn: Search,
     http: httpx.Client,
     call: Call,
+    claim_call: Call | None = None,
+    openrouter_key: str | None = None,
     model: str = DEFAULT_MODELS["judge"],
     claim_model: str = DEFAULT_MODELS["claim"],
     fresh: bool = False,
@@ -418,6 +422,8 @@ def judge(
         search_fn=search_fn,
         http=http,
         call=call,
+        claim_call=claim_call,
+        openrouter_key=openrouter_key,
         model=model,
         claim_model=claim_model,
         fresh=fresh,

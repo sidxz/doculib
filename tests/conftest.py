@@ -70,8 +70,6 @@ QDRANT = {"qdrant_url": TEST.qdrant_url, "qdrant_key": None}
 SIGNIN_SITE = Site(
     review=False, signin=SignIn("s", "id", "secret", "https://doculib.example")
 )  # for real_search, real_indexer
-# fake keys: a judge's key check passes, and no real key can reach a model from a test
-os.environ["ANTHROPIC_API_KEY"] = os.environ["OPENAI_API_KEY"] = "test-key"
 
 REC = {
     "pmid": 111,
@@ -316,7 +314,6 @@ def make_app(*, settings: Settings = TEST, site: Site | None = None, **overrides
 def claims_app(tiny_corpus, monkeypatch):
     """make(**kw): create_app over tiny_corpus, hits [HIT], FakeClaude(answer) and keeping_jev()."""
     papers, db = tiny_corpus
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     def make(**kw):
         return make_app(
@@ -338,17 +335,18 @@ def three_passages(tmp_path, monkeypatch):
     """(papers, db, events): events(call) is judge_events over three supporting passages, with
     Claude asked one passage at a time."""
     papers, db = corpus(tmp_path, *(REC | {"pmid": n} for n in (111, 222, 333)))
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr("doculib.judge.claude_iter", partial(claude_iter, workers=1))
 
-    def events(call):
+    def events(call, claim_call=None):
         return judge_events(
             "Is DnaN a target?",
             "personal",
             db=db,
             search_fn=lambda q, e, n, v: hits_on(111, 222, 333),
             http=keeping_jev(),
+            openrouter_key="test-key",
             call=call,
+            claim_call=claim_call,
             root=papers,
         )
 

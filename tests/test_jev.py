@@ -17,7 +17,6 @@ FIXTURE = Path(__file__).parent / "fixtures" / "jev.json"
 @pytest.fixture
 def setup(tiny_corpus, monkeypatch):
     papers, db = tiny_corpus
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.jev")
     return db, candidates([HIT], "personal", db, papers)
 
@@ -36,7 +35,7 @@ def serve(reply, status=200):
 def test_the_request_carries_every_question_the_definition_and_the_exclusion(setup):
     db, cands = setup
     http, sent = serve(json.loads(FIXTURE.read_text()))
-    jev_all(db, http, CLAIM, cands)
+    jev_all(db, http, CLAIM, cands, key="test-key")
     body = sent[0]
     assert body["model"] == "typesafe/jev-1.13" and set(body["questions"]) == set(QUESTIONS)
     assert NEIGHBOUR in body["questions"]["relevant"]["instructions"]
@@ -56,21 +55,24 @@ def test_a_refused_relevance_answer_keeps_the_passage_and_caches_nothing(setup):
     reply["answers"]["relevant"] = {"type": "refusal"}
     reply["answers"]["stance"] = {"type": "refusal"}
     http, _ = serve(reply)
-    assert jev_all(db, http, CLAIM, cands) == {"PMID111:2-4": None}
+    assert jev_all(db, http, CLAIM, cands, key="test-key") == {"PMID111:2-4": None}
     assert db.decisions.count_documents({}) == 0
 
 
 def test_a_server_error_is_retried_then_the_passage_is_kept(setup):
     db, cands = setup
     http, calls = serve({"error": "busy"}, status=503)
-    assert jev_all(db, http, CLAIM, cands, tries=5) == {"PMID111:2-4": None} and len(calls) == 5
+    assert (
+        jev_all(db, http, CLAIM, cands, key="test-key", tries=5) == {"PMID111:2-4": None}
+        and len(calls) == 5
+    )
 
 
 def test_a_second_run_asks_jev_nothing(setup):
     db, cands = setup
     http, calls = serve(json.loads(FIXTURE.read_text()))
-    first = jev_all(db, http, CLAIM, cands)
-    assert jev_all(db, http, CLAIM, cands) == first and len(calls) == 1
+    first = jev_all(db, http, CLAIM, cands, key="test-key")
+    assert jev_all(db, http, CLAIM, cands, key="test-key") == first and len(calls) == 1
     row = db.decisions.find_one({"stage": "jev"})
     assert row["cost_usd"] == 0.00004
 
@@ -78,11 +80,16 @@ def test_a_second_run_asks_jev_nothing(setup):
 def test_jev_calls_are_recorded(setup):
     db, cands = setup
     reply = json.loads(FIXTURE.read_text())
-    jev_all(db, serve(reply)[0], CLAIM, cands)
+    jev_all(db, serve(reply)[0], CLAIM, cands, key="test-key")
     reply["answers"]["relevant"] = {"type": "refusal"}  # paid for, though it decides nothing
-    jev_all(db, serve(reply)[0], CLAIM, [replace(cands[0], sha="changed")])
+    jev_all(db, serve(reply)[0], CLAIM, [replace(cands[0], sha="changed")], key="test-key")
     jev_all(
-        db, serve({"error": "busy"}, status=503)[0], CLAIM, [replace(cands[0], sha="down")], tries=1
+        db,
+        serve({"error": "busy"}, status=503)[0],
+        CLAIM,
+        [replace(cands[0], sha="down")],
+        key="test-key",
+        tries=1,
     )  # no reply, no usage: nothing to record
     served = ("typesafe/jev-1.13-20260917", 900, 200, 0.00004)
     assert [
@@ -94,21 +101,12 @@ def test_jev_calls_are_recorded(setup):
     ] == [("jev", *served, "answer"), ("jev", *served, "malformed")]
 
 
-def test_a_missing_key_fails_before_any_call(setup, monkeypatch):
-    db, cands = setup
-    monkeypatch.delenv("OPENROUTER_API_KEY")
-    http, calls = serve(json.loads(FIXTURE.read_text()))
-    with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY"):
-        jev_all(db, http, CLAIM, cands)
-    assert calls == []
-
-
 def test_a_malformed_answer_keeps_the_passage_instead_of_crashing(setup):
     db, cands = setup
     reply = json.loads(FIXTURE.read_text())
     reply["answers"]["stance"] = {"type": "choice", "choice": None, "probabilities": None}
     http, _ = serve(reply)
-    assert jev_all(db, http, CLAIM, cands) == {"PMID111:2-4": None}
+    assert jev_all(db, http, CLAIM, cands, key="test-key") == {"PMID111:2-4": None}
 
 
 def test_one_bad_passage_does_not_discard_the_others_answers(setup, monkeypatch):
@@ -119,10 +117,27 @@ def test_one_bad_passage_does_not_discard_the_others_answers(setup, monkeypatch)
     monkeypatch.setattr(
         "doculib.jev.state_text", lambda claim, c: 1 / 0 if c.passage_id.endswith("9-9") else "s"
     )
-    out = jev_all(db, http, CLAIM, [good, bad], workers=2)
+    out = jev_all(db, http, CLAIM, [good, bad], key="test-key", workers=2)
     assert out[bad.passage_id] is None and out[good.passage_id] is not None
     assert db.decisions.count_documents({}) == 1
 
 
 def test_stance_names_every_stance_jev_may_choose():  # normalize casts a checked choice to it
     assert set(get_args(Stance)) == set(QUESTIONS["stance"]["criteria"])
+
+
+def test_without_a_key_jev_reads_the_cache_and_asks_nothing(setup):
+    db, cands = setup
+    http, calls = serve(json.loads(FIXTURE.read_text()))
+    jev_all(db, http, CLAIM, cands, key="test-key")
+    new = replace(cands[0], passage_id="PMID111:9-9", sha="new")
+    out = jev_all(db, http, CLAIM, [cands[0], new], key=None)
+    assert out[cands[0].passage_id] is not None and out[new.passage_id] is None
+    assert len(calls) == 1
+
+
+def test_jev_sends_the_persons_key(setup):
+    db, cands = setup
+    http, sent = serve(json.loads(FIXTURE.read_text()))
+    jev_all(db, http, CLAIM, cands, key="person-key")
+    assert sent[0]["_auth"] == "Bearer person-key"

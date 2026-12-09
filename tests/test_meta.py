@@ -33,7 +33,6 @@ def meta_rows(db):
 
 @pytest.fixture
 def jev_env(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.jev")
 
 
@@ -98,20 +97,23 @@ def test_a_silent_paper_gets_jevs_design(tiny_corpus, jev_env):
     papers, db = tiny_corpus
     db.paper_meta.insert_one({"_id": 111, "design": None, "design_p": None, "citations": 7})
     http, calls = fake([design_reply()])
-    res = classify_designs(db, http, root=papers, max_usd=1.0)
+    res = classify_designs(db, http, key="test-key", root=papers, max_usd=1.0)
     assert res == {"done": 1, "failed": 0, "spent_usd": 0.00002, "remaining": 0}
     assert meta_rows(db) == [(111, "in_vitro", 0.91, 7)]
     body = json.loads(calls[0].content)
     assert body["state"] == "TITLE: A title.\nABSTRACT: BACKGROUND: One. Two. RESULTS: Three."
     assert (body["model"], body["questions"]) == (JEV_MODEL, DESIGN_QUESTION)
     assert calls[0].headers["Authorization"] == "Bearer test-key"
-    assert classify_designs(db, http, root=papers, max_usd=1.0)["done"] == 0 and len(calls) == 1
+    assert (
+        classify_designs(db, http, key="test-key", root=papers, max_usd=1.0)["done"] == 0
+        and len(calls) == 1
+    )
 
 
 def test_a_paper_pubmed_already_labels_is_never_sent(tmp_path, jev_env):
     papers, db = corpus(tmp_path, {**REC, "pub_types": ["Review"]})
     http, calls = fake([design_reply()])
-    res = classify_designs(db, http, root=papers, max_usd=1.0)
+    res = classify_designs(db, http, key="test-key", root=papers, max_usd=1.0)
     assert calls == [] and res["remaining"] == 0 and meta_rows(db) == []
 
 
@@ -124,7 +126,7 @@ def test_the_spend_cap_stops_between_batches(tmp_path, jev_env):
         ),
     )
     http, calls = fake([design_reply(cost=0.01)])
-    res = classify_designs(db, http, root=papers, max_usd=0.015, batch=1)
+    res = classify_designs(db, http, key="test-key", root=papers, max_usd=0.015, batch=1)
     assert len(calls) == 2 and res["remaining"] == 1
     assert [r[0] for r in meta_rows(db)] == [222, 333]  # the oldest paper is the one left
 
@@ -142,7 +144,7 @@ def test_the_spend_cap_stops_between_batches(tmp_path, jev_env):
 def test_a_refused_design_is_stored_as_other(tiny_corpus, jev_env, answer):
     papers, db = tiny_corpus
     http, _ = fake([{"model": "m", "usage": {"cost": 0.00001}, "answers": {"design": answer}}])
-    assert classify_designs(db, http, root=papers, max_usd=1.0)["done"] == 1
+    assert classify_designs(db, http, key="test-key", root=papers, max_usd=1.0)["done"] == 1
     assert meta_rows(db) == [(111, "other", 0.0, None)]
 
 
@@ -151,7 +153,7 @@ def test_a_broken_paper_or_a_malformed_reply_does_not_stop_the_run(tmp_path, jev
     shutil.rmtree(papers / "PMID333")
     malformed = {"model": "m", "usage": {"cost": 0.01}, "answers": {"design": "in_vitro"}}
     http, calls = fake([design_reply(cost=0.01), malformed])
-    res = classify_designs(db, http, root=papers, max_usd=1.0, workers=1)
+    res = classify_designs(db, http, key="test-key", root=papers, max_usd=1.0, workers=1)
     assert res == {"done": 2, "failed": 1, "spent_usd": 0.02, "remaining": 1}
     assert len(calls) == 2  # none for the paper whose folder is gone
     assert meta_rows(db) == [(111, "in_vitro", 0.91, None), (222, "other", 0.0, None)]
@@ -161,7 +163,7 @@ def test_a_broken_paper_or_a_malformed_reply_does_not_stop_the_run(tmp_path, jev
 def test_replies_without_a_cost_stop_the_run_after_their_batch(tmp_path, jev_env, usage):
     papers, db = corpus(tmp_path, *({**REC, "pmid": pmid} for pmid in (111, 222, 333)))
     http, calls = fake([{"model": "m", "answers": design_reply()["answers"], **usage}])
-    res = classify_designs(db, http, root=papers, max_usd=1.0, batch=2)
+    res = classify_designs(db, http, key="test-key", root=papers, max_usd=1.0, batch=2)
     assert len(calls) == 2 and len(meta_rows(db)) == 2
     assert res == {"done": 2, "failed": 0, "spent_usd": 0.0, "remaining": 1}
 
@@ -169,7 +171,7 @@ def test_replies_without_a_cost_stop_the_run_after_their_batch(tmp_path, jev_env
 def test_a_dead_key_stops_the_run(tmp_path, jev_env):
     papers, db = corpus(tmp_path, *({**REC, "pmid": pmid} for pmid in (111, 222, 333)))
     http, calls = fake([{"error": "no key"}], status=401)
-    res = classify_designs(db, http, root=papers, max_usd=1.0, batch=2)
+    res = classify_designs(db, http, key="test-key", root=papers, max_usd=1.0, batch=2)
     assert len(calls) == 2 and meta_rows(db) == []
     assert res == {"done": 0, "failed": 2, "spent_usd": 0.0, "remaining": 3}
 
@@ -187,5 +189,8 @@ def test_citations_and_designs_can_be_fetched_for_named_papers_only(tmp_path, je
     assert fetch_citations(db, http, pause=0, pmids=[222]) == 1
     assert len(calls) == 1 and "pmids=222&" in str(calls[0].url)
     http, calls = fake([design_reply()])
-    assert classify_designs(db, http, root=papers, max_usd=1.0, pmids=[222])["done"] == 1
+    assert (
+        classify_designs(db, http, key="test-key", root=papers, max_usd=1.0, pmids=[222])["done"]
+        == 1
+    )
     assert len(calls) == 1 and meta_rows(db) == [(222, "in_vitro", 0.91, 3)]

@@ -139,6 +139,15 @@ def test_a_refusal_is_cached_and_a_bad_answer_is_not(tiny_corpus, cand):
     assert db.decisions.count_documents({}) == 1
 
 
+def test_a_refusal_marked_not_to_keep_is_not_stored_but_is_recorded(tiny_corpus, cand):
+    db = tiny_corpus[1]
+    refuser = FakeClaude(lambda p: None, refusal="cyber")
+    inner = refuser.__call__
+    call = lambda p: (lambda r: (r[0], r[1] | {"keep_refusal": False}))(inner(p))  # noqa: E731
+    assert claude_all(db, call, CLAIM, [cand], OPUS) == {"PMID111:2-4": Refusal("cyber")}
+    assert db.decisions.count_documents({}) == 0 and db.calls.count_documents({}) == 1
+
+
 def test_verdicts_are_reused_until_the_passage_text_changes(tiny_corpus, cand):
     db = tiny_corpus[1]
     fake = FakeClaude(lambda p: json.dumps(VERDICT))

@@ -297,17 +297,25 @@ def read_pdf(path: Path, timeout: float = READ_TIMEOUT) -> list[Item]:
         raise Unreadable(str(e).strip().splitlines()[-1].split(": ", 1)[-1]) from None
 
 
-def _ranking(db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str]) -> dict[str, Any]:
+def _ranking(
+    db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str], openrouter_key: str | None
+) -> dict[str, Any]:
     """Citation count and study design for one paper (PubMed types `types`); a service that
     fails is logged and left for the next metadata pass. Says which of the two the paper now
-    has."""
-    for name, fetch in (
-        ("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid])),
-        (
-            "design",
-            lambda: classify_designs(db, http, root=root, max_usd=0.01, workers=1, pmids=[pmid]),
-        ),
-    ):
+    has. With no `openrouter_key` the design is not attempted."""
+    steps: list[tuple[str, Callable[[], object]]] = [
+        ("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid]))
+    ]
+    if openrouter_key is not None:
+        steps.append(
+            (
+                "design",
+                lambda: classify_designs(
+                    db, http, key=openrouter_key, root=root, max_usd=0.01, workers=1, pmids=[pmid]
+                ),
+            )
+        )
+    for name, fetch in steps:
         try:
             fetch()
         except Exception as e:  # the paper is added either way  # noqa: BLE001 - logged with its cause
@@ -412,6 +420,7 @@ def add_pdf(
     root: Path,
     inbox: Path,
     step: Callable[[str], None] = lambda name: None,
+    openrouter_key: str | None = None,
 ) -> dict[str, Any]:
     """Add the paper PMID `pmid` from `viewer`'s PDF as an upload only its owners see, or say
     why not; the corpus is never changed. `anyway` names the refusals the user ticked "Add
@@ -522,7 +531,7 @@ def add_pdf(
         "was_abstract": row is not None,
         "lines": read_meta(pid, root)["n_lines"],
         "passages": n,
-        "ranking": _ranking(db, http, pmid, root, rec["pub_types"]),
+        "ranking": _ranking(db, http, pmid, root, rec["pub_types"], openrouter_key),
     }
 
 

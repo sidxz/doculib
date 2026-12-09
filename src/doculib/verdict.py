@@ -14,7 +14,7 @@ from doculib.config import CLAUDE_WORKERS, EFFORT, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
 from doculib.jev import CLAIM_LAYOUT, PASSAGE_HEADER, Stance, claim_block, passage_header
-from doculib.llm import Call, cost, params, require_key, schema_of
+from doculib.llm import Call, cost, params, schema_of
 from doculib.retrieve import Candidate
 
 VERDICT_SYSTEM = """\
@@ -250,7 +250,6 @@ def claude_iter(
             yield c, read_record(hit["response"])
     if not todo:
         return
-    require_key(model)  # as Jev's: a missing key is the 503 naming it, not every verdict failing
 
     def one(
         c: Candidate,
@@ -268,7 +267,8 @@ def claude_iter(
         except Exception:  # noqa: BLE001 - fail open: an API error keeps the passage, caches
             return c, None, None, None  # nothing and records nothing (no usage to price)
         if info["refusal"]:
-            return c, Refusal(info["refusal"]), {"refused": info["refusal"]}, (*paid, "refused")
+            kept = {"refused": info["refusal"]} if info.get("keep_refusal", True) else None
+            return c, Refusal(info["refusal"]), kept, (*paid, "refused")
         if text is None:
             return (
                 c,

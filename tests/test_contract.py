@@ -36,6 +36,7 @@ from test_summary import INFO, FakeStream
 from test_summary import REQ as SUMMARY_REQ
 
 from doculib.index import ensure_collection, index_passages
+from doculib.llm import ModelError
 from doculib.retrieve import real_indexer
 from doculib.web import orcid, schemas
 from doculib.web.app import create_app
@@ -68,7 +69,6 @@ def by_event(text: str) -> dict:
 
 def claims(tmp_path, monkeypatch, **kw) -> TestClient:
     """As claims_app: PMID111, hits [HIT], FakeClaude(answer) and a Jev that keeps every passage."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     papers, db = corpus(tmp_path, REC)
     defaults = {
         "search_fn": lambda q, e, n, v: [HIT],
@@ -83,7 +83,6 @@ def claims(tmp_path, monkeypatch, **kw) -> TestClient:
 def inbox(tmp_path, monkeypatch) -> TestClient:
     """As test_api_inbox's world: PMID111 abstract-only and indexed, the real indexer over an
     in-memory Qdrant, PubMed and iCite faked, and a PDF that carries its paper's DOI."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     no_sleep(monkeypatch, "doculib.pmc", "doculib.pubmed", "doculib.jev")
     papers, db = corpus(tmp_path, REC)
     client = QdrantClient(":memory:")
@@ -133,9 +132,12 @@ def _support(tmp_path, monkeypatch) -> str:
     return claims(tmp_path, monkeypatch).post("/v1/claims/support/stream", json=ASK).text
 
 
+def _failing(*args):
+    raise ModelError("RateLimitError: slow down")
+
+
 def _support_error(tmp_path, monkeypatch) -> str:
-    c = claims(tmp_path, monkeypatch)
-    monkeypatch.delenv("OPENROUTER_API_KEY")  # Jev's key: the claim is typed, then a 503
+    c = claims(tmp_path, monkeypatch, search_fn=_failing)  # the claim is typed, then an error
     return c.post("/v1/claims/support/stream", json=ASK).text
 
 
