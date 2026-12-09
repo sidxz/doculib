@@ -18,7 +18,12 @@ def put_key(
     """Keep the viewer's key for this route, if its provider accepts it."""
     key = body.key.strip()
     # whitespace inside, or anything but printable ASCII, is never a key (and would break the check)
-    ok = 8 <= len(key) and key.isascii() and key.isprintable() and not any(c.isspace() for c in key)
+    ok = (
+        8 <= len(key) <= 500
+        and key.isascii()
+        and key.isprintable()
+        and not any(c.isspace() for c in key)
+    )
     if not ok or not keys.accepted(http, route, key):
         raise HTTPException(422, f"{ROUTE_NAMES[route]} did not accept this key")
     return {"route": route, "shown": keys.save(db, f, viewer, route, key)}

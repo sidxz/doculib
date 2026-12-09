@@ -38,21 +38,25 @@ def authorize_url(public_url: str, challenge: str, state: str) -> str:
     return f"{AUTH_URL}?{query}"
 
 
-def make_state(secret: str, nonce: str, verifier: str, now: float | None = None) -> str:
+def make_state(
+    secret: str, nonce: str, verifier: str, viewer: str, now: float | None = None
+) -> str:
     now = time.time() if now is None else now
-    return _signed(secret, "openrouter", nonce, verifier, str(int(now + STATE_SECONDS)))
+    return _signed(secret, "openrouter", nonce, verifier, viewer, str(int(now + STATE_SECONDS)))
 
 
-def read_state(secret: str, cookie: str | None, now: float | None = None) -> tuple[str, str] | None:
-    """(nonce, verifier) of a live state this site signed, or None."""
-    fields = _unsigned(secret, "openrouter", cookie, 3)
+def read_state(
+    secret: str, cookie: str | None, now: float | None = None
+) -> tuple[str, str, str] | None:
+    """(nonce, verifier, viewer) of a live state this site signed, or None."""
+    fields = _unsigned(secret, "openrouter", cookie, 4)
     if fields is None:
         return None
-    nonce, code_verifier, expiry = fields
+    nonce, code_verifier, viewer, expiry = fields
     now = time.time() if now is None else now
     if not expiry.isdigit() or int(expiry) <= now:
         return None
-    return nonce, code_verifier
+    return nonce, code_verifier, viewer
 
 
 def exchange(http: httpx.Client, code: str, verifier: str) -> str | None:

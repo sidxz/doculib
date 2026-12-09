@@ -105,7 +105,7 @@ def openrouter_start(site: SiteDep, viewer: MaybeViewer) -> RedirectResponse:
     _set_cookie(
         response,
         openrouter.STATE_COOKIE,
-        openrouter.make_state(signin.secret, nonce, code_verifier),
+        openrouter.make_state(signin.secret, nonce, code_verifier, viewer),
         openrouter.STATE_SECONDS,
     )
     return response
@@ -124,10 +124,17 @@ def openrouter_callback(
 ) -> RedirectResponse:
     signin = _signin(site)
     if viewer is None:
-        return RedirectResponse(signin.public_url + "/?signin=failed", status_code=302)
+        response = RedirectResponse(signin.public_url + "/?signin=failed", status_code=302)
+        response.delete_cookie(
+            openrouter.STATE_COOKIE, path="/", secure=True, httponly=True, samesite="lax"
+        )
+        return response
     saved = openrouter.read_state(signin.secret, request.cookies.get(openrouter.STATE_COOKIE))
-    # compare_digest raises on non-ASCII str, so compare the bytes
-    state_ok = bool(saved and secrets.compare_digest(saved[0].encode(), state.encode()))
+    # compare_digest raises on non-ASCII str, so compare the bytes;
+    # and the state was made for this viewer alone
+    state_ok = bool(
+        saved and saved[2] == viewer and secrets.compare_digest(saved[0].encode(), state.encode())
+    )
     key = openrouter.exchange(http, code, saved[1]) if saved and state_ok and code else None
     if key:
         keys.save(db, f, viewer, "openrouter", key)

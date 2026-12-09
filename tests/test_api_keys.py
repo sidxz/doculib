@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -86,8 +87,10 @@ def test_a_key_that_is_not_printable_ascii_is_refused_without_asking_the_provide
     assert log == [] and stored(tiny_corpus, "anthropic") is None
 
 
-def test_a_key_too_short_is_refused(make):
-    assert make().put("/v1/keys/anthropic", json={"key": "short"}).status_code == 422
+@pytest.mark.parametrize("pasted", ["short", "k" * 501])
+def test_a_key_too_short_or_too_long_is_refused_and_not_echoed(make, pasted):
+    r = make().put("/v1/keys/anthropic", json={"key": pasted})
+    assert r.status_code == 422 and pasted not in r.text
 
 
 def test_connect_redirects_to_openrouter_with_a_signed_state_cookie(make):
@@ -107,12 +110,16 @@ def test_connect_redirects_to_openrouter_with_a_signed_state_cookie(make):
 
 
 def test_the_callback_saves_the_key_and_returns_to_settings(make, tiny_corpus):
-    c = make()
-    _, state = connect(c)
+    log: list = []
+    c = make(http=provider(log=log))
+    redirect, state = connect(c)
+    challenge = parse_qs(urlparse(redirect.headers["location"]).query)["code_challenge"][0]
     r = c.get("/auth/openrouter/callback", params={"code": "GOODCODE", "state": state})
     assert r.status_code == 302 and r.headers["location"] == "https://doculib.example/settings"
     assert stored(tiny_corpus, "openrouter") == ORKEY
     assert openrouter.STATE_COOKIE not in c.cookies
+    sent = json.loads(log[0].content)  # the verifier, not the nonce, goes to OpenRouter
+    assert sent["code"] == "GOODCODE" and openrouter.challenge(sent["code_verifier"]) == challenge
     assert ORKEY not in r.text and "GOODCODE" not in r.headers["location"]
 
 
@@ -132,6 +139,20 @@ def test_a_callback_with_a_wrong_state_or_a_used_code_saves_nothing_and_keeps_th
     r = c.get("/auth/openrouter/callback", params={"code": "GOODCODE", "state": state})
     assert r.headers["location"] == failed
     assert stored(tiny_corpus, "openrouter") == "old-key-0000"
+
+
+def test_a_state_made_for_another_viewer_saves_nothing(make, tiny_corpus):
+    c = make()
+    _, state = connect(c)
+    c.cookies.clear()  # the state cookie Connect set is replaced by one made for someone else
+    c.cookies.set(
+        openrouter.STATE_COOKIE, openrouter.make_state(SECRET, state, "VER", "0000-0001-5109-3700")
+    )
+    r = c.get("/auth/openrouter/callback", params={"code": "GOODCODE", "state": state})
+    assert r.headers["location"] == "https://doculib.example/settings?openrouter=failed"
+    assert stored(tiny_corpus, "openrouter") is None
+    other = keys.load(tiny_corpus[1], keys.cipher(SECRET), "0000-0001-5109-3700")
+    assert other == {}
 
 
 def test_me_shows_a_key_that_wont_decrypt_as_not_saved(make, tiny_corpus):
@@ -162,4 +183,8 @@ def test_signed_out_none_of_the_key_routes_answer(make):
     )
     r = c.get("/auth/openrouter/callback", params={"code": "x", "state": "y"})
     assert r.headers["location"] == "https://doculib.example/?signin=failed"
+    assert any(
+        h.startswith("doculib_openrouter=") and "max-age=0" in h.lower()
+        for h in r.headers.get_list("set-cookie")
+    )
     assert c.get("/v1/me").json()["keys"] is None

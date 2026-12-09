@@ -1741,8 +1741,6 @@
         "properties": {
           "key": {
             "type": "string",
-            "maxLength": 500,
-            "minLength": 8,
             "title": "Key"
           }
         },

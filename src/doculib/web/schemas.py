@@ -311,7 +311,7 @@ class Me(BaseModel):
 
 
 class KeyIn(BaseModel):
-    key: str = Field(min_length=8, max_length=500)
+    key: str
 
 
 class KeyShown(BaseModel):

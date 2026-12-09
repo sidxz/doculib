@@ -51,13 +51,14 @@ def test_the_exchange_sends_the_code_and_verifier():
     url, body = seen[0]
     assert url == "https://openrouter.ai/api/v1/auth/keys"
     assert b'"code":"CODE"' in body.replace(b" ", b"") and b"S256" in body
+    assert b'"code_verifier":"VER"' in body.replace(b" ", b"")
 
 
 def test_a_state_is_for_openrouter_alone():
     from doculib.web import orcid
 
-    s = openrouter.make_state("sec", "n", "v")
-    assert openrouter.read_state("sec", s) == ("n", "v")
+    s = openrouter.make_state("sec", "n", "v", "who")
+    assert openrouter.read_state("sec", s) == ("n", "v", "who")
     assert openrouter.read_state("other", s) is None
     assert openrouter.read_state("sec", s, now=1e12) is None  # expired
     assert openrouter.read_state("sec", orcid.make_state("sec", "n", "/x")) is None
