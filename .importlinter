@@ -21,6 +21,7 @@ source_modules =
     doculib.jats
     doculib.jev
     doculib.judge
+    doculib.keys
     doculib.links
     doculib.llm
     doculib.logs
@@ -54,6 +55,7 @@ source_modules =
     doculib.jats
     doculib.jev
     doculib.judge
+    doculib.keys
     doculib.links
     doculib.llm
     doculib.logs

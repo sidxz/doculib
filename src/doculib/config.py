@@ -1,7 +1,15 @@
 """Constants, the models doculib can run, and the editions rule. Settings are in settings.py."""
 
 import re
-from typing import Literal
+from typing import Literal, get_args
+
+Route = Literal["openrouter", "anthropic", "openai"]
+ROUTES: tuple[Route, ...] = get_args(Route)
+ROUTE_NAMES: dict[Route, str] = {
+    "openrouter": "OpenRouter",
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+}
 
 TB_QUERY = "tuberculosis[tiab] OR mycobacteri*[tiab]"
 PMC_FILTER = "pubmed pmc[sb]"  # has full text in PMC
