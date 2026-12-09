@@ -111,7 +111,7 @@ button, select, textarea { font: inherit; color: inherit; }
   display: grid; grid-template-columns: 8rem minmax(0, 1fr); align-items: center; gap: .4rem .75rem;
   padding: .6rem 0; border-top: 1px solid var(--rule);
 }
-.provider .key, .provider form, .provider .saved {
+.provider .key-entry, .provider form, .provider .saved {
   display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem;
 }
 .provider input {
@@ -627,7 +627,7 @@ mark {
   <h1>Model providers</h1>
   <div class="provider" data-route="openrouter">
     <label for="key-openrouter">OpenRouter</label>
-    <div class="key">
+    <div class="key-entry">
       <span class="saved" hidden><span class="shown"></span>
         <button type="button" class="plain remove">Remove</button></span>
       <form><a class="outline" href="/auth/openrouter">Connect OpenRouter</a>
@@ -639,7 +639,7 @@ mark {
   </div>
   <div class="provider" data-route="anthropic">
     <label for="key-anthropic">Anthropic</label>
-    <div class="key">
+    <div class="key-entry">
       <span class="saved" hidden><span class="shown"></span>
         <button type="button" class="plain remove">Remove</button></span>
       <form><input type="password" id="key-anthropic" autocomplete="off" required>
@@ -649,7 +649,7 @@ mark {
   </div>
   <div class="provider" data-route="openai">
     <label for="key-openai">OpenAI</label>
-    <div class="key">
+    <div class="key-entry">
       <span class="saved" hidden><span class="shown"></span>
         <button type="button" class="plain remove">Remove</button></span>
       <form><input type="password" id="key-openai" autocomplete="off" required>
