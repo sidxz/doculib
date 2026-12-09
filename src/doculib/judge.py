@@ -236,7 +236,11 @@ def judge_events(
         search_fn(search_query(claim), edition, limit, viewer), edition, db, root, viewer
     )
     t.append(time.perf_counter())
-    jev = jev_all(db, http, claim, cands, key=openrouter_key, fresh=fresh) if cands else {}
+    jev = (
+        jev_all(db, http, claim, cands, key=openrouter_key, fresh=fresh, payer=viewer)
+        if cands
+        else {}
+    )
     t.append(time.perf_counter())
     cs = claim_sha(claim)
     kept = [

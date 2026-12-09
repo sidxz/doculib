@@ -81,7 +81,10 @@ def record(
         db.calls.insert_many(
             [
                 asdict(k)
-                | {f: (info or {}).get(f) for f in ("served_by", "input_tokens", "output_tokens")}
+                | {
+                    f: (info or {}).get(f)
+                    for f in ("served_by", "input_tokens", "output_tokens", "payer")
+                }
                 | {"cost_usd": usd, "latency_s": lat, "outcome": outcome, "created_at": now}
                 for k, info, usd, lat, outcome in rows
             ]

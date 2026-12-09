@@ -159,6 +159,7 @@ def read_message(m: Any) -> tuple[str | None, dict[str, Any]]:
     }
     if searches := getattr(getattr(m.usage, "server_tool_use", None), "web_search_requests", 0):
         info["searches"] = searches  # billed apiece
+    _charged(info, m.usage)
     if m.stop_reason == "refusal":
         info["refusal"] = getattr(m.stop_details, "category", None) or "unknown"
         return None, info
@@ -253,6 +254,7 @@ def read_response(r: Any) -> tuple[str | None, dict[str, Any]]:
     }
     if searches := sum(o.type == "web_search_call" for o in r.output):  # billed apiece
         info["searches"] = searches
+    _charged(info, r.usage)
     parts = [
         c for o in r.output if o.type == "message" and o.phase != "commentary" for c in o.content
     ]  # the final answer's (or no phase), not a commentary's
@@ -280,6 +282,14 @@ def read_response(r: Any) -> tuple[str | None, dict[str, Any]]:
             "stop_reason": "max_tokens" if reason == "max_output_tokens" else r.status
         }
     return "".join(c.text for c in parts if c.type == "output_text") or None, info
+
+
+def _charged(info: dict[str, Any], usage: Any) -> None:
+    """info["charged_usd"]: what OpenRouter says it billed for the reply (usage.cost), when it
+    says; Anthropic and OpenAI give no such figure."""
+    c = getattr(usage, "cost", None)
+    if isinstance(c, int | float) and not isinstance(c, bool):
+        info["charged_usd"] = float(c)
 
 
 def _rejected(p: dict[str, Any], e: Any) -> dict[str, Any]:
@@ -459,8 +469,31 @@ def make_stream_call(
     return stream_call
 
 
+def paid_by(call: Call, payer: str) -> Call:
+    """`call`, its info naming `payer`, whose key pays for it, so decisions.record keeps who."""
+
+    def paid(p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+        text, info = call(p)
+        return text, info | {"payer": payer}
+
+    return paid
+
+
+def paid_by_stream(stream_call: StreamCall, payer: str) -> StreamCall:
+    """paid_by for a `StreamCall`: its final info names `payer`."""
+
+    def paid(p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
+        for x in stream_call(p):
+            yield x | {"payer": payer} if isinstance(x, dict) else x
+
+    return paid
+
+
 def cost(model: str, info: dict[str, Any]) -> float:
-    """Each attempt at its own model's price: a declined attempt is still billed for its input."""
+    """What OpenRouter billed, when it says; else each attempt at its own model's price (a
+    declined attempt is still billed for its input), and the searches."""
+    if "charged_usd" in info:
+        return float(info["charged_usd"])
     attempts = info.get("attempts") or [
         (info.get("served_by"), info["input_tokens"], info["output_tokens"])
     ]

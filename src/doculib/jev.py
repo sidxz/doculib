@@ -192,11 +192,12 @@ def jev_all(
     workers: int = JEV_WORKERS,
     tries: int = 3,
     fresh: bool = False,
+    payer: str | None = None,
 ) -> dict[str, JevDecision | None]:
     """Jev's decision per passage id; None where Jev failed, which keeps the passage, unless the
     key failed: KeyRefused, once what was paid for is kept. `fresh` asks again and stores each
     answer in place of the old one. With no `key` nothing is asked: the cache is read, and every
-    other passage is None."""
+    other passage is None. Each call is recorded as paid by `payer`, whose key it is."""
     cs = claim_sha(claim)
     keys = {c.passage_id: jev_key(cs, c) for c in cands}
     out: dict[str, JevDecision | None] = {}
@@ -244,7 +245,7 @@ def jev_all(
             calls.append(
                 (
                     keys[c.passage_id],
-                    usage | {"served_by": raw.get("model")},
+                    usage | {"served_by": raw.get("model"), "payer": payer},
                     usage.get("cost"),
                     latency,
                     "malformed" if d is None else "answer",

@@ -249,6 +249,26 @@ def test_an_older_agreement_counts_for_nothing(make, tiny_corpus):
     assert make(keys=None).get("/v1/me").json()["agreed"] is False
 
 
+def test_at_the_budget_an_ask_and_an_upload_are_a_402_until_it_is_removed(make, tiny_corpus):
+    from doculib import budget
+    from doculib.decisions import Key, record
+
+    db, f = tiny_corpus[1], keys.cipher(SECRET)
+    keys.save(db, f, VIEWER, "openrouter", "sk-or-mine-1111")
+    agree(db, VIEWER)
+    budget.save(db, VIEWER, 10, "weekly", "UTC")
+    record(db, [(Key("claim", "m", "p", "c"), {"payer": VIEWER}, 10.0, 1.0, "answer")])
+    c = make(keys=None)
+    r = c.post("/v1/claims/support/stream", json=ASK)
+    assert r.status_code == 402 and r.json() == {
+        "detail": "You've reached your $10 weekly budget that you have set. It resets Monday, or"
+        " raise it in Settings."
+    }
+    assert c.put("/v1/papers/111/pdf", content=b"%PDF-1.4").status_code == 402
+    budget.save(db, VIEWER, None, "weekly", "UTC")
+    assert c.post("/v1/claims/support/stream", json=ASK).status_code == 200
+
+
 def test_before_agreeing_an_ask_is_a_403_and_nothing_is_recorded(make, tiny_corpus):
     db, f = tiny_corpus[1], keys.cipher(SECRET)
     keys.save(db, f, VIEWER, "openrouter", "sk-or-mine-1111")

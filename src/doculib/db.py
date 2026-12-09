@@ -58,6 +58,7 @@ def connect(url: str, name: str) -> Db:
             unique=True,
         )
         db.calls.create_index([(f, 1) for f in ("stage", "model", "claim_sha", "created_at")])
+        db.calls.create_index([("payer", 1), ("created_at", 1)])  # a person's spend: budget.py
         _ensured.add((url, name))
     return db
 

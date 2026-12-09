@@ -14,6 +14,7 @@ from conftest import (
     REC,
     TEST,
     VERDICT,
+    VIEWER,
     FakeClaude,
     answer,
     corpus,
@@ -42,6 +43,13 @@ def lines(c: TestClient, body: dict) -> list[dict]:
     run, *events = [json.loads(x) for x in r.text.splitlines()]
     assert run["event"] == "run"
     return events
+
+
+def test_every_call_an_ask_pays_for_names_who_asked(claims_app, tiny_corpus):
+    _, db = tiny_corpus
+    lines(TestClient(claims_app()), ASK)
+    paid = {(c["stage"], c.get("payer")) for c in db.calls.find()}
+    assert paid == {("claim", VIEWER), ("jev", VIEWER), ("claude", VIEWER)}
 
 
 def jev_answering(**choices) -> httpx.Client:

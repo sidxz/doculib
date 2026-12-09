@@ -429,6 +429,16 @@ def test_the_stream_reports_each_step_then_the_answer(world):
     ]
 
 
+def test_the_design_label_an_add_pays_for_names_the_uploader(world):
+    from doculib.web.deps import get_keys
+
+    c = world["make"](http=web())
+    c.app.dependency_overrides[get_keys] = lambda: {"openrouter": "uploader-key"}
+    assert put(c, 111).json()["ranking"]["design"] is True
+    paid = [(r["payer"], r["cost_usd"]) for r in world["db"].calls.find({"stage": "design"})]
+    assert paid == [(VIEWER, pytest.approx(0.00002))]
+
+
 def test_an_add_passes_the_uploaders_openrouter_key_to_the_design_label(world):
     from doculib.web.deps import get_keys
 

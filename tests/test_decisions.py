@@ -133,7 +133,7 @@ def test_every_call_is_counted_whatever_its_outcome(tmp_path):
         "served": {"m-served": {"usd": 0.018, "calls": 2}},
     }
     row = tuple(db.calls.find_one({"passage_id": "b"}, {"_id": 0}).values())
-    assert row[:12] == (
+    assert row[:13] == (
         "claude",
         "m",
         "p",
@@ -143,6 +143,7 @@ def test_every_call_is_counted_whatever_its_outcome(tmp_path):
         "m-served",
         100,
         50,
+        None,  # payer: nobody's key, as in a command-line run
         0.008,
         2.0,
         "cut_off",

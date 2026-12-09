@@ -106,7 +106,8 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 #who:hover, #account-settings:hover, #signout:hover { background: var(--chip); }
 .orcid-icon { width: 1.05rem; height: 1.05rem; flex: none; }
-@media (max-width: 40rem) { #who-name, .wordmark small { display: none; } }
+/* a phone: the mark alone, and the usage's dollars without their period, so the bar fits */
+@media (max-width: 40rem) { #who-name, .wordmark, .usage .period { display: none; } }
 #providers { max-width: 44rem; }
 #providers h1 { font: 600 1.25rem var(--sans); margin: 0 0 .25rem; }
 .intro { margin: 0 0 1rem; color: var(--soft); }
@@ -147,6 +148,23 @@ a.go { display: inline-flex; align-items: center; gap: .5rem; text-decoration: n
   background: var(--surface); border: 1px solid var(--rule); border-radius: 4px;
 }
 .provider .shown { font-variant-numeric: tabular-nums; }
+.budget { padding: .9rem 0; border-top: 1px solid var(--rule); }  /* /settings: a budget, optional */
+.budget > label { display: block; font-weight: 600; margin-bottom: .2rem; }
+.budget form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.budget input {
+  width: 7rem; padding: .3rem .5rem; font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 4px; font-variant-numeric: tabular-nums;
+}
+.usage {  /* the header: what the viewer's keys paid for in their budget's period */
+  display: flex; flex-direction: column; gap: 3px; margin-right: .5rem; padding: .25rem .45rem;
+  border-radius: 6px; color: var(--soft); font: 500 .75rem var(--sans); text-decoration: none;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.usage:hover { background: var(--chip); }
+.meter { display: block; height: 3px; border-radius: 2px; background: var(--rule); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--focus); }
+.usage.over { color: var(--refutes); }
+.usage.over .meter > span { background: var(--refutes); }
 .key-error, #openrouter-failed { margin: 0; color: var(--refutes); font-weight: 600; }
 .key-error:empty { display: none; }
 #openrouter-failed { margin-top: .4rem; }
@@ -488,6 +506,8 @@ mark {
     <span class="wordmark" aria-hidden="true"><b>DOCULIB</b><small><i>M. tuberculosis</i></small></span>
   </a>
   <span class="end">
+    <a id="usage" class="usage" href="/settings" hidden><span id="usage-text"></span><span
+      class="meter" id="usage-meter"><span id="usage-fill"></span></span></a>
     <details class="settings menu" id="add-paper">
       <summary class="ghost" aria-label="Add paper" title="Add paper"><svg class="i"
         aria-hidden="true"><use href="#i-plus"/></svg></summary>
@@ -722,6 +742,20 @@ mark {
       <p class="key-error" role="alert"></p>
     </div>
   </div>
+  <section class="budget" id="budget" hidden>
+    <label for="budget-usd">Budget</label>
+    <p class="how">Set a budget to track your AI costs. Costs are approximate, check with your
+      provider for actual usage.</p>
+    <form id="budget-form">
+      <span>$ <input type="number" id="budget-usd" min="0.01" step="0.01" inputmode="decimal"
+        placeholder="None"></span>
+      <label for="budget-reset">Resets</label>
+      <select id="budget-reset"><option value="weekly">Weekly</option>
+        <option value="monthly" selected>Monthly</option><option value="never">Never</option></select>
+      <button class="plain">Save</button>
+    </form>
+    <p class="key-error" id="budget-error" role="alert"></p>
+  </section>
   <div class="actions"><button type="button" class="go big" id="continue">Continue</button>
     <button type="button" class="skip" id="skip" hidden>Skip for now</button></div>
 </main>
@@ -779,14 +813,7 @@ const tabs = [...document.querySelectorAll('[role="tab"]')];
 const modelBoxes = [...document.querySelectorAll('#settings select[id$="-model"]')];
 const SAVED_MODELS = "doculib.models";  // per step {route, model}; the ticks and the threshold
 const ROUTE_NAMES = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI" };
-const HIGH_EFFORT = ["gpt-6-luna"];
-const SESSION_COST = "doculib.sessionUsd";
-let sessionUsd = 0;
-try {
-  sessionUsd = Number(sessionStorage.getItem(SESSION_COST)) || 0;
-} catch {
-  sessionUsd = 0;
-}  // summary models also offered at high effort
+const HIGH_EFFORT = ["gpt-6-luna"];  // summary models also offered at high effort
 
 // The state; render() redraws the page from it.
 let lists, typedClaim, answer, toJudge, judged, current, userPickedTab, showResults;
@@ -1022,7 +1049,7 @@ const ON_EVENT = {
   },
   done(ev) {
     answer = ev.response;
-    spend(answer.cost.usd);
+    loadUsage();
     typedClaim = answer.typed_claim;
     lists = {
       supports: answer.supports, refutes: answer.refutes, near_misses: answer.near_misses,
@@ -1521,8 +1548,7 @@ function renderFoot() {
       tableRow(["This question", "", calls, "", secs(t.total + afterMs),
         usd(answer.cost.usd + afterUsd)]),
       tableRow(["Its evidence with nothing cached", "", "", "", "",
-        usd(answer.cost.usd_if_uncached)]),
-      tableRow(["Cumulative Session Cost", "", "", "", "", usd(sessionUsd)])));
+        usd(answer.cost.usd_if_uncached)])));
   const stats = [["Retrieved", c.retrieved], ["Dropped by Jev", c.dropped],
     ["Sent to the judge", c.retrieved - c.dropped], ["Supports", c.supports],
     ["Refutes", c.refutes], ["Near misses", c.near_misses], ["Neutral", c.neutral],
@@ -1694,7 +1720,7 @@ async function summarize() {
           finished = true;
           summaryRuns.push({ model: ev.model, asked, usd: ev.cost_usd || 0, cached: ev.cached,
             ms: performance.now() - t0 });
-          spend(ev.cost_usd);
+          loadUsage();
         }
         else {
           summaryText = "";  // a summary that failed part-way shows only why
@@ -1772,7 +1798,7 @@ async function reviewAnswer() {
       next = await response.json();
       reviewRuns.push({ model: next.model, asked, usd: next.cost_usd || 0, cached: next.cached,
         ms: performance.now() - t0 });
-      spend(next.cost_usd);
+      loadUsage();
     }
   } catch (e) {
     if (abort.signal.aborted) return;  // a new ask or summary replaced this review
@@ -1814,14 +1840,59 @@ function reviewLinks(text) {
   });
 }
 
-function spend(usd) {  // the session's running cost: asks and summaries since the tab opened
-  sessionUsd += usd || 0;
+// ---- the header's usage: what the viewer's keys paid for in their budget's period
+
+const MONEY = (x) => "$" + (Number.isInteger(x) ? String(x) : x.toFixed(2));  // a budget: $10
+const SPENT = (x) => "$" + x.toFixed(2);
+const PERIOD_WORDS = { week: "this week", month: "this month", all: "in all" };
+const RESETS = { weekly: "Resets Monday", monthly: "Resets on the 1st", never: "Never resets" };
+
+async function loadUsage() {  // after sign-in and after each paid step; the bar keeps its last figure
+  if (!site?.orcid) return;
   try {
-    sessionStorage.setItem(SESSION_COST, String(sessionUsd));
-  } catch (err) {
-    console.error(err);  // still counted for this page
+    const r = await fetch("/v1/budget");
+    if (!r.ok) throw new Error(`GET /budget answered ${r.status}`);
+    showUsage(await r.json());
+  } catch (e) {
+    console.error(e);
   }
 }
+
+function showUsage(b) {
+  const bar = $("usage"), set = b.usd !== null, over = set && b.spent >= b.usd;
+  bar.hidden = false;
+  bar.classList.toggle("over", over);
+  $("usage-meter").hidden = !set;
+  $("usage-fill").style.width = set ? `${Math.min(100, (100 * b.spent) / b.usd)}%` : "0";
+  const period = (words) => el("span", { className: "period" }, " " + words);
+  $("usage-text").replaceChildren(...(!set ? [SPENT(b.spent), period("this month")]
+    : over ? ["Budget reached"] : [`${SPENT(b.spent)} of ${MONEY(b.usd)}`, period(PERIOD_WORDS[b.period])]));
+  bar.title = set ? RESETS[b.reset] : "Set a budget in Settings";
+  if (onSettings) {
+    $("budget-usd").value = set ? String(b.usd) : "";
+    $("budget-reset").value = b.reset || "monthly";
+  }
+}
+
+$("budget-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const raw = $("budget-usd").value.trim(), button = $("budget-form").querySelector("button");
+  button.disabled = true;
+  try {
+    const r = await fetch("/v1/budget", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ usd: raw === "" ? null : Number(raw), reset: $("budget-reset").value,
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }),
+    });
+    $("budget-error").textContent = r.ok ? "" : await replyDetail(r);
+    if (r.ok) showUsage(await r.json());
+  } catch (err) {
+    console.error(err);
+    $("budget-error").textContent = "The server could not be reached.";
+  }
+  button.disabled = false;
+});
 
 function summaryCost(ev) {
   return ev.cached ? `Summary from the cache, written ${fromCache([ev.created_at, ev.created_at])}.`
@@ -2012,6 +2083,8 @@ function applySite(me) {
   const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
   $("signin").hidden = !out;
   $("account").hidden = !inside;
+  if (inside) loadUsage();
+  else $("usage").hidden = true;
   if (inside) {
     $("who").href = "https://orcid.org/" + me.orcid;
     $("who-id").textContent = me.orcid;
@@ -2066,6 +2139,7 @@ function renderProviders() {
     : "Manage the account you use to review paper passages.";
   $("continue").disabled = none;
   $("skip").hidden = !none;
+  $("budget").hidden = !site.orcid || none;  // the first visit connects an account first
   for (const row of document.querySelectorAll(".provider")) {
     const route = row.dataset.route, shown = site.keys?.[route];
     row.hidden = !site.orcid;  // signed out: the header's Sign in comes first

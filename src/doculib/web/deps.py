@@ -12,6 +12,7 @@ import structlog
 from cryptography.fernet import Fernet
 from fastapi import Depends, HTTPException, Request
 
+from doculib import budget
 from doculib import inbox as pdf_inbox
 from doculib import keys as saved_keys
 from doculib.config import Route
@@ -156,9 +157,12 @@ def get_keys(
     f: Annotated[Fernet, Depends(get_cipher)],
 ) -> dict[Route, str]:
     """The viewer's own saved keys, by route; a route they have not saved is absent. Every ask,
-    summary, review and upload loads them, so here is where one waits for the agreement."""
+    summary, review and upload loads them, so here is where one waits for the agreement, and
+    stops at the budget the viewer set."""
     if not agreed(db, viewer):
         raise HTTPException(403, "Agree to the terms on the page first")
+    if why := budget.refusal(db, viewer):
+        raise HTTPException(402, why)
     return saved_keys.load(db, f, viewer)
 
 

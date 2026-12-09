@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from doculib import runs
+from doculib.llm import paid_by
 from doculib.review import ReviewError, ReviewRequest, review
 from doculib.web.deps import CallsDep, DbDep, KeysDep, SettingsDep, Viewer, route_of
 from doculib.web.errors import FAILURES, error_of, failure
@@ -50,7 +51,7 @@ def review_endpoint(
         )
 
     try:
-        out = review(db, calls(route, keys[route]), req)
+        out = review(db, paid_by(calls(route, keys[route]), viewer), req)
     except ReviewError as e:
         note(outcome="error", **error_of(e, e.status, str(e)))
         raise HTTPException(e.status, str(e)) from e

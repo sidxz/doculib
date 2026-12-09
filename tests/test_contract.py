@@ -178,6 +178,7 @@ CASES = {
     "pdf_remove": lambda t, m: _pdf_remove(inbox(t, m)),
     "pdf_link": _pdf_link,
     "models": lambda t, m: claims(t, m).get("/v1/models").json(),
+    "budget": lambda t, m: claims(t, m).get("/v1/budget").json(),
     "me_signed_out": lambda t, m: claims(t, m, site=SIGNIN_SITE).get("/v1/me").json(),
     "me_signed_in": _signed_in_me,
     "health": lambda t, m: claims(t, m).get("/health").json(),

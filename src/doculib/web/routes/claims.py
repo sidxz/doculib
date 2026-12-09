@@ -13,6 +13,7 @@ from doculib import runs
 from doculib.config import SUMMARY_EFFORT, Route
 from doculib.db import Db
 from doculib.judge import judge, judge_events
+from doculib.llm import paid_by, paid_by_stream
 from doculib.settings import Settings
 from doculib.summary import SummaryRequest, from_run, summarize
 from doculib.web.answers import SupportRequest, kept, support_body
@@ -39,18 +40,18 @@ direct = APIRouter()
 
 
 def support_routes(
-    req: SupportRequest, settings: Settings, keys: dict[Route, str], calls: Calls
+    req: SupportRequest, settings: Settings, keys: dict[Route, str], calls: Calls, viewer: str
 ) -> tuple[dict[str, Route], dict[str, Any]]:
     """(the route of each stage, judge's keyword arguments for its calls) on the viewer's own
-    keys; 409 or 422 before anything is recorded."""
+    keys, each call recorded as theirs; 409 or 422 before anything is recorded."""
     m = req.models(settings)
     routes = {
         "claim": route_of(m["claim_model"], "claim", keys, req.claim_route),
         "judge": route_of(m["model"], "judge", keys, req.judge_route),
     }
     return routes, {
-        "claim_call": calls(routes["claim"], keys[routes["claim"]]),
-        "call": calls(routes["judge"], keys[routes["judge"]]),
+        "claim_call": paid_by(calls(routes["claim"], keys[routes["claim"]]), viewer),
+        "call": paid_by(calls(routes["judge"], keys[routes["judge"]]), viewer),
         "openrouter_key": keys.get("openrouter"),
     }
 
@@ -83,7 +84,7 @@ def support_endpoint(
     keys: KeysDep,
     http: HttpDep,
 ) -> dict[str, Any]:
-    routes, kw = support_routes(req, settings, keys, calls)
+    routes, kw = support_routes(req, settings, keys, calls, viewer)
     run_id = runs.start(db, viewer, req.as_run(settings, routes), streamed=False)
     try:
         j = judge(
@@ -122,7 +123,7 @@ def support_stream(
     keys: KeysDep,
     http: HttpDep,
 ) -> StreamingResponse:
-    routes, kw = support_routes(req, settings, keys, calls)
+    routes, kw = support_routes(req, settings, keys, calls, viewer)
     run_id = runs.start(db, viewer, req.as_run(settings, routes), streamed=True)
     events = judge_events(
         req.claim,
@@ -188,7 +189,7 @@ def summarize_endpoint(
     }
     return StreamingResponse(
         summary_lines(
-            summarize(db, stream_calls(route, keys[route]), req),
+            summarize(db, paid_by_stream(stream_calls(route, keys[route]), viewer), req),
             partial(noted, db, req, viewer, asked),
         ),
         media_type="application/x-ndjson",

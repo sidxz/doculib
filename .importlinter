@@ -10,6 +10,7 @@ name = Nothing outside doculib.tools imports it
 type = forbidden
 source_modules =
     doculib.web
+    doculib.budget
     doculib.claims
     doculib.cli
     doculib.config
@@ -44,6 +45,7 @@ forbidden_modules =
 name = The library imports neither doculib.web nor FastAPI
 type = forbidden
 source_modules =
+    doculib.budget
     doculib.claims
     doculib.cli
     doculib.config

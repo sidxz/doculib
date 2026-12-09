@@ -19,8 +19,9 @@ from typing import Any
 import httpx
 import structlog
 
-from doculib.config import check_viewer
+from doculib.config import JEV_MODEL, check_viewer
 from doculib.db import Db, copy_for, corpus_by_pmid, put_paper
+from doculib.decisions import Key, record
 from doculib.folders import build_upload, copy_id, paper_dir, read_meta, update_meta
 from doculib.jats import Block
 from doculib.logs import cause
@@ -298,23 +299,32 @@ def read_pdf(path: Path, timeout: float = READ_TIMEOUT) -> list[Item]:
 
 
 def _ranking(
-    db: Db, http: httpx.Client, pmid: int, root: Path, types: list[str], openrouter_key: str | None
+    db: Db,
+    http: httpx.Client,
+    pmid: int,
+    root: Path,
+    types: list[str],
+    openrouter_key: str | None,
+    payer: str,
 ) -> dict[str, Any]:
     """Citation count and study design for one paper (PubMed types `types`); a service that
     fails is logged and left for the next metadata pass. Says which of the two the paper now
-    has. With no `openrouter_key` the design is not attempted."""
+    has. With no `openrouter_key` the design is not attempted; what it costs is recorded as
+    paid by `payer`, whose key it is."""
+
+    def design() -> None:
+        out = classify_designs(
+            db, http, key=openrouter_key or "", root=root, max_usd=0.01, workers=1, pmids=[pmid]
+        )
+        if out["spent_usd"]:
+            key = Key("design", JEV_MODEL, "", "", str(pmid))
+            record(db, [(key, {"payer": payer}, out["spent_usd"], None, "answer")])
+
     steps: list[tuple[str, Callable[[], object]]] = [
         ("citations", lambda: fetch_citations(db, http, pause=0, pmids=[pmid]))
     ]
     if openrouter_key is not None:
-        steps.append(
-            (
-                "design",
-                lambda: classify_designs(
-                    db, http, key=openrouter_key, root=root, max_usd=0.01, workers=1, pmids=[pmid]
-                ),
-            )
-        )
+        steps.append(("design", design))
     for name, fetch in steps:
         try:
             fetch()
@@ -531,7 +541,7 @@ def add_pdf(
         "was_abstract": row is not None,
         "lines": read_meta(pid, root)["n_lines"],
         "passages": n,
-        "ranking": _ranking(db, http, pmid, root, rec["pub_types"], openrouter_key),
+        "ranking": _ranking(db, http, pmid, root, rec["pub_types"], openrouter_key, viewer),
     }
 
 

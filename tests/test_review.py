@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace as NS
 
-from conftest import CLAIM, mongo_db
+from conftest import CLAIM, VIEWER, mongo_db
 from fastapi.testclient import TestClient
 
 from doculib.config import DEFAULT_MODELS, PRICE, WEB_SEARCH_USD
@@ -166,6 +166,27 @@ def test_a_summary_and_a_review_use_their_route_and_keep_their_cache_keys(claims
         ReviewRequest(**REQ).model_dump_json()
     )
     assert db.decisions.count_documents({}) == 2  # each stored once, keyed as before
+
+
+def test_a_summary_and_a_review_name_who_paid(claims_app, tiny_corpus):
+    from test_summary import INFO, FakeStream
+    from test_summary import REQ as SUMMARY_REQ
+
+    from doculib.web.deps import get_calls, get_stream_calls
+
+    _, db = tiny_corpus
+    app = claims_app()
+    app.dependency_overrides[get_calls] = lambda: (
+        lambda route, key: openai([json.dumps(REVIEWED)])[0]
+    )
+    app.dependency_overrides[get_stream_calls] = lambda: (
+        lambda route, key: FakeStream("Yes\n\nSupported [1].", INFO)
+    )
+    c = TestClient(app)
+    assert c.post("/v1/claims/summarize", json=SUMMARY_REQ).status_code == 200
+    assert c.post("/v1/claims/review", json=REQ).status_code == 200
+    paid = sorted((c["stage"], c.get("payer")) for c in db.calls.find())
+    assert paid == [("review", VIEWER), ("summary", VIEWER)]
 
 
 def test_a_review_on_a_route_with_no_key_is_a_409(claims_app):

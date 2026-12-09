@@ -20,7 +20,10 @@ from doculib.llm import (
     make_call,
     make_stream_call,
     openai_request,
+    paid_by,
+    paid_by_stream,
     params,
+    read_message,
     read_response,
     route_for,
     schema_of,
@@ -254,6 +257,32 @@ def test_only_the_final_answer_is_read():
         "Hel",
         "lo",
     ]
+
+
+def test_every_reply_names_who_paid_for_it():
+    info = {"served_by": LUNA}
+    call = paid_by(lambda p: ("{}", info), "0000-0001-0000-0001")
+    assert call({})[1]["payer"] == "0000-0001-0000-0001"
+    stream = paid_by_stream(lambda p: iter(["Ye", "s", info]), "0000-0001-0000-0001")
+    assert list(stream({})) == ["Ye", "s", {"served_by": LUNA, "payer": "0000-0001-0000-0001"}]
+    assert info == {"served_by": LUNA}  # a copy is stamped: a fake's info may be shared
+
+
+def test_openrouters_charge_is_the_cost_when_it_gives_one():
+    r = response(text("{}"))
+    r.usage.cost = 0.0123  # OpenRouter's usage.cost: what it billed, web search and all
+    assert cost(LUNA, read_response(r)[1]) == pytest.approx(0.0123)
+    m = claude_reply()
+    m.usage.cost = 0.0042
+    assert cost("claude-opus-5-5", read_message(m)[1]) == pytest.approx(0.0042)
+
+
+def test_a_reply_without_a_charge_is_priced_from_the_table():
+    info = read_response(response(text("{}")))[1]  # 1300 in, 900 out at $0.10 / $0.50
+    assert cost(LUNA, info) == pytest.approx((1300 * 0.10 + 900 * 0.50) / 1e6)
+    assert cost("claude-opus-5-5", read_message(claude_reply())[1]) == pytest.approx(
+        (10 * 4.0 + 5 * 20.0) / 1e6
+    )
 
 
 def never(base_url, key):

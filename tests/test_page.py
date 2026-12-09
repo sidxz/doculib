@@ -100,13 +100,33 @@ def test_the_page_summarizes_by_itself_shows_the_label_and_offers_luna_at_high_e
     assert "found: Object.fromEntries" in html
 
 
-def test_the_page_shows_progress_a_skeleton_and_the_session_cost():
+def test_the_page_shows_progress_a_skeleton_and_the_questions_cost():
     html = PAGE.read_text(encoding="utf-8")
     assert '<progress id="progress-bar"' in html and "showProgress();" in html
     assert 'className: "skeleton"' in html and "summarizing && !summaryText" in html
     assert '<div id="foot" class="foot" hidden></div>' in html
-    assert '"Cumulative Session Cost"' in html and '["Dropped by Jev", c.dropped]' in html
+    assert '"This question"' in html and '["Dropped by Jev", c.dropped]' in html
     assert 'id="gate"' not in html and "hand-checked" not in html
+
+
+def test_the_header_shows_what_the_persons_keys_paid_for_and_settings_holds_their_budget():
+    html = PAGE.read_text(encoding="utf-8")
+    words = " ".join(html.split())
+    assert '<a id="usage" class="usage" href="/settings" hidden>' in html
+    assert 'id="usage-fill"' in html and html.index('id="usage"') < html.index('id="add-paper"')
+    assert (
+        "Set a budget to track your AI costs. Costs are approximate, check with your provider"
+        " for actual usage."
+    ) in words
+    assert 'id="budget-usd"' in html and 'id="budget-reset"' in html
+    for reset in ("weekly", "monthly", "never"):
+        assert f'<option value="{reset}"' in html
+    assert "Intl.DateTimeFormat().resolvedOptions().timeZone" in html
+    # the bar replaces the tab's own running total, and follows every paid step
+    assert "Cumulative Session Cost" not in html and "spend(" not in html
+    assert "sessionStorage.getItem(SESSION_COST)" not in html
+    for after in ("answer = ev.response;", "summaryRuns.push(", "reviewRuns.push("):
+        assert "loadUsage();" in html[html.index(after) : html.index(after) + 400]
 
 
 def test_the_page_maps_supporting_and_refuting_papers_by_year():

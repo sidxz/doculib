@@ -1,4 +1,10 @@
 {
+ "budget": {
+  "period": "str",
+  "reset": "null",
+  "spent": "number",
+  "usd": "null"
+ },
  "health": {
   "status": "str"
  },

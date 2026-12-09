@@ -1090,6 +1090,101 @@
           }
         }
       }
+    },
+    "/v1/budget": {
+      "get": {
+        "summary": "Get Budget",
+        "operationId": "get_budget_v1_budget_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Budget"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Put Budget",
+        "description": "Keeps the budget, or removes it when usd is null; answers as GET does.",
+        "operationId": "put_budget_v1_budget_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Budget"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1173,6 +1268,96 @@
           "last"
         ],
         "title": "Block"
+      },
+      "Budget": {
+        "properties": {
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "reset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "weekly",
+                  "monthly",
+                  "never"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset"
+          },
+          "spent": {
+            "type": "number",
+            "title": "Spent"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "week",
+              "month",
+              "all"
+            ],
+            "title": "Period"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usd",
+          "reset",
+          "spent",
+          "period"
+        ],
+        "title": "Budget",
+        "description": "The viewer's budget (usd and reset None when they set none) and what their keys paid for\nin its period: the week, the month (with no budget too) or all time."
+      },
+      "BudgetIn": {
+        "properties": {
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "reset": {
+            "type": "string",
+            "enum": [
+              "weekly",
+              "monthly",
+              "never"
+            ],
+            "title": "Reset"
+          },
+          "tz": {
+            "type": "string",
+            "title": "Tz"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usd",
+          "reset",
+          "tz"
+        ],
+        "title": "BudgetIn",
+        "description": "A budget to keep; `usd` None removes it. `tz` is the browser's IANA time zone, in which\nthe week starts Monday and the month on the 1st."
       },
       "ByStage": {
         "properties": {

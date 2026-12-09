@@ -4,9 +4,10 @@ and every response is written without the optional keys it was not given (exclud
 body keeps today's keys exactly (tests/fixtures/contract.json)."""
 
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from doculib.claims import Claim
 from doculib.config import Route
@@ -318,6 +319,34 @@ class AgreementIn(BaseModel):
 
 class Agreed(BaseModel):
     version: str
+
+
+class BudgetIn(BaseModel):
+    """A budget to keep; `usd` None removes it. `tz` is the browser's IANA time zone, in which
+    the week starts Monday and the month on the 1st."""
+
+    usd: Annotated[float, Field(gt=0)] | None
+    reset: Literal["weekly", "monthly", "never"]
+    tz: str
+
+    @field_validator("tz")
+    @classmethod
+    def known_zone(cls, tz: str) -> str:
+        try:
+            ZoneInfo(tz)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError(f"{tz!r} is not a time zone") from None
+        return tz
+
+
+class Budget(BaseModel):
+    """The viewer's budget (usd and reset None when they set none) and what their keys paid for
+    in its period: the week, the month (with no budget too) or all time."""
+
+    usd: float | None
+    reset: Literal["weekly", "monthly", "never"] | None
+    spent: float
+    period: Literal["week", "month", "all"]
 
 
 class KeyIn(BaseModel):
