@@ -14,10 +14,9 @@ from doculib.config import check_viewer
 from doculib.db import Db, connect
 from doculib.decisions import get
 from doculib.judge import judge
-from doculib.llm import load_env
 from doculib.logs import configure
 from doculib.retrieve import Search, real_search
-from doculib.settings import Settings, env_file, get_settings
+from doculib.settings import Settings, get_settings
 from doculib.web.answers import SupportRequest, support_body
 
 VOLATILE = ("id", "timing_ms", "cost", "gate")
@@ -213,7 +212,6 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--id-map", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "capture":
-        load_env(env_file())  # judge checks its keys are set; no call is ever made
         a.out.parent.mkdir(parents=True, exist_ok=True)
         db = connect(s.mongo, a.mongo_db)
         search_fn = real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)

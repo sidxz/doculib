@@ -148,3 +148,13 @@ def test_diff_maps_ids(tmp_path):
     _run(a, [_item("UP111-abc:2-4", "UP111-abc"), _item("PMID222:2-4", "PMID222")])
     report = diff(b, a, {"PMID111": "UP111-abc"})
     assert "'c'" in report and "supports: PMID222:2-4 only in after" in report
+
+
+def test_replay_needs_a_viewer(tmp_path):
+    import pytest
+
+    from doculib.tools import replay
+
+    with pytest.raises(SystemExit) as e:
+        replay.main(["capture", "--out", str(tmp_path / "x.json")])
+    assert e.value.code == 2

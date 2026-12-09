@@ -80,7 +80,7 @@ def test_serve_turns_the_access_log_off(monkeypatch):
 
     seen = {}
     monkeypatch.setattr("uvicorn.run", lambda *a, **kw: seen.update(kw))
-    cli.serve(argparse.Namespace(host="h", port=1), None)
+    cli.serve(argparse.Namespace(host="h", port=1))
     assert seen["log_config"] is None and seen["access_log"] is False
 
 

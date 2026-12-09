@@ -1,6 +1,5 @@
 import json
 from collections import Counter
-from types import SimpleNamespace as NS
 
 import pytest
 from conftest import CLAIM, REC, TEST, mongo_db
@@ -12,21 +11,16 @@ from doculib.folders import build_paper
 from doculib.jev import JEV_PROMPT_SHA
 from doculib.tools import experiment
 from doculib.tools.experiment import (
-    ExperimentError,
     Row,
     at,
     choose,
-    collect,
-    custom_id,
     excluded,
     frozen,
     handcheck_result,
     handcheck_sample,
     held_out,
     report_md,
-    requests_for,
     rows_from,
-    submit,
     thresholds,
 )
 from doculib.verdict import prompt_sha, verdict_key
@@ -82,103 +76,6 @@ def corpus(tmp_path):
         "batches": {},
     }
     return run, db, papers
-
-
-class FakeBatches:
-    def __init__(self, results=()):
-        self.created, self.results_ = [], list(results)
-
-    def create(self, requests):
-        self.created.append(requests)
-        return NS(id=f"b{len(self.created)}")
-
-    def retrieve(self, batch_id):
-        return NS(id=batch_id, processing_status="ended")
-
-    def results(self, batch_id):
-        return iter(self.results_)
-
-
-def message(stop_reason="end_turn", text=ANSWER, category=None):
-    return NS(
-        stop_reason=stop_reason,
-        model=OPUS,
-        usage=NS(input_tokens=1000, output_tokens=500),
-        stop_details=NS(category=category) if category else None,
-        content=[NS(type="text", text=text)] if text else [],
-    )
-
-
-def stored(db):
-    return {
-        d["passage_id"]: next(iter(d["response"])) for d in db.decisions.find({"stage": "claude"})
-    }
-
-
-def test_requests_are_addressed_by_content_and_skip_decided_passages(corpus):
-    run, db, papers = corpus
-    cands = frozen(run, 0, db, papers)
-    assert len(cands) == 3
-    put(
-        db,
-        Key("claude", OPUS, prompt_sha(OPUS), claim_sha(CLAIM), cands[0].passage_id, cands[0].sha),
-        {"refused": "bio"},
-        None,
-        None,
-    )
-    reqs = requests_for(run, OPUS, db, root=papers)
-    assert [cid for cid, _ in reqs] == [custom_id(claim_sha(CLAIM), c) for c in cands[1:]]
-    assert all(len(cid) == 33 for cid, _ in reqs)
-    assert reqs[0][1]["model"] == OPUS and "fallbacks" not in reqs[0][1]
-    flipped = run | {"claims": [run["claims"][0] | {"hits": run["claims"][0]["hits"][::-1]}]}
-    assert sorted(requests_for(flipped, OPUS, db, root=papers)) == sorted(reqs)
-
-
-def test_collect_maps_results_in_any_order_and_stores_answers_and_refusals(corpus):
-    run, db, papers = corpus
-    a, b, c = (custom_id(claim_sha(CLAIM), x) for x in frozen(run, 0, db, papers))
-    batches = FakeBatches(
-        [
-            NS(custom_id=c, result=NS(type="errored", error=NS(type="api_error"))),
-            NS(
-                custom_id=b,
-                result=NS(type="succeeded", message=message("refusal", text=None, category="bio")),
-            ),
-            NS(custom_id=a, result=NS(type="succeeded", message=message())),
-        ]
-    )
-    submit(run, OPUS, db, batches, root=papers)
-    counts = collect(run, OPUS, db, batches, root=papers)
-    assert stored(db) == {"PMID111:2-4": "verdict", "PMID222:2-4": "refused"}
-    assert (counts["answered"], counts["refused"], counts["failed"]) == (1, 1, 1)
-    assert run["batches"][OPUS][0]["collected"] is True
-    cost = db.decisions.find_one({"passage_id": "PMID111:2-4"})["cost_usd"]
-    assert cost == pytest.approx((1000 * 4 + 500 * 20) / 1e6 / 2)  # batch: half price
-
-
-def test_a_result_for_a_passage_whose_text_changed_is_not_stored(corpus):
-    run, db, papers = corpus
-    a = custom_id(claim_sha(CLAIM), frozen(run, 0, db, papers)[0])
-    batches = FakeBatches([NS(custom_id=a, result=NS(type="succeeded", message=message()))])
-    submit(run, OPUS, db, batches, root=papers)
-    db.papers.update_one({"_id": "PMID111"}, {"$set": {"passages.0.sha": "stale"}})
-    assert collect(run, OPUS, db, batches, root=papers)["changed"] == 1
-    assert stored(db) == {}
-
-
-def test_submit_refuses_over_the_cap_or_with_a_batch_uncollected(corpus, monkeypatch):
-    run, db, papers = corpus
-    monkeypatch.setattr(experiment, "MAX_SPEND_USD", 0.001)
-    with pytest.raises(ExperimentError, match="cap"):
-        submit(run, OPUS, db, FakeBatches(), root=papers)
-    monkeypatch.setattr(experiment, "MAX_SPEND_USD", 60.0)
-    batches = FakeBatches()
-    assert submit(run, OPUS, db, batches, dry_run=True, root=papers)["n"] == 3
-    assert batches.created == [] and run["batches"] == {}
-    submit(run, OPUS, db, batches, root=papers)
-    assert len(batches.created[0]) == 3 and run["batches"][OPUS][0]["id"] == "b1"
-    with pytest.raises(ExperimentError, match="uncollected"):
-        submit(run, OPUS, db, batches, root=papers)
 
 
 # --- scoring, hand-check and report (Task 8) ---
@@ -424,79 +321,6 @@ def test_the_report_counts_each_claim_reference_verdicts_by_serving_model(tmp_pa
     assert counts["C2"] == {OPUS: "1", "claude-opus-5": "0", "not answered": "0"}
 
 
-def test_a_batch_collected_after_the_prompt_changed_is_refused(corpus, monkeypatch):
-    """First-answer-stands would make an old prompt's verdicts permanent under the new hash."""
-    from doculib.tools.experiment import collect as collect_
-
-    run, db, papers = corpus
-    a = custom_id(claim_sha(CLAIM), frozen(run, 0, db, papers)[0])
-    batches = FakeBatches([NS(custom_id=a, result=NS(type="succeeded", message=message()))])
-    submit(run, OPUS, db, batches, root=papers)
-    assert run["batches"][OPUS][0]["prompt_sha"] == prompt_sha(OPUS)
-    monkeypatch.setattr("doculib.tools.experiment.prompt_sha", lambda m: "a-new-prompt")
-    with pytest.raises(ExperimentError, match="prompt"):
-        collect_(run, OPUS, db, batches, root=papers)
-    assert stored(db) == {}
-
-
-def test_a_collected_verdict_is_a_live_cache_hit(corpus):
-    """The batch and the live path must build the same key, or the reference is paid for twice."""
-    from conftest import FakeClaude
-
-    from doculib.verdict import claude_all
-
-    run, db, papers = corpus
-    cands = frozen(run, 0, db, papers)
-    batches = FakeBatches(
-        [
-            NS(
-                custom_id=custom_id(claim_sha(CLAIM), c),
-                result=NS(type="succeeded", message=message()),
-            )
-            for c in cands
-        ]
-    )
-    submit(run, OPUS, db, batches, root=papers)
-    collect(run, OPUS, db, batches, root=papers)
-    fake = FakeClaude(lambda p: ANSWER)
-    out = claude_all(db, fake, CLAIM, cands, OPUS)
-    assert fake.calls == [] and all(o is not None for o in out.values())
-    assert requests_for(run, OPUS, db, root=papers) == []
-
-
-def test_the_batch_client_does_not_retry_a_create():
-    from doculib.tools.experiment import batches_client
-
-    seen = {}
-
-    class FakeClient:
-        messages = NS(batches="retrying")
-
-        def with_options(self, **kw):
-            seen.update(kw)
-            return NS(messages=NS(batches="no-retry"))
-
-    assert batches_client(FakeClient()) == "no-retry" and seen == {"max_retries": 0}
-
-
-def test_a_reask_replaces_a_refusal_with_an_answer(corpus):
-    from conftest import FakeClaude
-
-    from doculib.tools.experiment import reask
-
-    run, db, papers = corpus
-    c = frozen(run, 0, db, papers)[0]
-    put(
-        db,
-        Key("claude", OPUS, prompt_sha(OPUS), claim_sha(CLAIM), c.passage_id, c.sha),
-        {"refused": "bio"},
-        None,
-        None,
-    )
-    assert reask(run, OPUS, db, FakeClaude(lambda p: ANSWER), papers) == {"asked": 1, "answered": 1}
-    assert stored(db)[c.passage_id] == "verdict"
-
-
 def test_a_call_that_errors_keeps_the_passage_and_caches_nothing(corpus):
     import anthropic
 
@@ -601,7 +425,7 @@ def nth(k):
 
 
 def keep(db, model, cs, c, served=None, latency=None, **v):
-    """A stored verdict as claude_iter or collect store it, costing $0.001."""
+    """A stored verdict as claude_all stores it, costing $0.001."""
     v = VERDICT | v
     put(
         db,
@@ -667,27 +491,6 @@ def test_current_routing_ignores_the_organism_when_the_claim_names_none(corpus):
         ("C1", "supports", "supports"),
         ("C2", "near_misses", "near_misses"),
     ]
-
-
-def test_judge_model_asks_only_what_is_missing_and_stops_at_the_cap(corpus, capsys):
-    from conftest import FakeClaude
-
-    from doculib.llm import cost
-
-    run, db, papers = corpus
-    run = with_claims(run, nth(1), nth(2), nth(3))
-    keep(db, LUNA, run["claims"][0]["claim_sha"], frozen(run, 0, db, papers)[0])
-    fake = FakeClaude(lambda p: ANSWER)
-    one = cost(LUNA, {"input_tokens": 100, "output_tokens": 50, "served_by": LUNA})  # a fake call
-    out = experiment.judge_model(run, LUNA, db, fake, max_usd=4 * one, root=papers)
-    assert len(fake.calls) == 5 and {p["model"] for p in fake.calls} == {LUNA}  # a claim is 3
-    assert out["claims"] == {
-        "C1": {"judged": 2, "refused": 0, "failed": 0},
-        "C2": {"judged": 3, "refused": 0, "failed": 0},
-    }
-    assert out["stopped_at_cap"] is True and out["spent_usd"] == pytest.approx(5 * one)
-    printed = capsys.readouterr().out.splitlines()
-    assert printed[0].startswith("C1") and printed[1].startswith("C2") and "cap" in printed[-1]
 
 
 def test_compare_reports_both_candidates_side_by_side(corpus):
@@ -776,21 +579,28 @@ def test_compare_reports_both_candidates_side_by_side(corpus):
     assert "bucket agreement 0.333 on 3 rows" in md and "0.888" in md
 
 
-def test_the_judge_command_builds_no_anthropic_client(corpus, monkeypatch):
+def test_the_experiment_command_builds_no_client(corpus, monkeypatch):
     from doculib.config import EFFORT
 
     run, db, papers = corpus
 
-    def never():
-        raise AssertionError("an Anthropic client was built")
+    def never(*a, **k):
+        raise AssertionError("a model client was built")
 
-    monkeypatch.setattr(experiment, "anthropic_client", never)
     monkeypatch.setattr("doculib.llm.anthropic_client", never)
-    monkeypatch.setattr("doculib.llm.openai_client", lambda: NS(responses=NS(create=never)))
+    monkeypatch.setattr("doculib.llm.openai_client", never)
     on_test = TEST.model_copy(update={"data": papers.parent})  # never the real run or database
     monkeypatch.setattr(experiment, "get_settings", lambda: on_test)
     monkeypatch.setattr(experiment, "load_run", lambda path: run)
     monkeypatch.setattr(experiment, "connect", lambda url, name: db)
     monkeypatch.setitem(EFFORT, LUNA, "medium")
-    experiment.main(["judge", "--model", LUNA, "--effort", "high", "--max-usd", "0"])
+    (papers.parent / "experiment").mkdir()
+    experiment.main(["compare", "--model", LUNA, "--effort", "high"])
     assert EFFORT[LUNA] == "high"  # in every verdict key from here on
+
+
+def test_the_experiment_has_only_the_subcommands_that_call_no_model():
+    for cmd in ("preflight", "prepare", "submit", "collect", "reask", "latency", "judge"):
+        with pytest.raises(SystemExit) as e:
+            experiment.main([cmd])
+        assert e.value.code == 2

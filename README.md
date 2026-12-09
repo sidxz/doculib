@@ -29,17 +29,29 @@ uv run python -m doculib.tools.pilot report
 The search endpoint is the `doculib-api` container (port 8100); rebuild it with the first
 command above, and read its log with `docker logs doculib-api`.
 
-The judge, from the command line (`--json` for the whole result, `--edition public`,
-`--model claude-haiku-5-5` or `--model gpt-6-luna`):
+The server is `doculib serve` (the container runs it); it is the only command the `doculib`
+program has. Nothing on the command line calls a model.
 
-```bash
-uv run python -m doculib.tools.judge "Has an inhibitor of DnaN shown activity against non-replicating M. tuberculosis?"
-```
+## Settings
 
-It reads `OPENROUTER_API_KEY` (for Jev) and `ANTHROPIC_API_KEY` from `~/.config/doculib/env`
-(`KEY=value` lines; `chmod 600`), or from the environment. For Claude, `ant auth login` works in
-place of a key. Every decision is cached in MongoDB's `decisions` collection, so
+Set in `~/.config/doculib/env` (`KEY=value` lines; `chmod 600`) or the environment. Sign-in
+is required, and the server will not start without all of these:
+
+- `DOCULIB_SECRET`: the secret that signs the session cookie.
+- `DOCULIB_ORCID_CLIENT_ID` and `DOCULIB_ORCID_CLIENT_SECRET`: the ORCID application.
+- `DOCULIB_PUBLIC_URL`: the address the site is served at.
+- `DOCULIB_COLLABORATORS`: the ORCID iDs that may sign in.
+
+The one flag is `DOCULIB_ADD_PAPER` (`on` or `off`, default `on`): whether people may add
+their own papers.
+
+Model keys are not settings. Each person adds their own under Settings in the app, and the
+server refuses to start if `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` is in
+the env file or the environment. Every decision is cached in MongoDB's `decisions` collection, so
 asking again costs nothing.
+
+To move one person's uploads to another iD, run `python -m doculib.tools.owner --from OLD
+--to NEW` (a second run changes nothing).
 
 `data/` holds everything fetched and built.
 

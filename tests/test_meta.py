@@ -194,3 +194,11 @@ def test_citations_and_designs_can_be_fetched_for_named_papers_only(tmp_path, je
         == 1
     )
     assert len(calls) == 1 and meta_rows(db) == [(222, "in_vitro", 0.91, 3)]
+
+
+def test_meta_has_no_design_subcommand():
+    from doculib.tools import meta
+
+    with pytest.raises(SystemExit) as e:
+        meta.main(["design", "--max-usd", "1"])
+    assert e.value.code == 2

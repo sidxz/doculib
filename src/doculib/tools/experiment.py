@@ -1,88 +1,44 @@
-"""The experiment that decides whether Jev's drop holds, and at what threshold.
+"""The experiment that decides whether Jev's drop holds, and at what threshold: read-only on the
+stored decisions, so it calls no model.
 
-python -m doculib.tools.experiment preflight | prepare --claims PATH | submit --model M [--dry-run]
-    | collect --model M [--wait] | reask --model M | handcheck | latency | report --handcheck PATH
-    | judge --model M [--effort E] [--claims IDS] [--max-usd 10] | compare --model M [--effort E]
+python -m doculib.tools.experiment handcheck | report --handcheck PATH | compare --model M
 """
 
 import argparse
 import csv
 import json
-import os
 import random
-import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from statistics import mean, median
 from typing import Any
 
-import httpx
-
-from doculib.claims import Claim, ClaimError, claim_sha, parse_claim, search_query
-from doculib.config import (
-    CANDIDATE_MODEL,
-    CANDIDATES,
-    EFFORT,
-    MAX_SPEND_USD,
-    REFERENCE_MODEL,
-)
+from doculib.claims import Claim
+from doculib.config import CANDIDATE_MODEL, EFFORT, REFERENCE_MODEL
 from doculib.db import Db, connect
-from doculib.decisions import Key, get, put_many, sha
-from doculib.jev import JEV_PROMPT_SHA, jev_all, jev_key, normalize
-from doculib.llm import (
-    Call,
-    anthropic_client,
-    call_claude,
-    cost,
-    load_env,
-    make_call,
-    read_message,
-)
+from doculib.decisions import get
+from doculib.jev import JEV_PROMPT_SHA, jev_key, normalize
 from doculib.logs import configure
-from doculib.retrieve import Candidate, Search, candidates, real_search
-from doculib.settings import env_file, get_settings
+from doculib.retrieve import Candidate, candidates
+from doculib.settings import get_settings
 from doculib.verdict import (
     Checked,
     Refusal,
-    VerdictError,
-    answer_record,
-    check,
-    claude_all,
     prompt_sha,
     read_record,
     route,
     user_text,
     verdict_key,
-    verdict_params,
 )
 
 KEPT = ("supports", "refutes", "near_misses")
 MODELS = (REFERENCE_MODEL, CANDIDATE_MODEL)
-# research §8, verbatim from the TPQ (2C5); preflight's smoke claim, never an expected result
-DNAN = (
-    "Has an inhibitor of DnaN target shown activity against mTB in a non-replicating assay"
-    " (other than caseum or a caseum surrogate)?"
-)
-DEFAULT_TOKENS = (1300, 1000)  # in, out per verdict, until 20 verdicts have been measured
-
-
-class ExperimentError(Exception):
-    pass
 
 
 def load_run(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.exists() else {"claims": [], "batches": {}}
-
-
-def save_run(run: dict[str, Any], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(run, indent=1))
-    os.replace(tmp, path)
 
 
 def claim_of(run: dict[str, Any], i: int) -> Claim:
@@ -104,344 +60,9 @@ def frozen(run: dict[str, Any], i: int, db: Db, root: Path) -> list[Candidate]:
     return [c for c in candidates(hits, "personal", db, root) if want[c.passage_id] == c.sha]
 
 
-def custom_id(claim_sha_: str, cand: Candidate) -> str:
-    """From content, never position: an edit to run.json cannot misfile a verdict."""
-    return f"{claim_sha_}_{sha(cand.passage_id + cand.sha)}"
-
-
-def requests_for(
-    run: dict[str, Any], model: str, db: Db, claim_ids: list[str] | None = None, *, root: Path
-) -> list[tuple[str, dict[str, Any]]]:
-    """(custom_id, params) for every frozen passage with no stored verdict or refusal."""
-    out = []
-    for i in _claim_indices(run, claim_ids):
-        claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
-        for c in frozen(run, i, db, root):
-            if get(db, verdict_key(model, cs, c)) is None:
-                out.append((custom_id(cs, c), verdict_params(claim, c, model)))
-    return out
-
-
 def _sum(xs: Iterable[float | None]) -> float:
     """The numbers' sum, a None counted as nothing; 0.0 when there are none."""
     return sum((x for x in xs if x is not None), 0.0)
-
-
-def mean_tokens(db: Db, model: str) -> tuple[float, float, int]:
-    usage = [
-        d["response"]["usage"]
-        for d in db.decisions.find(
-            {"stage": "claude", "model": model, "response.usage": {"$ne": None}},
-            {"response.usage": 1},
-        )
-    ]
-    if len(usage) < 20:
-        return *DEFAULT_TOKENS, len(usage)
-    return (
-        mean(u["input_tokens"] for u in usage),
-        mean(u["output_tokens"] for u in usage),
-        len(usage),
-    )
-
-
-def estimate(db: Db, model: str, n: int) -> float:
-    tin, tout, _ = mean_tokens(db, model)
-    return n * cost(model, {"input_tokens": tin, "output_tokens": tout}, batch=True)
-
-
-def spent(db: Db, run: dict[str, Any]) -> float:
-    """Every decision on the run's claims, the claim parses included."""
-    shas = [c["claim_sha"] for c in run["claims"] if "claim_sha" in c]
-    shas += [sha(" ".join(c["text"].split())) for c in run["claims"]]
-    return _sum(
-        d.get("cost_usd") for d in db.decisions.find({"claim_sha": {"$in": shas}}, {"cost_usd": 1})
-    )
-
-
-def submit(
-    run: dict[str, Any],
-    model: str,
-    db: Db,
-    batches: Any,
-    claim_ids: list[str] | None = None,
-    dry_run: bool = False,
-    *,
-    root: Path,
-) -> dict[str, Any]:
-    if any(not b["collected"] for b in run["batches"].get(model, [])):
-        raise ExperimentError(f"a {model} batch is uncollected; collect it first")
-    reqs = requests_for(run, model, db, claim_ids, root=root)
-    est, done = estimate(db, model, len(reqs)), spent(db, run)
-    summary = {
-        "model": model,
-        "n": len(reqs),
-        "estimate_usd": round(est, 2),
-        "spent_usd": round(done, 2),
-        "over_cap": done + est > MAX_SPEND_USD,
-    }
-    if dry_run or not reqs:
-        return summary
-    if summary["over_cap"]:
-        raise ExperimentError(
-            f"spent ${done:.2f} + estimate ${est:.2f} is over the ${MAX_SPEND_USD:.0f} cap"
-        )
-    b = batches.create(requests=[{"custom_id": cid, "params": p} for cid, p in reqs])
-    run["batches"].setdefault(model, []).append(
-        {
-            "id": b.id,
-            "n": len(reqs),
-            "claims": claim_ids,
-            "collected": False,
-            "prompt_sha": prompt_sha(model),
-            "submitted_at": datetime.now(UTC).isoformat(),
-        }
-    )
-    return summary | {"batch": b.id}
-
-
-def batches_client(client: Any) -> Any:
-    """The batches endpoint with retries off: a retried create would run the batch twice."""
-    return client.with_options(max_retries=0).messages.batches
-
-
-def collect(
-    run: dict[str, Any],
-    model: str,
-    db: Db,
-    batches: Any,
-    wait: bool = False,
-    poll_s: int = 60,
-    *,
-    root: Path,
-) -> dict[str, Any]:
-    """Store each ended batch's answers and refusals under the live path's keys."""
-    counts = Counter(answered=0, refused=0, failed=0, changed=0, pending=0)
-    todo = [b for b in run["batches"].get(model, []) if not b["collected"]]
-    index = {}
-    for i in _claim_indices(run) if todo else []:
-        claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
-        for c in frozen(run, i, db, root):
-            index[custom_id(cs, c)] = (claim, cs, c)
-    for b in todo:
-        if b.get("prompt_sha", prompt_sha(model)) != prompt_sha(model):
-            raise ExperimentError(
-                f"batch {b['id']} was submitted with prompt {b['prompt_sha']}, now"
-                f" {prompt_sha(model)}: its verdicts belong to the old prompt. Restore the"
-                " prompt to collect it, or cancel the batch."
-            )
-        status = batches.retrieve(b["id"]).processing_status
-        while status != "ended" and wait:
-            time.sleep(poll_s)
-            status = batches.retrieve(b["id"]).processing_status
-        if status != "ended":
-            counts["pending"] += 1
-            continue
-        rows: list[tuple[Key, dict[str, Any], float | None, float | None]] = []
-        bc = Counter(answered=0, refused=0, failed=0, changed=0)
-        for r in batches.results(b["id"]):
-            if (hit := index.get(r.custom_id)) is None:
-                bc["changed"] += 1  # the passage is gone or its text changed since submit
-                continue
-            claim, cs, c = hit
-            if r.result.type != "succeeded":
-                bc["failed"] += 1  # errored, expired or canceled: left for a resubmit
-                continue
-            text, info = read_message(r.result.message)
-            usd = cost(model, info, batch=True)
-            if info["refusal"]:
-                rows.append((verdict_key(model, cs, c), {"refused": info["refusal"]}, None, usd))
-                bc["refused"] += 1
-                continue
-            try:
-                if text is None:
-                    raise VerdictError(f"no answer (stop_reason {info['stop_reason']})")
-                checked = check(text, claim, c)
-            except VerdictError:
-                bc["failed"] += 1
-                continue
-            rows.append((verdict_key(model, cs, c), answer_record(checked, info), None, usd))
-            bc["answered"] += 1
-        put_many(db, rows)
-        b["collected"], b["counts"] = True, dict(bc)
-        counts.update(bc)
-    return dict(counts)
-
-
-def reask(run: dict[str, Any], model: str, db: Db, call: Call, root: Path) -> dict[str, Any]:
-    """Ask every stored refusal again in real time (Opus with the fallback)."""
-    asked = answered = 0
-    for i in _claim_indices(run):
-        claim, cs = claim_of(run, i), run["claims"][i]["claim_sha"]
-        refused = [
-            c
-            for c in frozen(run, i, db, root)
-            if "refused" in ((get(db, verdict_key(model, cs, c)) or {}).get("response") or {})
-        ]
-        if refused:
-            res = claude_all(db, call, claim, refused, model, refresh=True)
-            asked += len(refused)
-            answered += sum(isinstance(r, Checked) for r in res.values())
-    return {"asked": asked, "answered": answered}
-
-
-def judge_model(
-    run: dict[str, Any],
-    model: str,
-    db: Db,
-    call: Call,
-    claims: list[str] | None = None,
-    max_usd: float = 10.0,
-    *,
-    root: Path,
-) -> dict[str, Any]:
-    """Real-time verdicts from `model` on every frozen passage it has none for, claim by claim,
-    stopping before the next claim once its calls since the start have cost `max_usd`."""
-    since, out, stopped = datetime.now(UTC).isoformat(), {}, False
-
-    def spent() -> float:
-        return _sum(
-            c.get("cost_usd")
-            for c in db.calls.find({"model": model, "created_at": {"$gte": since}}, {"cost_usd": 1})
-        )
-
-    for i in _claim_indices(run, claims):
-        # ponytail: checked between claims, so the last one can overshoot the cap by its own
-        # spend (120 verdicts, about $0.05 on gpt-6-luna); check per verdict if that matters
-        if spent() >= max_usd:
-            stopped = True
-            break
-        cid, cs = run["claims"][i]["id"], run["claims"][i]["claim_sha"]
-        todo = [c for c in frozen(run, i, db, root) if get(db, verdict_key(model, cs, c)) is None]
-        res = claude_all(db, call, claim_of(run, i), todo, model).values()
-        out[cid] = {
-            "judged": sum(isinstance(r, Checked) for r in res),
-            "refused": sum(isinstance(r, Refusal) for r in res),
-            "failed": sum(r is None for r in res),
-        }
-        print(cid, *(f"{k} {n}" for k, n in out[cid].items()), f"spent ${spent():.4f}")
-    total = spent()
-    print(
-        f"{model}: spent ${total:.4f}, {'stopped at' if stopped else 'within'} the ${max_usd:g} cap"
-    )
-    return {"claims": out, "spent_usd": total, "stopped_at_cap": stopped}
-
-
-def _verdict_summary(
-    db: Db, claim: Claim, cands: list[Candidate], model: str, res: dict[str, Any]
-) -> dict[str, Any]:
-    usage = [
-        r["response"]["usage"]
-        for c in cands
-        if (r := get(db, verdict_key(model, claim_sha(claim), c))) and "usage" in r["response"]
-    ]
-    return {
-        "answered": sum(isinstance(r, Checked) for r in res.values()),
-        "refused": dict(Counter(r.category for r in res.values() if isinstance(r, Refusal))),
-        # a real-time Opus refusal is rescued by the fallback, so it lands here, not in
-        # "refused"; a batch carries no fallback, so this is the rate to gate on
-        "served_by": dict(Counter(u.get("served_by") for u in usage)),
-        "rescued": sum(u.get("served_by") not in (None, model) for u in usage),
-        "failed": sum(r is None for r in res.values()),
-        "mean_input_tokens": round(mean(u["input_tokens"] for u in usage)) if usage else None,
-        "mean_output_tokens": round(mean(u["output_tokens"] for u in usage)) if usage else None,
-    }
-
-
-def preflight(
-    db: Db,
-    http: httpx.Client,
-    call: Call,
-    search_fn: Search,
-    models_client: Any,
-    n: int = 50,
-    *,
-    root: Path,
-) -> dict[str, Any]:
-    """Credentials, then the real paths on 50 candidates of the DnaN question, both models."""
-    import anthropic
-
-    status = {
-        k: "set" if os.environ.get(k) else "missing"
-        for k in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY")
-    }
-    try:
-        models_client.retrieve(REFERENCE_MODEL)
-        status["anthropic"] = "ok"
-    except anthropic.APIError as e:
-        status["anthropic"] = f"failed ({type(e).__name__})"
-    print(json.dumps(status))
-    if status["OPENROUTER_API_KEY"] == "missing" or status["anthropic"] != "ok":
-        raise ExperimentError("credentials are not ready")
-    claim = parse_claim(db, call, DNAN, model=REFERENCE_MODEL)
-    cands = candidates(
-        search_fn(search_query(claim), "personal", CANDIDATES, None), "personal", db, root
-    )[:n]
-    jev = jev_all(db, http, claim, cands, tries=5)
-    out = {
-        "claim": claim.model_dump(),
-        "candidates": len(cands),
-        "jev_failed": sum(d is None for d in jev.values()),
-    }
-    for m in MODELS:
-        out[m] = _verdict_summary(db, claim, cands, m, claude_all(db, call, claim, cands, m))
-    return out
-
-
-def prepare(
-    specs: list[dict[str, Any]],
-    run: dict[str, Any],
-    db: Db,
-    http: httpx.Client,
-    call: Call,
-    search_fn: Search,
-    root: Path,
-) -> list[dict[str, Any]]:
-    """Type, search and freeze each claim, then ask Jev about every candidate."""
-    if any(run["batches"].values()):
-        raise ExperimentError("run.json has batches; its candidates are frozen")
-    run["claims"], summary = [], []
-    for spec in specs:
-        entry = dict(spec)
-        try:
-            claim = parse_claim(db, call, spec["text"], model=REFERENCE_MODEL)
-        except ClaimError as e:
-            run["claims"].append(entry | {"error": str(e)})
-            summary.append({"id": spec["id"], "error": str(e)})
-            continue
-        q = search_query(claim)
-        cands = candidates(search_fn(q, "personal", CANDIDATES, None), "personal", db, root)
-        t0 = time.perf_counter()
-        jev = jev_all(db, http, claim, cands, tries=5)
-        entry |= {
-            "claim": claim.model_dump(),
-            "claim_sha": claim_sha(claim),
-            "query": q,
-            "hits": [
-                {
-                    "passage_id": c.passage_id,
-                    "paper_id": c.paper_id,
-                    "first": c.first,
-                    "last": c.last,
-                    "section": c.section,
-                    "kind": c.kind,
-                    "score": c.score,
-                    "sha": c.sha,
-                }
-                for c in cands
-            ],
-            "jev_wall_s": round(time.perf_counter() - t0, 2),
-            "jev_failed": sum(d is None for d in jev.values()),
-        }
-        run["claims"].append(entry)
-        summary.append(
-            {
-                "id": spec["id"],
-                "candidates": len(cands),
-                "jev_failed": entry["jev_failed"],
-                "jev_wall_s": entry["jev_wall_s"],
-            }
-        )
-    return summary
 
 
 # --- scoring ---
@@ -816,46 +437,6 @@ def _pct(xs: list[float], q: float) -> float | None:
         return None
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(q * len(xs)))]
-
-
-def latency(
-    run: dict[str, Any], db: Db, rows: list[Row], call: Call, claims: int = 3, *, root: Path
-) -> dict[str, Any]:
-    """Live, uncached verdicts on the passages that survive the chosen threshold."""
-    ex = excluded(rows)
-    t = choose([r for r in rows if r.claim_id not in ex])
-    relevant = {(r.claim_id, r.passage_id): r.relevant for r in rows}
-    out: dict[str, Any] = {"threshold": t, "claims": {}}
-    for i in [i for i in _claim_indices(run) if run["claims"][i]["id"] not in ex][:claims]:
-        cid, claim = run["claims"][i]["id"], claim_of(run, i)
-        survivors = [
-            c
-            for c in frozen(run, i, db, root)
-            if t is None or not ((x := relevant.get((cid, c.passage_id))) is not None and x < t)
-        ]
-        out["claims"][cid] = {}
-        for m in MODELS:
-            calls: list[tuple[float, float]] = []
-
-            def timed(
-                p: dict[str, Any], calls: list[tuple[float, float]] = calls
-            ) -> tuple[str | None, dict[str, Any]]:
-                t0 = time.perf_counter()
-                res = call(p)
-                calls.append((time.perf_counter() - t0, cost(p["model"], res[1])))
-                return res
-
-            t0 = time.perf_counter()
-            claude_all(db, timed, claim, survivors, m, use_cache=False)
-            secs = [x for x, _ in calls]
-            out["claims"][cid][m] = {
-                "n": len(survivors),
-                "wall_s": round(time.perf_counter() - t0, 2),
-                "call_median_s": round(median(secs), 2) if secs else None,
-                "call_p90_s": round(_pct(secs, 0.9) or 0.0, 2) if secs else None,
-                "cost_usd": round(sum(u for _, u in calls), 4),
-            }
-    return out
 
 
 # --- the report ---
@@ -1319,94 +900,39 @@ def main(argv: list[str] | None = None) -> None:
     latency_file, report_file = exp / "latency.json", exp / "report.md"
     ap = argparse.ArgumentParser(prog="python -m doculib.tools.experiment")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("preflight")
-    sub.add_parser("prepare").add_argument("--claims", type=Path, required=True)
     sub.add_parser("handcheck").add_argument("--n", type=int, default=40)
-    sub.add_parser("latency").add_argument("--claims", type=int, default=3)
     sub.add_parser("report").add_argument("--handcheck", type=Path, default=handcheck_file)
-    for name in ("submit", "collect", "reask"):
-        p = sub.add_parser(name)
-        p.add_argument("--model", choices=MODELS, required=True)
-        if name == "submit":
-            p.add_argument("--claims", help="comma-separated claim ids")
-            p.add_argument("--dry-run", action="store_true")
-        if name == "collect":
-            p.add_argument("--wait", action="store_true")
-    for name in ("judge", "compare"):  # any model; neither builds an Anthropic client
-        p = sub.add_parser(name)
-        p.add_argument("--model", choices=list(EFFORT), required=True)
-        p.add_argument("--effort", choices=("none", "low", "medium", "high", "xhigh", "max"))
-        if name == "judge":
-            p.add_argument("--claims", help="comma-separated claim ids")
-            p.add_argument("--max-usd", type=float, default=10.0)
+    p = sub.add_parser("compare")
+    p.add_argument("--model", choices=list(EFFORT), required=True)
+    p.add_argument("--effort", choices=("none", "low", "medium", "high", "xhigh", "max"))
     a = ap.parse_args(argv)
-    load_env(env_file())
     if getattr(a, "effort", None):
-        EFFORT[a.model] = a.effort  # before anything is asked: the effort is in every verdict key
+        EFFORT[a.model] = a.effort  # before anything is read: the effort is in every verdict key
     db, run = connect(s.mongo, s.mongo_db), load_run(run_file)
-    if a.cmd == "judge":
-        judge_model(
-            run,
-            a.model,
-            db,
-            make_call(),
-            a.claims.split(",") if a.claims else None,
-            a.max_usd,
-            root=root,
-        )
-        return
+    lat = json.loads(latency_file.read_text()) if latency_file.exists() else None
     if a.cmd == "compare":
-        lat = json.loads(latency_file.read_text()) if latency_file.exists() else None
         md = compare(run, db, a.model, lat, root=root)
         path = exp / f"compare-{a.model}-{EFFORT[a.model]}.md"
         path.write_text(md)
         print(md + f"\n\n(written to {path})")
         return
-    if a.cmd in ("handcheck", "report"):
-        rows = rows_from(run, db, root)
-        ex = excluded(rows)
-        if a.cmd == "handcheck":
-            n = write_handcheck(
-                handcheck_sample([r for r in rows if r.claim_id not in ex], a.n),
-                run,
-                db,
-                handcheck_file,
-                root,
-            )
-            print(f"{n} rows in {handcheck_file}")
-        else:
-            lat = json.loads(latency_file.read_text()) if latency_file.exists() else None
-            md = report_md(
-                rows, run, db, handcheck_result(a.handcheck, prompt_sha(REFERENCE_MODEL)), lat
-            )
-            report_file.write_text(md)
-            print(md.splitlines()[0] + f"\n(written to {report_file})")
-        return
-    client = anthropic_client()
-    call = partial(call_claude, client)
-    out: Any  # each command's own result
-    if a.cmd == "latency":
-        out = latency(run, db, rows_from(run, db, root), call, a.claims, root=root)
-        latency_file.write_text(json.dumps(out, indent=1))
-        print(json.dumps(out, indent=1))
-        return
-    search_fn = real_search(db, qdrant_url=s.qdrant_url, qdrant_key=s.qdrant_api_key)
-    with httpx.Client(timeout=60) as http:
-        if a.cmd == "preflight":
-            out = preflight(db, http, call, search_fn, client.models, root=root)
-        elif a.cmd == "prepare":
-            claims = json.loads(a.claims.read_text())
-            out = prepare(claims, run, db, http, call, search_fn, root=root)
-        elif a.cmd == "submit":
-            ids = a.claims.split(",") if a.claims else None
-            out = submit(run, a.model, db, batches_client(client), ids, a.dry_run, root=root)
-        elif a.cmd == "collect":
-            out = collect(run, a.model, db, client.messages.batches, a.wait, root=root)
-        else:
-            out = reask(run, a.model, db, call, root)
-    if a.cmd != "preflight":
-        save_run(run, run_file)
-    print(json.dumps(out, indent=1))
+    rows = rows_from(run, db, root)
+    ex = excluded(rows)
+    if a.cmd == "handcheck":
+        n = write_handcheck(
+            handcheck_sample([r for r in rows if r.claim_id not in ex], a.n),
+            run,
+            db,
+            handcheck_file,
+            root,
+        )
+        print(f"{n} rows in {handcheck_file}")
+    else:
+        md = report_md(
+            rows, run, db, handcheck_result(a.handcheck, prompt_sha(REFERENCE_MODEL)), lat
+        )
+        report_file.write_text(md)
+        print(md.splitlines()[0] + f"\n(written to {report_file})")
 
 
 if __name__ == "__main__":
