@@ -1849,7 +1849,7 @@ function applySite(me) {
     $("cross-validate").checked = false;
     for (const id of ["cross-validate", "review-model", "review-web"]) {
       document.querySelector(`label[for="${id}"]`).hidden = true;
-      ($(id).closest("span") || $(id)).hidden = true;
+      $(id).closest(".grid > *").hidden = true;  // its cell in the grid: never the header around it
     }
   }
   const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
