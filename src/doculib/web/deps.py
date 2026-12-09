@@ -1,5 +1,6 @@
 """What the routes are given: the app's settings and site, who is asking, and the clients, each
-built once per app on first use. A test replaces any of them through app.dependency_overrides."""
+built once per app on first use, except model calls: those are built per request, from the
+viewer's own key. A test replaces any of them through app.dependency_overrides."""
 
 from collections.abc import Callable, Mapping
 from pathlib import Path

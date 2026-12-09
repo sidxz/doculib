@@ -16,6 +16,7 @@ from conftest import (
     corpus,
     hits_on,
     jev_reply,
+    keeping_jev,
     verdict_calls,
 )
 from fastapi import Request
@@ -603,3 +604,12 @@ def test_two_viewers_asking_at_once_each_use_their_own_key(claims_app, tiny_corp
     for key, sent in seen:
         who = "alice" if "for alice" in sent else "bob"
         assert key == mine[who]
+
+
+def test_support_sends_jev_the_viewers_openrouter_key(claims_app):
+    sent = set()
+    jev = keeping_jev()
+    jev.event_hooks["request"].append(lambda r: sent.add(r.headers.get("authorization")))
+    c = TestClient(claims_app(http=jev, keys={"openrouter": "mine", "anthropic": "decoy"}))
+    assert c.post("/v1/claims/support", json=ASK).status_code == 200
+    assert sent == {"Bearer mine"}

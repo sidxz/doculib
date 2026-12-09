@@ -152,7 +152,9 @@ def test_a_summary_and_a_review_use_their_route_and_keep_their_cache_keys(claims
         lambda route, key: log.append((route, key)) or FakeStream("Yes\n\nSupported [1].", INFO)
     )
     c = TestClient(app)
-    s = c.post("/v1/claims/summarize", json=SUMMARY_REQ | {"model": "gpt-6.2-astra"})
+    s = c.post(
+        "/v1/claims/summarize", json=SUMMARY_REQ | {"model": "gpt-6.2-astra", "route": "openai"}
+    )
     assert s.status_code == 200
     r = c.post("/v1/claims/review", json=REQ | {"model": "gpt-6.2-sol", "route": "openrouter"})
     assert r.status_code == 200

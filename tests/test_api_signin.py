@@ -245,3 +245,21 @@ def test_a_signed_in_summary_sends_the_model_only_the_runs_text(signing, tiny_co
     [params] = fake.calls
     text = params["messages"][0]["content"]
     assert run["response"]["supports"][0]["evidence"] in text and "INJECTED" not in text
+
+
+def test_a_signed_in_summary_runs_on_the_route_it_asked_for(signing, tiny_corpus):
+    from doculib.web.deps import get_stream_calls
+
+    seen = []
+    app_keys = {"openrouter": "o-key", "anthropic": "a-key"}
+    c = signed_in(signing(keys=app_keys))
+    c.app.dependency_overrides[get_stream_calls] = lambda: (
+        lambda route, key: seen.append((route, key)) or FakeStream("Yes\n\nSupported [1].", INFO)
+    )
+    run = asked(c, tiny_corpus[1])
+    body = summary_of(run) | {"model": "claude-haiku-5-5"}
+    assert c.post("/v1/claims/summarize", json=body | {"route": "anthropic"}).status_code == 200
+    assert seen == [("anthropic", "a-key")]
+    r = c.post("/v1/claims/summarize", json=summary_of(run, n=2) | {"route": "openai"})
+    assert r.status_code == 409 and r.json()["detail"] == "No OpenAI key saved; add one in Settings"
+    assert len(seen) == 1

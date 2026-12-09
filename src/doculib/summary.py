@@ -180,6 +180,7 @@ def from_run(req: SummaryRequest, run: dict[str, Any], root: Path) -> SummaryReq
         effort=req.effort,
         fresh=req.fresh,
         run_id=req.run_id,
+        route=req.route,
     )
 
 
