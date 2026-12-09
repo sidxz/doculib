@@ -294,11 +294,10 @@ def test_the_page_offers_orcid_sign_in_and_sign_out():
         assert hook in html
 
 
-def test_the_page_counts_the_credits_left():
+def test_the_page_counts_no_credits():
     html = PAGE.read_text(encoding="utf-8")
-    for hook in ('id="left"', "credits left today", "1 credit left today", "Credits exhausted"):
-        assert hook in html
-    assert "question left" not in html and "questions left" not in html
+    assert "credit" not in html.lower() and 'id="left"' not in html
+    assert not re.search(r"\b(?:site|me)\.(?:settings|review|left|per_day)\b", html)
 
 
 def test_the_page_shows_who_is_signed_in():
@@ -327,11 +326,6 @@ def test_the_page_offers_add_its_pdf_only_with_add_a_paper():
     html = PAGE.read_text(encoding="utf-8")
     assert 'site.add_paper ? button("Add its PDF"' in html
     assert "if (site.add_paper) addFor(pmid);" in html
-
-
-def test_the_page_points_at_settings_only_when_there_are_settings():
-    html = PAGE.read_text(encoding="utf-8")
-    assert '(site.settings\n      ? " Tick \\u201cSkip the cache\\u201d in Settings' in html
 
 
 def test_the_page_reads_its_query_before_reset_clears_it():
@@ -372,3 +366,52 @@ def test_every_fetch_in_the_page_is_served():
     ]
     assert called and all(any(s.match(p) for s in patterns) for p in called)
     assert all(p.startswith("/v1/") or p in ROOT_PATHS for p in called)
+
+
+def test_settings_is_served_as_the_page():
+    c = TestClient(make_app())
+    page, settings = c.get("/"), c.get("/settings")
+    assert settings.status_code == 200 and 'id="providers"' in settings.text
+    assert settings.text == page.text
+    for header in ("content-type", "cache-control", "content-security-policy"):
+        assert settings.headers[header] == page.headers[header]
+
+
+def test_each_step_has_a_route_beside_its_model():
+    html = PAGE.read_text(encoding="utf-8")
+    for step in ("claim", "judge", "summary", "review"):
+        route = html.index(f'<select id="{step}-route" data-step="{step}"')
+        assert route < html.index(f'id="{step}-model"') < route + 200  # side by side
+    for name in ("OpenRouter", "Anthropic", "OpenAI"):
+        assert name in html
+
+
+def test_the_page_sends_each_stages_route():
+    html = PAGE.read_text(encoding="utf-8")
+    for field in (
+        'claim_route: routeOf("claim"), judge_route: routeOf("judge")',
+        'route: routeOf("summary")',
+        'route: routeOf("review")',
+    ):
+        assert field in html
+
+
+def test_the_settings_page_connects_openrouter_and_takes_pasted_keys():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<main id="providers" hidden>' in html and ">Model providers<" in html
+    assert '<a class="outline" href="/auth/openrouter">Connect OpenRouter</a>' in html
+    assert html.count('type="password"') == html.count('autocomplete="off" required') == 3
+    assert ">Save<" in html and ">Remove<" in html and ">OpenRouter did not connect<" in html
+    assert "fetch(`/v1/keys/${route}`" in html
+    save = html[html.index('keyForm.addEventListener("submit"') :]
+    save = save[: save.index("\n  });\n")]
+    assert save.index('keyBox.value = "";') < save.index("keyCall(")  # the key is kept nowhere
+
+
+def test_without_a_key_the_page_points_at_settings():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<p id="no-key" class="help" hidden>Add a model key in <a href="/settings">' in html
+    account = html[html.index('<details class="menu" id="account"') :]
+    account = account[: account.index("</details>")]
+    assert account.index('href="/settings">Settings</a>') < account.index('id="signout"')
+    assert "goButton.disabled = running || !savedRoutes().length;" in html

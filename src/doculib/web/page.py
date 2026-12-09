@@ -1,4 +1,4 @@
-"""GET /: the page, under a Content-Security-Policy made for it."""
+"""GET / and GET /settings: the page, under a Content-Security-Policy made for it."""
 
 import base64
 import hashlib
@@ -34,6 +34,7 @@ def page_policy(html: str, analytics: dict[str, Any] | None) -> str:
 
 
 @router.get("/", include_in_schema=False)
+@router.get("/settings", include_in_schema=False)  # the same page; its script shows the keys
 def page(request: Request) -> FileResponse:  # no-cache: a redeployed page is picked up on load
     return FileResponse(
         PAGE,

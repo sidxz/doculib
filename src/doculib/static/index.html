@@ -85,6 +85,8 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 .settings .help { margin: .5rem 0 0; }
 .settings .grid select { max-width: 100%; }  /* a long model name stays in its panel */
+.settings .pair { display: flex; gap: .4rem; }  /* a stage's route, then its model */
+.settings .pair select:last-child { flex: 1; min-width: 0; }
 .settings .slider { display: flex; align-items: center; gap: .6rem; }
 .settings .slider input { width: 14rem; accent-color: var(--ink); }
 .settings .slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
@@ -97,14 +99,29 @@ button, select, textarea { font: inherit; color: inherit; }
 #who-name { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #account .panel { width: 16rem; padding: .4rem; }
 #account hr { border: 0; border-top: 1px solid var(--rule); margin: .35rem 0; }
-#who, #signout {
+#who, #account-settings, #signout {
   display: flex; align-items: center; gap: .5rem; width: 100%; padding: .45rem .5rem;
   border: 0; border-radius: 6px; background: none; text-decoration: none; cursor: pointer;
 }
-#who:hover, #signout:hover { background: var(--chip); }
+#who:hover, #account-settings:hover, #signout:hover { background: var(--chip); }
 .orcid-icon { width: 1.05rem; height: 1.05rem; flex: none; }
 @media (max-width: 40rem) { #who-name, .wordmark small { display: none; } }
-#left { font-size: .875rem; color: var(--soft); }
+#providers h1 { font: 600 1.125rem var(--sans); margin: 0 0 .75rem; }
+.provider {  /* /settings: a provider's name, then its key or a way to add one */
+  display: grid; grid-template-columns: 8rem minmax(0, 1fr); align-items: center; gap: .4rem .75rem;
+  padding: .6rem 0; border-top: 1px solid var(--rule);
+}
+.provider .key, .provider form, .provider .saved {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem;
+}
+.provider input {
+  width: 18rem; max-width: 100%; padding: .3rem .5rem; font: inherit; color: inherit;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 4px;
+}
+.provider .shown { font-variant-numeric: tabular-nums; }
+.key-error, #openrouter-failed { margin: 0; color: var(--refutes); font-weight: 600; }
+.key-error:empty { display: none; }
+#openrouter-failed { grid-column: 2; }
 #site-foot { max-width: 64rem; margin: -2rem auto 0; padding: 0 1rem 2rem; font-size: .8125rem;
   color: var(--muted); }
 #site-foot p { margin: .3rem 0 0; }
@@ -484,9 +501,15 @@ mark {
         <p class="help">Which model does each step. Saved in this browser; a claim asked again
           with another model is read afresh, at that model's price.</p>
         <div class="grid">
-        <label for="claim-model">Reads the claim</label> <select id="claim-model" data-step="claim"></select>
-        <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
-        <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
+        <label for="claim-model" id="claim-stage">Reads the claim</label>
+        <span class="pair"><select id="claim-route" data-step="claim" aria-labelledby="claim-stage"></select>
+          <select id="claim-model" data-step="claim"></select></span>
+        <label for="judge-model" id="judge-stage">Judges each passage</label>
+        <span class="pair"><select id="judge-route" data-step="judge" aria-labelledby="judge-stage"></select>
+          <select id="judge-model" data-step="judge"></select></span>
+        <label for="summary-model" id="summary-stage">Writes the summary</label>
+        <span class="pair"><select id="summary-route" data-step="summary" aria-labelledby="summary-stage"></select>
+          <select id="summary-model" data-step="summary"></select></span>
         <label for="fresh">Skip the cache</label>
         <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
         <label for="jev-threshold">Jev threshold</label>
@@ -499,7 +522,9 @@ mark {
         <span><input type="checkbox" id="reread" checked></span>
         <label for="cross-validate">LLM cross validation</label>
         <span><input type="checkbox" id="cross-validate"></span>
-        <label for="review-model">Cross-validates the answer</label> <select id="review-model" data-step="review"></select>
+        <label for="review-model" id="review-stage">Cross-validates the answer</label>
+        <span class="pair"><select id="review-route" data-step="review" aria-labelledby="review-stage"></select>
+          <select id="review-model" data-step="review"></select></span>
         <label for="review-web">Cross validation searches the web</label>
         <span><input type="checkbox" id="review-web" checked></span>
         </div>
@@ -516,6 +541,7 @@ mark {
         <a id="who" target="_blank" rel="noopener"><svg class="orcid-icon"
           aria-hidden="true"><use href="#orcid-id"/></svg><span id="who-id"></span></a>
         <hr>
+        <a id="account-settings" href="/settings">Settings</a>
         <button type="button" id="signout">Sign out</button>
       </div>
     </details>
@@ -527,9 +553,9 @@ mark {
     <label for="claim">Claim</label>
     <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required
       placeholder="Type your claim or question here"></textarea>
+    <p id="no-key" class="help" hidden>Add a model key in <a href="/settings">Settings</a></p>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
-      <span id="left" hidden></span>
       <p id="status"></p>
       <div id="progress" class="progress" hidden>
         <progress id="progress-bar" max="1" value="0" aria-label="Passages judged"></progress>
@@ -597,6 +623,41 @@ mark {
     <div id="foot" class="foot" hidden></div>
   </section>
 </main>
+<main id="providers" hidden>
+  <h1>Model providers</h1>
+  <div class="provider" data-route="openrouter">
+    <label for="key-openrouter">OpenRouter</label>
+    <div class="key">
+      <span class="saved" hidden><span class="shown"></span>
+        <button type="button" class="plain remove">Remove</button></span>
+      <form><a class="outline" href="/auth/openrouter">Connect OpenRouter</a>
+        <input type="password" id="key-openrouter" autocomplete="off" required>
+        <button class="plain">Save</button></form>
+      <p class="key-error" role="alert"></p>
+    </div>
+    <p id="openrouter-failed" hidden>OpenRouter did not connect</p>
+  </div>
+  <div class="provider" data-route="anthropic">
+    <label for="key-anthropic">Anthropic</label>
+    <div class="key">
+      <span class="saved" hidden><span class="shown"></span>
+        <button type="button" class="plain remove">Remove</button></span>
+      <form><input type="password" id="key-anthropic" autocomplete="off" required>
+        <button class="plain">Save</button></form>
+      <p class="key-error" role="alert"></p>
+    </div>
+  </div>
+  <div class="provider" data-route="openai">
+    <label for="key-openai">OpenAI</label>
+    <div class="key">
+      <span class="saved" hidden><span class="shown"></span>
+        <button type="button" class="plain remove">Remove</button></span>
+      <form><input type="password" id="key-openai" autocomplete="off" required>
+        <button class="plain">Save</button></form>
+      <p class="key-error" role="alert"></p>
+    </div>
+  </div>
+</main>
 <footer id="site-foot" hidden></footer>
 
 <script>
@@ -648,8 +709,9 @@ const announcer = $("announce");
 const results = $("results"), panel = $("panel"), foot = $("foot"), sortBox = $("sort");
 const summarizeButton = $("summarize"), summaryBox = $("summary");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
-const modelBoxes = [...document.querySelectorAll("#settings select")];
-const SAVED_MODELS = "doculib.models";
+const modelBoxes = [...document.querySelectorAll('#settings select[id$="-model"]')];
+const SAVED_MODELS = "doculib.models";  // per step {route, model}; the ticks and the threshold
+const ROUTE_NAMES = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI" };
 const HIGH_EFFORT = ["gpt-6-luna"];
 const SESSION_COST = "doculib.sessionUsd";
 let sessionUsd = 0;
@@ -680,8 +742,9 @@ let runId = null;                 // the server's id for this ask, also in the U
 if (localStorage.getItem("doculib.theme"))
   document.documentElement.dataset.theme = localStorage.getItem("doculib.theme");
 const landing = new URLSearchParams(location.search);  // read before reset() clears the URL
-let site = { signin: false, orcid: null, name: null, per_day: null, left: null, settings: true,
-  add_paper: true, review: true, footer_links: [], analytics: null };  // GET /me: what this site allows
+let site = { signin: false, orcid: null, name: null, add_paper: true, footer_links: [],
+  analytics: null, keys: null };  // GET /me: what this site allows, and the viewer's saved keys
+const onSettings = location.pathname === "/settings";  // the model keys, in place of the claim box
 let frame = 0;                    // a render waiting for the next animation frame
 reset();
 
@@ -792,7 +855,7 @@ async function readLines(response, onEvent) {
 }
 
 async function replyDetail(response) {
-  if (response.status === 401 && site.signin) applySite({ ...site, orcid: null });
+  if (response.status === 401 && site.signin) applySite({ ...site, orcid: null, keys: null });
   let body = null;
   try { body = await response.json(); } catch { /* not JSON */ }
   const d = body && body.detail;
@@ -820,6 +883,7 @@ async function ask(claim) {
       method: "POST", headers: JSON_HEADERS,
       body: JSON.stringify({ claim, include_context: true, limit: 200,
         claim_model: chosen("claim"), judge_model: chosen("judge"), fresh: $("fresh").checked,
+        claim_route: routeOf("claim"), judge_route: routeOf("judge"),
         reread_flagged: $("reread").checked, jev_threshold: jevThreshold() }),
     });
     if (!response.ok) {
@@ -848,7 +912,6 @@ async function ask(claim) {
     progressTimer = setTimeout(() => setProgress(null), 700);
   } else setProgress(null);
   render();
-  loadSite();  // the credits left
   if (answer && BUCKETS.some((k) => lists[k].length)) summarize();  // always: no click needed
 }
 
@@ -992,7 +1055,7 @@ function render() {
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
   if (current === "unjudged" && !lists.unjudged.length) current = "supports";
-  goButton.disabled = running || (site.signin && !site.orcid);
+  goButton.disabled = running || !savedRoutes().length;  // signed out, or no model key saved
   summarizeButton.disabled = !answer || summarizing || !BUCKETS.some((k) => lists[k].length);
   renderReading();
   results.hidden = !showResults;
@@ -1425,8 +1488,8 @@ function renderCacheNote() {
   if (box.hidden) return;
   const sent = answer.counts.retrieved - answer.counts.dropped;
   const text = j.cached >= sent
-    ? `From the cache: judged ${fromCache(j.cached_at)}.` + (site.settings
-      ? " Tick \u201cSkip the cache\u201d in Settings to ask again at full cost." : "")
+    ? `From the cache: judged ${fromCache(j.cached_at)}.`
+      + " Tick \u201cSkip the cache\u201d in Settings to ask again at full cost."
     : `${j.cached} of ${sent} verdicts from the cache (judged ${fromCache(j.cached_at)});`
       + ` ${sent - j.cached} judged now.`;
   if (box.textContent !== text) box.textContent = text;  // a live region: written on change
@@ -1546,7 +1609,8 @@ async function summarize() {
     const response = await fetch("/v1/claims/summarize", {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
       body: JSON.stringify({ claim: answer.claim, sources, model: chosen("summary"),
-        effort: effortOf("summary"), fresh: $("fresh").checked, run_id: runId,
+        route: routeOf("summary"), effort: effortOf("summary"), fresh: $("fresh").checked,
+        run_id: runId,
         found: Object.fromEntries(BUCKETS.map((k) => [k, answer.counts[k]])) }),
     });
     if (!response.ok) {
@@ -1632,7 +1696,8 @@ async function reviewAnswer() {
       method: "POST", headers: JSON_HEADERS, signal: abort.signal,
       body: JSON.stringify({ claim: answer.claim, typed_claim: answer.typed_claim,
         counts: answer.counts, passages: reviewPassages(), label: summaryLabel,
-        summary: cut(summaryText, 20000), model: asked, web: $("review-web").checked,
+        summary: cut(summaryText, 20000), model: asked, route: routeOf("review"),
+        web: $("review-web").checked,
         fresh: $("fresh").checked, run_id: runId }),
     });
     if (!response.ok) next = { error: await replyDetail(response) };
@@ -1749,7 +1814,14 @@ function jumpTo(n) {
 
 // ---- wiring
 
-// ---- settings: which model does each step
+// ---- settings: which route and model does each step
+
+let catalog = null;  // GET /models: each model's price, each route's models per step, the defaults
+const savedRoutes = () => Object.keys(ROUTE_NAMES).filter((r) => site.keys?.[r]);
+
+function routeOf(step) {  // null leaves the route to the server: the maker's key, else OpenRouter's
+  return $(`${step}-route`).value || null;
+}
 
 function chosen(step) {  // the model; null leaves the step to the server's setting
   const box = modelBoxes.find((b) => b.dataset.step === step);
@@ -1763,7 +1835,7 @@ function effortOf(step) {  // "high" for a high-effort choice; null leaves the s
 
 function jevThreshold() {  // null leaves Jev's threshold to the server
   const box = $("jev-threshold");
-  return site.settings && box.dataset.server ? Number(box.value) : null;
+  return box.dataset.server ? Number(box.value) : null;
 }
 
 function showThreshold() {
@@ -1775,31 +1847,27 @@ function showThreshold() {
 async function loadModels() {
   let saved = {};
   try {
-    if (site.settings) saved = JSON.parse(localStorage.getItem(SAVED_MODELS)) || {};
+    saved = JSON.parse(localStorage.getItem(SAVED_MODELS)) || {};
   } catch {
     saved = {};
   }
   $("reread").checked = saved.reread !== false;
   $("review-web").checked = saved.reviewWeb !== false;
-  $("cross-validate").checked = site.review && saved.crossValidate === true;  // off unless ticked
-  if (!site.settings) return;  // the server's choices apply
+  $("cross-validate").checked = saved.crossValidate === true;  // off unless ticked
   try {
     const response = await fetch("/v1/models");
     if (!response.ok) throw new Error(`GET /models answered ${response.status}`);
-    const { models, defaults, steps } = await response.json();
+    catalog = await response.json();
+    const { routes, defaults } = catalog, keys = savedRoutes();
     for (const box of modelBoxes) {
-      const step = box.dataset.step;
-      const price = (m) => ` · $${m.usd_per_million.input} / $${m.usd_per_million.output}`
-        + " per 1M tokens";
-      const offered = (m) => !steps || steps[step].includes(m.id);
-      box.replaceChildren(...models.filter(offered).flatMap((m) => [
-        el("option", { value: m.id },
-          `${m.id}${m.id === defaults[step] ? " (server default)" : ""}${price(m)}`),
-        ...(step === "summary" && HIGH_EFFORT.includes(m.id)
-          ? [el("option", { value: `${m.id}@high` }, `${m.id}, high effort${price(m)}`)] : []),
-      ]));
-      box.value = [...box.options].some((o) => o.value === saved[step]) ? saved[step]
-        : defaults[step];
+      const step = box.dataset.step, was = saved[step], routeBox = $(`${step}-route`);
+      // {route, model}; a model saved alone, before routes, goes by the first route serving it
+      const pair = typeof was === "string"
+        ? { route: keys.find((r) => routes[r][step].includes(was.split("@")[0])), model: was }
+        : was || {};
+      routeBox.replaceChildren(...keys.map((r) => el("option", { value: r }, ROUTE_NAMES[r])));
+      routeBox.value = keys.includes(pair.route) ? pair.route : keys[0] || "";  // else the first
+      fillModels(step, pair.model);
     }
     const jev = $("jev-threshold");
     if (typeof defaults.jev_threshold === "number") {
@@ -1809,16 +1877,34 @@ async function loadModels() {
     } else {  // the server drops nothing, so there is no threshold to move
       jev.closest("span").hidden = document.querySelector('label[for="jev-threshold"]').hidden = true;
     }
+    $("settings").hidden = !keys.length;  // no key saved: nothing to choose
   } catch (err) {
     console.error(err);  // the server's settings apply; there is nothing to choose
     $("settings").hidden = true;
   }
 }
 
-$("settings").addEventListener("change", () => {
+function fillModels(step, keep = $(`${step}-model`).value) {  // the models the step's route serves
+  const box = $(`${step}-model`), { models, routes, defaults } = catalog;
+  const served = routes[$(`${step}-route`).value]?.[step] || [];
+  const price = (m) => ` · $${m.usd_per_million.input} / $${m.usd_per_million.output}`
+    + " per 1M tokens";
+  box.replaceChildren(...models.filter((m) => served.includes(m.id)).flatMap((m) => [
+    el("option", { value: m.id },
+      `${m.id}${m.id === defaults[step] ? " (server default)" : ""}${price(m)}`),
+    ...(step === "summary" && HIGH_EFFORT.includes(m.id)
+      ? [el("option", { value: `${m.id}@high` }, `${m.id}, high effort${price(m)}`)] : []),
+  ]));
+  const offered = [...box.options].map((o) => o.value);
+  box.value = [keep, defaults[step]].find((v) => offered.includes(v)) ?? offered[0] ?? "";
+}
+
+$("settings").addEventListener("change", (e) => {
+  if (e.target.id.endsWith("-route")) fillModels(e.target.dataset.step);  // keeps a served model
   try {
     localStorage.setItem(SAVED_MODELS, JSON.stringify({
-      ...Object.fromEntries(modelBoxes.map((b) => [b.dataset.step, b.value])),
+      ...Object.fromEntries(modelBoxes.map((b) => [b.dataset.step,
+        { route: $(`${b.dataset.step}-route`).value, model: b.value }])),
       reread: $("reread").checked, reviewWeb: $("review-web").checked,
       crossValidate: $("cross-validate").checked,
       ...($("jev-threshold").dataset.server ? { jevThreshold: Number($("jev-threshold").value) } : {}),
@@ -1843,27 +1929,20 @@ async function loadSite() {
 
 function applySite(me) {
   site = me;
-  $("settings").hidden = !me.settings;
   $("add-paper").hidden = !me.add_paper;
-  if (!me.review) {
-    $("cross-validate").checked = false;
-    for (const id of ["cross-validate", "review-model", "review-web"]) {
-      document.querySelector(`label[for="${id}"]`).hidden = true;
-      $(id).closest(".grid > *").hidden = true;  // its cell in the grid: never the header around it
-    }
-  }
   const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
   $("signin").hidden = !out;
-  $("account").hidden = $("left").hidden = !inside;
+  $("account").hidden = !inside;
   if (inside) {
     $("who").href = "https://orcid.org/" + me.orcid;
     $("who-id").textContent = me.orcid;
     $("who-name").textContent = me.name || me.orcid;
     $("initials").textContent = initials(me.name) || "iD";
-    $("left").textContent = me.left === 0 ? "Credits exhausted"
-      : me.left === 1 ? "1 credit left today" : `${me.left} credits left today`;
   }
-  claimBox.disabled = out;
+  const keyless = !savedRoutes().length;  // signed out, or no model key saved
+  claimBox.disabled = keyless;
+  $("no-key").hidden = !(inside && keyless);
+  if (onSettings) renderProviders();
   if (me.analytics && !$("analytics"))  // Umami; ?run= ids stay out of it
     document.head.append(el("script", { id: "analytics", src: me.analytics.src,
       "data-website-id": me.analytics.website_id, "data-exclude-search": "true" }));
@@ -1887,6 +1966,54 @@ $("signout").addEventListener("click", async () => {
   }
   location.reload();
 });
+
+// ---- /settings: each provider's key, pasted or connected, or removed; only its last four shown
+
+const keyErrors = {};  // route -> why its last key was refused, beside its row
+form.closest("main").hidden = onSettings;
+$("providers").hidden = !onSettings;
+if (onSettings) $("signin").search = "?next=/settings";
+
+function renderProviders() {
+  for (const row of document.querySelectorAll(".provider")) {
+    const route = row.dataset.route, shown = site.keys?.[route];
+    row.hidden = !site.orcid;  // signed out: the header's Sign in comes first
+    row.querySelector(".saved").hidden = !shown;
+    row.querySelector(".shown").textContent = shown || "";
+    row.querySelector("form").hidden = Boolean(shown);
+    row.querySelector(".key-error").textContent = keyErrors[route] || "";
+  }
+  $("openrouter-failed").hidden = landing.get("openrouter") !== "failed" || !!site.keys?.openrouter;
+}
+
+async function keyCall(route, init) {  // PUT or DELETE the key; then /me and the stages anew
+  const buttons = document.querySelectorAll(`.provider[data-route="${route}"] button`);
+  for (const b of buttons) b.disabled = true;
+  try {
+    const r = await fetch(`/v1/keys/${route}`, init);
+    keyErrors[route] = r.ok ? "" : await replyDetail(r);
+  } catch (e) {
+    console.error(e);  // a network failure: the request, and its key, are not in it
+    keyErrors[route] = "The server could not be reached.";
+  }
+  for (const b of buttons) b.disabled = false;
+  renderProviders();  // the refusal shows even if /me cannot be read now
+  await loadSite();
+  loadModels();
+}
+
+for (const row of document.querySelectorAll(".provider")) {
+  const route = row.dataset.route, keyForm = row.querySelector("form");
+  const keyBox = row.querySelector("input");
+  keyForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const key = keyBox.value;
+    keyBox.value = "";  // the key goes in the request alone: never kept, shown or logged here
+    keyCall(route, { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ key }) });
+  });
+  const remove = () => keyCall(route, { method: "DELETE" });
+  row.querySelector(".remove").addEventListener("click", remove);
+}
 
 loadSite().then(loadModels);
 

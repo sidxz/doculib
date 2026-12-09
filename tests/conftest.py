@@ -269,6 +269,7 @@ def keeping_jev() -> httpx.Client:
 
 ROOT_PATHS = {
     "/",
+    "/settings",
     "/health",
     "/auth/orcid",
     "/auth/orcid/callback",

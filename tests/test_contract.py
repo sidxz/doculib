@@ -202,7 +202,7 @@ def test_a_response_keeps_todays_shape(name, tmp_path, monkeypatch):
 
 def test_every_json_route_declares_its_model():
     for path, r in api_routes(create_app(TEST, Site())):
-        if path not in STREAMS and path != "/":  # the page is HTML
+        if path not in STREAMS and path not in ("/", "/settings"):  # the page is HTML
             m = r.response_model
             assert isinstance(m, type) and issubclass(m, BaseModel), path
 
