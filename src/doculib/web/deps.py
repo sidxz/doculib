@@ -99,7 +99,8 @@ async def current_viewer(request: Request) -> str:
     context reaches the endpoint: a sync dependency runs, and binds, in a thread of its own."""
     site = get_site(request)
     if site.signin:
-        viewer = orcid.read_session(site.signin.secret, request.cookies.get(orcid.SESSION_COOKIE))
+        cookie = request.cookies.get(orcid.SESSION_COOKIE)
+        viewer = site.approved(orcid.read_session(site.signin.secret, cookie))  # listed only
         if viewer is None:
             raise HTTPException(401, "sign in with ORCID")
     else:

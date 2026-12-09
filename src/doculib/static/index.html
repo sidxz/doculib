@@ -2224,6 +2224,7 @@ for (const type of ["dragover", "drop"]) {  // a PDF dropped beside the box must
 
 // a past run is not shown (until there are logins): a URL naming one opens a new search
 if (landing.get("signin") === "failed") showError("Sign-in with ORCID failed. Try again.");
+if (landing.get("signin") === "denied") showError("This ORCID iD is not approved for this site.");
 if (new URLSearchParams(location.search).has("run")) history.replaceState(null, "", location.pathname);
 render();
 </script>

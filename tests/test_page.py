@@ -289,6 +289,7 @@ def test_the_page_offers_orcid_sign_in_and_sign_out():
         'id="signout"',
         '"/auth/signout"',
         "Sign-in with ORCID failed. Try again.",
+        "This ORCID iD is not approved for this site.",
     ):
         assert hook in html
 

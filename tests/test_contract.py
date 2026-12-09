@@ -6,6 +6,7 @@ CONTRACT_RECORD=data/contract.json uv run pytest tests/test_contract.py, then co
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,8 @@ def _pdf_remove(c: TestClient) -> dict:
 
 
 def _signed_in_me(tmp_path, monkeypatch) -> dict:
-    c = claims(tmp_path, monkeypatch, site=SIGNIN_SITE)
+    site = replace(SIGNIN_SITE, collaborators=frozenset({IRIS}))  # only a listed iD signs in
+    c = claims(tmp_path, monkeypatch, site=site)
     c.cookies.set(orcid.SESSION_COOKIE, orcid.make_session(SIGNIN_SITE.signin.secret, IRIS))
     return c.get("/v1/me").json()
 

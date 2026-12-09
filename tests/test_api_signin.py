@@ -19,6 +19,8 @@ from doculib.web.site import SignIn, Site
 IRIS = "0000-0002-1825-0097"
 OTHER = "0000-0001-5109-3700"
 SIGNIN = SignIn("s", "APP-TEST", "orcid-secret", "https://doculib.example")
+# only the iDs on the list sign in; per day as the open allowance was, so the counts read the same
+LISTED = Site(signin=SIGNIN, collaborators=frozenset({IRIS, OTHER}), collaborator_per_day=5)
 ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 
 
@@ -37,7 +39,7 @@ def signing(claims_app):
 
     def make(site: Site | None = None, **kw) -> TestClient:
         app = claims_app(
-            site=site or Site(signin=SIGNIN),
+            site=site or LISTED,
             http=httpx.Client(transport=httpx.MockTransport(orcid_and_jev)),
             **kw,
         )
@@ -130,6 +132,24 @@ def test_the_callback_signs_in_and_returns_to_the_public_url(signing):
     assert me["orcid"] == IRIS and me["name"] == "Iris Quill"
 
 
+def test_an_iD_not_on_the_list_is_turned_away_at_the_callback(signing):
+    c = signing(Site(signin=SIGNIN, collaborators=frozenset({OTHER})))  # ORCID vouches for IRIS
+    back = c.get(
+        "/auth/orcid/callback", params={"code": "ok", "state": start(c)}, follow_redirects=False
+    )
+    assert back.headers["location"] == "https://doculib.example/x?signin=denied"
+    sets = back.headers.get_list("set-cookie")
+    assert not [h for h in sets if h.startswith(orcid.SESSION_COOKIE + "=")]
+    assert c.get("/v1/me").json()["orcid"] is None
+
+
+def test_a_session_for_an_iD_not_on_the_list_is_signed_out(signing):
+    c = signed_in(signing(Site(signin=SIGNIN, collaborators=frozenset({OTHER}))))  # IRIS's
+    assert c.post("/v1/claims/support/stream", json=ASK).status_code == 401
+    assert c.get("/v1/papers/111/pdf-link").status_code == 401
+    assert c.get("/v1/me").json()["orcid"] is None
+
+
 def test_a_callback_whose_state_does_not_match_goes_home_failed(signing):
     c = signing()
     start(c)
@@ -196,15 +216,6 @@ def test_a_refused_ask_is_a_429_and_starts_no_run(signing, tiny_corpus):
     assert r.status_code == 429 and 86000 < int(r.headers["retry-after"]) <= 86400
     assert r.json()["detail"].startswith("You have no credits left today; the next opens in 2")
     assert db.runs.count_documents({}) == 5
-
-
-def test_the_open_group_refusal_says_the_site_is_used_up(signing, tiny_corpus):
-    used(tiny_corpus[1], 1, who=OTHER)
-    r = signed_in(signing(Site(signin=SIGNIN, open_per_day_total=1))).post(
-        "/v1/claims/support/stream", json=ASK
-    )
-    assert r.status_code == 429
-    assert r.json()["detail"].startswith("Today's credits for this site are used up; ")
 
 
 def test_a_burst_of_asks_cannot_pass_the_count_together(signing, tiny_corpus):

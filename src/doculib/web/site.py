@@ -41,11 +41,15 @@ class Site:
     ask_per_day: int = 5
     collaborator_per_day: int = 50
     open_per_day_total: int = 15
-    collaborators: frozenset[str] = frozenset()
+    collaborators: frozenset[str] = frozenset()  # the only iDs that sign in
     footer_links: tuple[dict[str, Any], ...] = ()  # each {"label": str, "url": str}
     analytics: dict[str, Any] | None = (
         None  # Umami's {"src": …, "website_id": …}; None counts no visit
     )
+
+    def approved(self, who: str | None) -> str | None:
+        """`who` if that iD may sign in: only the iDs on the list, DOCULIB_COLLABORATORS."""
+        return who if who in self.collaborators else None
 
     @classmethod
     def from_settings(cls, s: Settings) -> "Site":

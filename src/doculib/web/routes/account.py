@@ -5,6 +5,7 @@ URL, never one built from the request: behind the proxy the request says http.""
 import secrets
 from typing import Any
 
+import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
@@ -15,6 +16,7 @@ from doculib.web.site import SignIn, Site, allowance, per_day
 
 router = APIRouter()
 auth = APIRouter(include_in_schema=False)
+slog = structlog.get_logger(__name__)
 
 
 @router.get("/me", response_model=Me, response_model_exclude_unset=True)
@@ -22,7 +24,7 @@ def me(request: Request, site: SiteDep) -> dict[str, Any]:
     """What this site lets the page offer, and who is signed in."""
     cookie = request.cookies.get(orcid.SESSION_COOKIE)
     signin = site.signin
-    who = signin and orcid.read_session(signin.secret, cookie)
+    who = signin and site.approved(orcid.read_session(signin.secret, cookie))
     name = orcid.session_name(signin.secret, cookie) if signin and who else None
     return {
         "signin": site.signin is not None,
@@ -74,9 +76,13 @@ def orcid_callback(
     state_ok = bool(saved and secrets.compare_digest(saved[0].encode(), state.encode()))
     got = orcid.exchange_code(signin, code, http) if state_ok and code else None
     who, name = got or (None, "")
+    denied = who is not None and site.approved(who) is None
+    if denied:  # ORCID vouched for an iD not on the list: no session
+        slog.info("signin refused: not on the list", orcid=who)
+        who = None
     target = saved[1] if state_ok and saved else "/"  # a matching state returns to its page
     if who is None:
-        target += ("&" if "?" in target else "?") + "signin=failed"
+        target += ("&" if "?" in target else "?") + ("signin=denied" if denied else "signin=failed")
     response = RedirectResponse(signin.public_url + target, status_code=302)
     response.delete_cookie(orcid.STATE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     if who:
