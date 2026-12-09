@@ -92,6 +92,25 @@ STEP_MODELS = {
     ),
 }
 
+OPENROUTER_IDS = {
+    "claude-opus-5-5": "anthropic/claude-opus-5.5",
+    "claude-haiku-5-5": "anthropic/claude-haiku-5.5",
+    "gpt-6-luna": "openai/gpt-6-luna",
+    "gpt-6.1-terra": "openai/gpt-6.1-terra",
+    "gpt-6.2-sol": "openai/gpt-6.2-sol",
+    "gpt-6.2-astra": "openai/gpt-6.2-astra",
+}
+OPENROUTER_GAPS: set[tuple[str, str]] = set()  # (model, step) pairs OpenRouter does not serve
+
+
+def served_on(route: Route, step: str) -> tuple[str, ...]:
+    """The models `step` offers that `route` serves."""
+    if route == "openrouter":
+        return tuple(
+            m for m in STEP_MODELS[step] if m in OPENROUTER_IDS and (m, step) not in OPENROUTER_GAPS
+        )
+    return tuple(m for m in STEP_MODELS[step] if provider(m) == route)
+
 
 def runnable(model: str, step: str | None = None) -> str:
     """The model, if doculib can run it (a provider and an effort row) and `step`, when given,

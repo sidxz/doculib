@@ -208,10 +208,12 @@ def test_an_all_openai_server_makes_no_anthropic_call(claims_app, monkeypatch):
             usage=NS(input_tokens=100, output_tokens=50),
         )
 
-    def no_anthropic():
+    def no_anthropic(base_url, key):
         raise AssertionError("an Anthropic client was built")
 
-    call = make_call(anthropic=no_anthropic, openai=lambda: NS(responses=NS(create=create)))
+    call = make_call(
+        "openai", "k", anthropic=no_anthropic, openai=lambda b, k: NS(responses=NS(create=create))
+    )
     r = TestClient(claims_app(call=call, settings=all_luna)).post("/v1/claims/support", json=ASK)
     assert r.status_code == 200
     body = r.json()

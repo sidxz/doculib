@@ -4,14 +4,23 @@ and reading a reply."""
 import logging
 import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import structlog
 from pydantic import BaseModel
 
-from doculib.config import EFFORT, PRICE, WEB_SEARCH_USD, provider
+from doculib.config import (
+    EFFORT,
+    OPENROUTER_IDS,
+    PRICE,
+    ROUTE_NAMES,
+    WEB_SEARCH_USD,
+    Route,
+    provider,
+    served_on,
+)
 from doculib.logs import cause
 from doculib.settings import env_file
 
@@ -21,6 +30,8 @@ Call = Callable[
 StreamCall = Callable[
     [dict[str, Any]], Iterator[str | dict[str, Any]]
 ]  # params -> text pieces, then one info dict
+ClientFactory = Callable[[str | None, str], Any]  # (base_url, key) -> an SDK client
+OPENROUTER = "https://openrouter.ai/api"  # the Anthropic SDK's base; the OpenAI SDK's adds /v1
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # OpenAI turning a request away for policy, as a 400's code or a failed response's error.code:
 # the policy codes the openai SDK's ResponseError lists (types/responses/response_error.py)
@@ -34,6 +45,28 @@ _unpriced: set[str] = set()  # served models PRICE lacks, already warned about
 
 class ModelError(Exception):
     """A model service failed in a way that is not a refusal."""
+
+
+class NoKey(Exception):
+    """The route a call needs has no saved key."""
+
+    def __init__(self, route: Route):
+        super().__init__(f"No {ROUTE_NAMES[route]} key saved; add one in Settings")
+
+
+def route_for(model: str, step: str, keys: Mapping[Route, str], asked: Route | None) -> Route:
+    """The route a call goes by: the one asked for, else the maker's, else OpenRouter."""
+    if asked:
+        if asked not in keys:
+            raise NoKey(asked)
+        if model not in served_on(asked, step):
+            raise ValueError(f"{ROUTE_NAMES[asked]} does not serve {model} for the {step}")
+        return asked
+    if (maker := provider(model)) in keys:
+        return maker
+    if "openrouter" in keys and model in served_on("openrouter", step):
+        return "openrouter"
+    raise NoKey(provider(model))
 
 
 def load_env(path: Path) -> None:
@@ -53,17 +86,18 @@ def require(name: str) -> str:
     return os.environ[name]
 
 
-def anthropic_client() -> Any:
+def anthropic_client(base_url: str | None, key: str) -> Any:
     import anthropic
 
-    return anthropic.Anthropic(max_retries=4)  # ANTHROPIC_API_KEY or an `ant auth login` profile
+    if base_url:  # a bearer token only: no X-Api-Key, whatever the environment holds
+        return anthropic.Anthropic(auth_token=key, base_url=base_url, max_retries=4)
+    return anthropic.Anthropic(api_key=key, max_retries=4)
 
 
-def openai_client() -> Any:
+def openai_client(base_url: str | None, key: str) -> Any:
     import openai
 
-    require("OPENAI_API_KEY")  # a missing key is the 503 that names it, not an SDK error
-    return openai.OpenAI(max_retries=4)
+    return openai.OpenAI(api_key=key, base_url=base_url, max_retries=4)
 
 
 def require_key(model: str) -> None:
@@ -122,18 +156,29 @@ def read_message(m: Any) -> tuple[str | None, dict[str, Any]]:
     return text or None, info
 
 
-def call_claude(client: Any, p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
-    """The real `Call`. Opus carries the server-side refusal fallback; batches cannot."""
-    if p["model"].startswith("claude-opus"):
+def call_claude(
+    client: Any, p: dict[str, Any], plain: bool = False
+) -> tuple[str | None, dict[str, Any]]:
+    """The real `Call`. Opus carries the server-side refusal fallback (batches cannot, and
+    `plain` requests, which OpenRouter needs, go without it)."""
+    if p["model"].startswith("claude-opus") and not plain:
         m = client.beta.messages.create(**p, betas=[FALLBACK_BETA], fallbacks="default")
     else:
         m = client.messages.create(**p)
     return read_message(m)
 
 
-def stream_claude(client: Any, p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
-    """The real `StreamCall`, with the refusal fallback; a rescue continues on the same stream."""
+def stream_claude(
+    client: Any, p: dict[str, Any], plain: bool = False
+) -> Iterator[str | dict[str, Any]]:
+    """The real `StreamCall`, with the refusal fallback unless `plain`; a rescue continues on
+    the same stream."""
     # a mid-stream fallback continues the declined text and never invalidates it: one answer
+    if plain:
+        with client.messages.stream(**p) as s:
+            yield from s.text_stream
+            yield read_message(s.get_final_message())[1]
+        return
     with client.beta.messages.stream(**p, betas=[FALLBACK_BETA], fallbacks="default") as s:
         yield from s.text_stream
         yield read_message(s.get_final_message())[1]
@@ -227,7 +272,8 @@ def _rejected(p: dict[str, Any], e: Any) -> dict[str, Any]:
     raised as a ModelError."""
     if e.code not in POLICY:
         slog.error("OpenAI failed a request", model=p["model"], **cause(e))
-        raise ModelError(f"{type(e).__name__}: {e}") from e
+        status = getattr(e, "status_code", None)  # never str(e): it may quote the key
+        raise ModelError(f"{type(e).__name__} (status {status})") from e
     return {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -287,50 +333,100 @@ def stream_openai(client: Any, p: dict[str, Any]) -> Iterator[str | dict[str, An
     yield _as_asked(p, read_response(final)[1])
 
 
-def _clients(
-    anthropic: Callable[[], Any] | None, openai: Callable[[], Any] | None
-) -> Callable[[str], Any]:
-    """provider -> its client, each built on first use and only once; a None factory is this
-    module's own, looked up then."""
+def _home(info: dict[str, Any]) -> dict[str, Any]:
+    """info naming doculib's model for an OpenRouter id, dated or not."""
+    served = info["served_by"]
+    for ours, theirs in OPENROUTER_IDS.items():
+        if served == theirs or served.startswith(theirs + "-"):
+            info["served_by"] = ours
+            break
+    return info
+
+
+def _bound(
+    route: Route, key: str, anthropic: ClientFactory | None, openai: ClientFactory | None
+) -> tuple[Callable[[str], Any], Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]]:
+    """(provider -> its client, built on first use and once, for this route and key; params ->
+    (provider, the params this route sends)). A None factory is this module's own, looked up
+    then."""
     built: dict[str, Any] = {}
     lock = threading.Lock()
 
     def client(name: str) -> Any:
         with lock:
             if name not in built:
+                base = None
+                if route == "openrouter":
+                    base = OPENROUTER if name == "anthropic" else OPENROUTER + "/v1"
                 make = (
                     (anthropic or anthropic_client)
                     if name == "anthropic"
                     else (openai or openai_client)
                 )
-                built[name] = make()
+                built[name] = make(base, key)
             return built[name]
 
-    return client
+    def send(p: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        name = provider(p["model"])
+        if route == "openrouter":
+            return name, p | {"model": OPENROUTER_IDS[p["model"]]}
+        if route != name:
+            raise ValueError(f"{ROUTE_NAMES[route]} does not serve {p['model']}")
+        return name, p
+
+    return client, send
 
 
 def make_call(
-    anthropic: Callable[[], Any] | None = None, openai: Callable[[], Any] | None = None
+    route: Route,
+    key: str,
+    anthropic: ClientFactory | None = None,
+    openai: ClientFactory | None = None,
 ) -> Call:
-    """The `Call` for any model: Claude's or OpenAI's by its name."""
-    client = _clients(anthropic, openai)
+    """The `Call` for any model on `route`, with `key`: Claude's or OpenAI's by its name."""
+    client, send = _bound(route, key, anthropic, openai)
 
     def call(p: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
-        name = provider(p["model"])
-        return (call_claude if name == "anthropic" else call_openai)(client(name), p)
+        name, q = send(p)
+        if route != "openrouter":
+            return (call_claude if name == "anthropic" else call_openai)(client(name), q)
+        if name == "openai":
+            text, info = call_openai(client(name), q)
+            return text, _home(info)
+        text, info = call_claude(client(name), q, plain=True)
+        info = _home(info)
+        if info["refusal"]:
+            info["keep_refusal"] = False
+        return text, info
 
     return call
 
 
 def make_stream_call(
-    anthropic: Callable[[], Any] | None = None, openai: Callable[[], Any] | None = None
+    route: Route,
+    key: str,
+    anthropic: ClientFactory | None = None,
+    openai: ClientFactory | None = None,
 ) -> StreamCall:
-    """The `StreamCall` for any model: Claude's or OpenAI's by its name."""
-    client = _clients(anthropic, openai)
+    """The `StreamCall` for any model on `route`, with `key`."""
+    client, send = _bound(route, key, anthropic, openai)
 
     def stream_call(p: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
-        name = provider(p["model"])
-        return (stream_claude if name == "anthropic" else stream_openai)(client(name), p)
+        name, q = send(p)
+        if route != "openrouter":
+            yield from (stream_claude if name == "anthropic" else stream_openai)(client(name), q)
+            return
+        pieces = (
+            stream_openai(client(name), q)
+            if name == "openai"
+            else stream_claude(client(name), q, plain=True)
+        )
+        for x in pieces:
+            if isinstance(x, dict):
+                x = _home(x)
+                if name == "anthropic" and x["refusal"]:
+                    x["keep_refusal"] = False
+            yield x
 
     return stream_call
 

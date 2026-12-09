@@ -8,13 +8,18 @@ import pytest
 
 from doculib.claims import Claim
 from doculib.llm import (
+    FALLBACK_BETA,
+    OPENROUTER,
     ModelError,
+    NoKey,
+    anthropic_client,
     call_openai,
     cost,
     make_call,
     openai_request,
     params,
     read_response,
+    route_for,
     schema_of,
     stream_openai,
     strict_schema,
@@ -248,32 +253,130 @@ def test_only_the_final_answer_is_read():
     ]
 
 
-def never():
+def never(base_url, key):
     raise AssertionError("the other provider's client was built")
 
 
-def test_the_router_never_builds_the_other_client(monkeypatch):
-    fake, built = openai_answering(response(text('{"a": 1}'))), []
-    call = make_call(anthropic=never, openai=lambda: built.append(1) or fake)
-    assert call(params(LUNA, "SYS", "USER", schema_of(Verdict)))[0] == '{"a": 1}'
-    assert call(params(LUNA, "SYS", "USER2", schema_of(Verdict)))[0] == '{"a": 1}'
-    assert [kw["input"] for kw in fake.seen] == ["USER", "USER2"] and built == [1]  # built once
-
-    # no factory given: the module's own, looked up when first needed
-    monkeypatch.setattr("doculib.llm.anthropic_client", never)
-    monkeypatch.setattr("doculib.llm.openai_client", lambda: fake)
-    assert make_call()(params(LUNA, "SYS", "USER3", schema_of(Verdict)))[0] == '{"a": 1}'
-    monkeypatch.undo()
-
-    seen = []
-    m = NS(
-        stop_reason="end_turn",
+def claude_reply(model="claude-opus-5-5", stop="end_turn"):
+    return NS(
+        stop_reason=stop,
         content=[NS(type="text", text='{"b": 2}')],
-        stop_details=None,
-        model="claude-opus-5-5",
+        stop_details=NS(category="cyber") if stop == "refusal" else None,
+        model=model,
         usage=NS(input_tokens=10, output_tokens=5),
     )
-    claude = NS(beta=NS(messages=NS(create=lambda **kw: seen.append(kw) or m)))
-    call = make_call(anthropic=lambda: claude, openai=never)
+
+
+def claude_client(reply, seen):
+    def create(**kw):
+        seen.append(kw)
+        return reply
+
+    return NS(beta=NS(messages=NS(create=create)), messages=NS(create=create))
+
+
+def test_the_router_never_builds_the_other_client():
+    fake, built = openai_answering(response(text('{"a": 1}'))), []
+    call = make_call(
+        "openai", "k", anthropic=never, openai=lambda b, k: built.append((b, k)) or fake
+    )
+    assert call(params(LUNA, "SYS", "USER", schema_of(Verdict)))[0] == '{"a": 1}'
+    assert call(params(LUNA, "SYS", "USER2", schema_of(Verdict)))[0] == '{"a": 1}'
+    assert [kw["input"] for kw in fake.seen] == ["USER", "USER2"] and built == [(None, "k")]
+
+    seen = []
+    claude = claude_client(claude_reply(), seen)
+    call = make_call("anthropic", "ak", anthropic=lambda b, k: claude, openai=never)
     assert call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict)))[0] == '{"b": 2}'
     assert seen[0]["fallbacks"] == "default"  # call_claude's Opus path
+
+
+def test_the_openrouter_route_sends_only_the_persons_key_even_with_a_model_key_in_env(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "server-key")
+    h = anthropic_client(OPENROUTER, "person-key").auth_headers
+    assert h == {"Authorization": "Bearer person-key"}
+
+
+def test_a_claude_model_on_openrouter_is_asked_by_its_openrouter_id_without_the_fallback():
+    seen, made = [], []
+    client = claude_client(claude_reply("anthropic/claude-opus-5.5-20261101"), seen)
+    call = make_call(
+        "openrouter", "ok", anthropic=lambda b, k: made.append((b, k)) or client, openai=never
+    )
+    _, info = call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict)))
+    assert made == [("https://openrouter.ai/api", "ok")]
+    assert seen[0]["model"] == "anthropic/claude-opus-5.5"
+    assert "betas" not in seen[0] and "fallbacks" not in seen[0]
+    assert info["served_by"] == "claude-opus-5-5"
+
+
+def test_a_gpt_model_on_openrouter_uses_the_responses_api_at_openrouters_v1():
+    made = []
+    reply = response(text("{}"))
+    reply.model = "openai/gpt-6-luna"
+    fake = openai_answering(reply)
+    call = make_call(
+        "openrouter", "ok", anthropic=never, openai=lambda b, k: made.append((b, k)) or fake
+    )
+    _, info = call(params(LUNA, "SYS", "USER", schema_of(Verdict)))
+    assert made == [("https://openrouter.ai/api/v1", "ok")]
+    assert fake.seen[0]["model"] == "openai/gpt-6-luna" and info["served_by"] == LUNA
+
+
+def test_the_maker_route_keeps_todays_request_and_the_opus_fallback():
+    seen, made = [], []
+    client = claude_client(claude_reply(), seen)
+    call = make_call("anthropic", "ak", anthropic=lambda b, k: made.append((b, k)) or client)
+    call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict)))
+    assert made == [(None, "ak")]
+    assert seen[0]["betas"] == [FALLBACK_BETA] and seen[0]["model"] == "claude-opus-5-5"
+
+
+def test_a_claude_refusal_through_openrouter_is_marked_not_to_keep():
+    p = params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict))
+    client = claude_client(claude_reply(stop="refusal"), [])
+    via = make_call("openrouter", "k", anthropic=lambda b, k: client)(p)[1]
+    direct = make_call("anthropic", "k", anthropic=lambda b, k: client)(p)[1]
+    assert via["refusal"] and via["keep_refusal"] is False
+    assert direct["refusal"] and "keep_refusal" not in direct
+
+
+def test_a_failing_call_never_puts_the_key_in_the_log_or_the_error(caplog):
+    key = "sk-secret-1234"
+    fake = openai_answering(
+        openai.AuthenticationError(
+            f"Incorrect API key provided: {key}",
+            body=None,
+            response=httpx2.Response(
+                401, request=httpx2.Request("POST", "https://api.openai.com/v1/responses")
+            ),
+        )
+    )
+    call = make_call("openai", key, openai=lambda b, k: fake)
+    with pytest.raises(ModelError) as e:
+        call(params(LUNA, "SYS", "USER", schema_of(Verdict)))
+    assert key not in str(e.value) and key not in caplog.text
+    assert "AuthenticationError" in str(e.value) and "401" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("keys", "asked", "model", "step", "route"),
+    [
+        ({"anthropic": "a", "openrouter": "o"}, None, "claude-opus-5-5", "claim", "anthropic"),
+        ({"openrouter": "o"}, None, "gpt-6-luna", "judge", "openrouter"),
+        ({"openai": "x", "openrouter": "o"}, "openrouter", "gpt-6-luna", "judge", "openrouter"),
+    ],
+)
+def test_route_for_picks_the_asked_route_else_the_maker_else_openrouter(
+    keys, asked, model, step, route
+):
+    assert route_for(model, step, keys, asked) == route
+
+
+def test_route_for_refuses_a_route_without_its_key_and_a_route_that_does_not_serve_the_model():
+    with pytest.raises(NoKey, match="Anthropic"):
+        route_for("claude-opus-5-5", "claim", {"openrouter": "o"}, "anthropic")
+    with pytest.raises(ValueError):
+        route_for("gpt-6-luna", "judge", {"anthropic": "a"}, "anthropic")
+    with pytest.raises(NoKey):
+        route_for("gpt-6-luna", "judge", {"anthropic": "a"}, None)

@@ -53,7 +53,7 @@ def openai(replies: list, searches: int = 2):
             usage=NS(input_tokens=10_000, output_tokens=1_000),
         )
 
-    return make_call(anthropic=None, openai=lambda: NS(responses=NS(create=create))), asked
+    return make_call("openai", "k", openai=lambda b, k: NS(responses=NS(create=create))), asked
 
 
 def test_a_review_searches_the_web_counts_each_search_and_is_then_cached(tmp_path):
@@ -95,7 +95,7 @@ def test_a_claude_reviewer_uses_claudes_web_search_and_counts_its_searches(tmp_p
         )
 
     claude = NS(messages=NS(create=create), beta=NS(messages=NS(create=create)))
-    call = make_call(anthropic=lambda: claude, openai=None)
+    call = make_call("anthropic", "k", anthropic=lambda b, k: claude)
     got = review(mongo_db(tmp_path), call, ReviewRequest(**REQ, model="claude-haiku-5-5"))
     assert asked[0]["tools"] == [
         {"type": "web_search_20250305", "name": "web_search", "max_uses": 5}
@@ -126,6 +126,6 @@ def test_the_endpoint_answers_and_a_refusal_is_a_422(claims_app):
             usage=NS(input_tokens=10, output_tokens=1),
         )
 
-    refusing = make_call(anthropic=None, openai=lambda: NS(responses=NS(create=refuse)))
+    refusing = make_call("openai", "k", openai=lambda b, k: NS(responses=NS(create=refuse)))
     r = TestClient(claims_app(call=refusing)).post("/v1/claims/review", json=REQ | {"label": None})
     assert r.status_code == 422 and "Cross validation declined" in r.json()["detail"]
