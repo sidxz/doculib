@@ -76,3 +76,35 @@ def test_a_run_that_died_before_qdrant_is_finished_by_the_next(tmp_path):
     assert owner.move(db, client, papers, inbox, OLD, NEW)[0] == f"upload {pid}: {OLD} -> {NEW}"
     assert client.scroll(COLLECTION)[0][0].payload["owners"] == [NEW, "x"]
     assert owner.move(db, client, papers, inbox, OLD, NEW) == []
+
+
+def test_every_page_of_old_points_is_read(tmp_path):
+    db, client, papers, inbox = world(tmp_path)
+    for i in range(2, 6):  # more uploads' points than one page of 2
+        db.uploads.insert_one({"_id": f"UP{i}00-0123456789ab", "owners": [NEW]})
+        client.upsert(
+            COLLECTION,
+            [
+                models.PointStruct(
+                    id=i,
+                    vector={
+                        "dense": [0.1] * EMBED_DIM,
+                        "sparse": models.SparseVector(indices=[0], values=[1.0]),
+                    },
+                    payload={"paper_id": f"UP{i}00-0123456789ab", "owners": [OLD]},
+                )
+            ],
+        )
+    owner.move(db, client, papers, inbox, OLD, NEW, page=2)
+    assert {tuple(p.payload["owners"]) for p in client.scroll(COLLECTION, limit=100)[0]} == {
+        (NEW, "x"),
+        (NEW,),
+    }
+
+
+def test_an_orphan_upload_never_ends_up_with_empty_owners(tmp_path):
+    db, client, papers, inbox = world(tmp_path)  # UP111 has points, a record and a folder
+    db.uploads.delete_one({"_id": "UP111-0123456789ab"})  # now only Qdrant knows it
+    (tmp_path / "uploads" / "UP111-0123456789ab" / "meta.json").unlink()
+    owner.move(db, client, papers, inbox, OLD, NEW)
+    assert client.scroll(COLLECTION)[0][0].payload["owners"] == [NEW, "x"]
