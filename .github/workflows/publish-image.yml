@@ -68,7 +68,12 @@ jobs:
       - name: Smoke test, with no database
         run: |
           trap 'docker logs smoke || true' EXIT
-          docker run -d --name smoke -p 8100:8100 doculib:smoke
+          # the server starts only with sign-in set: placeholders, and ORCID's own test iD
+          docker run -d --name smoke -p 8100:8100 \
+            -e DOCULIB_SECRET=smoke-test-only -e DOCULIB_ORCID_CLIENT_ID=APP-SMOKE \
+            -e DOCULIB_ORCID_CLIENT_SECRET=smoke-test-only \
+            -e DOCULIB_PUBLIC_URL=http://localhost:8100 \
+            -e DOCULIB_COLLABORATORS=0000-0002-1825-0097 doculib:smoke
           for i in $(seq 1 60); do curl -fsS localhost:8100/ >/dev/null && break; sleep 1; done
           curl -fsS localhost:8100/ | grep -q 'id="claim"'
           curl -fsS localhost:8100/v1/me | grep -q '"orcid":null'  # signed out: no database asked
