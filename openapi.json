@@ -836,6 +836,143 @@
         }
       }
     },
+    "/v1/keys/{route}": {
+      "put": {
+        "summary": "Put Key",
+        "description": "Keep the viewer's key for this route, if its provider accepts it.",
+        "operationId": "put_key_v1_keys__route__put",
+        "parameters": [
+          {
+            "name": "route",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "openrouter",
+                "anthropic",
+                "openai"
+              ],
+              "type": "string",
+              "title": "Route"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyShown"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Key",
+        "operationId": "delete_key_v1_keys__route__delete",
+        "parameters": [
+          {
+            "name": "route",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "openrouter",
+                "anthropic",
+                "openai"
+              ],
+              "type": "string",
+              "title": "Route"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyRemoved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/me": {
       "get": {
         "summary": "Me",
@@ -1600,6 +1737,67 @@
         ],
         "title": "Health"
       },
+      "KeyIn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 8,
+            "title": "Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "KeyIn"
+      },
+      "KeyRemoved": {
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "openrouter",
+              "anthropic",
+              "openai"
+            ],
+            "title": "Route"
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "route",
+          "removed"
+        ],
+        "title": "KeyRemoved"
+      },
+      "KeyShown": {
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "openrouter",
+              "anthropic",
+              "openai"
+            ],
+            "title": "Route"
+          },
+          "shown": {
+            "type": "string",
+            "title": "Shown"
+          }
+        },
+        "type": "object",
+        "required": [
+          "route",
+          "shown"
+        ],
+        "title": "KeyShown"
+      },
       "Me": {
         "properties": {
           "signin": {
@@ -1648,6 +1846,34 @@
                 "type": "null"
               }
             ]
+          },
+          "keys": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "propertyNames": {
+                  "enum": [
+                    "openrouter",
+                    "anthropic",
+                    "openai"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keys"
           }
         },
         "type": "object",
@@ -1657,7 +1883,8 @@
           "name",
           "add_paper",
           "footer_links",
-          "analytics"
+          "analytics",
+          "keys"
         ],
         "title": "Me"
       },

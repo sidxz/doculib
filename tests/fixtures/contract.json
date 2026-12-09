@@ -6,6 +6,11 @@
   "add_paper": "bool",
   "analytics": "null",
   "footer_links": [],
+  "keys": {
+   "anthropic": "null",
+   "openai": "null",
+   "openrouter": "null"
+  },
   "name": "null",
   "orcid": "str",
   "signin": "bool"
@@ -14,6 +19,7 @@
   "add_paper": "bool",
   "analytics": "null",
   "footer_links": [],
+  "keys": "null",
   "name": "null",
   "orcid": "null",
   "signin": "bool"

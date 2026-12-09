@@ -9,8 +9,9 @@ import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
-from doculib.web import orcid
-from doculib.web.deps import HttpDep, SiteDep
+from doculib import keys
+from doculib.web import openrouter, orcid
+from doculib.web.deps import CipherDep, DbDep, HttpDep, MaybeViewer, SiteDep, get_db, resolved
 from doculib.web.schemas import Me
 from doculib.web.site import SignIn, Site
 
@@ -20,7 +21,7 @@ slog = structlog.get_logger(__name__)
 
 
 @router.get("/me", response_model=Me, response_model_exclude_unset=True)
-def me(request: Request, site: SiteDep) -> dict[str, Any]:
+def me(request: Request, site: SiteDep, f: CipherDep) -> dict[str, Any]:
     """What this site lets the page offer, and who is signed in."""
     cookie = request.cookies.get(orcid.SESSION_COOKIE)
     signin = site.signin
@@ -33,6 +34,7 @@ def me(request: Request, site: SiteDep) -> dict[str, Any]:
         "add_paper": site.add_paper,
         "footer_links": list(site.footer_links),
         "analytics": site.analytics,
+        "keys": keys.shown(resolved(request, get_db), f, who) if who else None,
     }
 
 
@@ -87,6 +89,53 @@ def orcid_callback(
             orcid.make_session(signin.secret, who, name),
             orcid.SESSION_SECONDS,
         )
+    return response
+
+
+@auth.get("/auth/openrouter")
+def openrouter_start(site: SiteDep, viewer: MaybeViewer) -> RedirectResponse:
+    signin = _signin(site)
+    if viewer is None:  # sign in first, then come back to settings
+        return RedirectResponse(signin.public_url + "/auth/orcid?next=/settings", status_code=302)
+    nonce, code_verifier = secrets.token_urlsafe(16), openrouter.verifier()
+    response = RedirectResponse(
+        openrouter.authorize_url(signin.public_url, openrouter.challenge(code_verifier), nonce),
+        status_code=302,
+    )
+    _set_cookie(
+        response,
+        openrouter.STATE_COOKIE,
+        openrouter.make_state(signin.secret, nonce, code_verifier),
+        openrouter.STATE_SECONDS,
+    )
+    return response
+
+
+@auth.get(openrouter.CALLBACK)
+def openrouter_callback(
+    request: Request,
+    site: SiteDep,
+    http: HttpDep,
+    db: DbDep,
+    f: CipherDep,
+    viewer: MaybeViewer,
+    code: str = "",
+    state: str = "",
+) -> RedirectResponse:
+    signin = _signin(site)
+    if viewer is None:
+        return RedirectResponse(signin.public_url + "/?signin=failed", status_code=302)
+    saved = openrouter.read_state(signin.secret, request.cookies.get(openrouter.STATE_COOKIE))
+    # compare_digest raises on non-ASCII str, so compare the bytes
+    state_ok = bool(saved and secrets.compare_digest(saved[0].encode(), state.encode()))
+    key = openrouter.exchange(http, code, saved[1]) if saved and state_ok and code else None
+    if key:
+        keys.save(db, f, viewer, "openrouter", key)
+    target = "/settings" if key else "/settings?openrouter=failed"
+    response = RedirectResponse(signin.public_url + target, status_code=302)
+    response.delete_cookie(
+        openrouter.STATE_COOKIE, path="/", secure=True, httponly=True, samesite="lax"
+    )
     return response
 
 

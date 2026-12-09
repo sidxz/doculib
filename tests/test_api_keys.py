@@ -1,0 +1,165 @@
+"""Keys over HTTP: paste, Connect OpenRouter, remove, and /v1/me showing each by its last four."""
+
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+from conftest import SIGNIN_SITE, VIEWER
+from fastapi.testclient import TestClient
+
+from doculib import keys
+from doculib.web import openrouter, orcid
+
+SITE = replace(SIGNIN_SITE, collaborators=frozenset({VIEWER}))
+SECRET = SITE.signin.secret
+PASTED = "sk-ant-secret-9999"
+ORKEY = "not-a-real-key-1234"
+
+
+def provider(status=200, orkey=ORKEY, log=None):
+    def handler(r: httpx.Request) -> httpx.Response:
+        if log is not None:
+            log.append(r)
+        if r.url.path == "/api/v1/auth/keys":
+            ok = b"GOODCODE" in r.read()
+            return httpx.Response(200 if ok else 403, json={"key": orkey} if ok else {})
+        return httpx.Response(status, json={})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+@pytest.fixture
+def make(tiny_corpus, claims_app):
+    def build(signed_in=True, **kw):
+        c = TestClient(
+            claims_app(site=SITE, signed_in=signed_in, **{"http": provider()} | kw),
+            base_url="https://testserver",
+            follow_redirects=False,
+        )
+        # /v1/me reads the session cookie itself, as the page's own request does
+        if signed_in:
+            c.cookies.set(orcid.SESSION_COOKIE, orcid.make_session(SECRET, VIEWER))
+        return c
+
+    return build
+
+
+def stored(tiny_corpus, route):
+    db = tiny_corpus[1]
+    return keys.load(db, keys.cipher(SECRET), VIEWER).get(route)
+
+
+def connect(c):
+    r = c.get("/auth/openrouter")
+    state = r.headers["location"].split("state=")[1].split("&")[0]
+    return r, state
+
+
+def test_a_pasted_key_is_checked_saved_and_shown_by_its_last_four(make, tiny_corpus):
+    c = make()
+    r = c.put("/v1/keys/anthropic", json={"key": f"  {PASTED}\n"})
+    assert r.status_code == 200 and r.json() == {"route": "anthropic", "shown": "…9999"}
+    assert stored(tiny_corpus, "anthropic") == PASTED
+    me = c.get("/v1/me").json()
+    assert me["keys"] == {"openrouter": None, "anthropic": "…9999", "openai": None}
+    assert PASTED not in json.dumps(me)
+
+
+def test_a_key_the_provider_rejects_is_not_saved_and_the_detail_has_no_key(make, tiny_corpus):
+    c = make(http=provider(status=401))
+    r = c.put("/v1/keys/openai", json={"key": PASTED})
+    assert r.status_code == 422 and r.json() == {"detail": "OpenAI did not accept this key"}
+    assert PASTED not in r.text and stored(tiny_corpus, "openai") is None
+
+
+@pytest.mark.parametrize(
+    "pasted", ["sk-ant-\nsecret-9999", "sk-ant-sécret-9999", "sk-ant secret 9"]
+)
+def test_a_key_that_is_not_printable_ascii_is_refused_without_asking_the_provider(
+    make, tiny_corpus, pasted
+):
+    log: list = []
+    c = make(http=provider(log=log))
+    r = c.put("/v1/keys/anthropic", json={"key": pasted})
+    assert r.status_code == 422 and pasted not in r.text
+    assert log == [] and stored(tiny_corpus, "anthropic") is None
+
+
+def test_a_key_too_short_is_refused(make):
+    assert make().put("/v1/keys/anthropic", json={"key": "short"}).status_code == 422
+
+
+def test_connect_redirects_to_openrouter_with_a_signed_state_cookie(make):
+    c = make()
+    r, state = connect(c)
+    assert r.status_code == 302
+    assert r.headers["location"].startswith("https://openrouter.ai/auth?")
+    assert (
+        "callback_url=https%3A%2F%2Fdoculib.example%2Fauth%2Fopenrouter%2Fcallback"
+        in (r.headers["location"])
+    )
+    cookie = c.cookies.get(openrouter.STATE_COOKIE)
+    assert openrouter.read_state(SECRET, cookie)[0] == state
+    header = next(h for h in r.headers.get_list("set-cookie") if h.startswith("doculib_openrouter"))
+    for flag in ("Secure", "HttpOnly", "SameSite=lax", "Max-Age=600"):
+        assert flag.lower() in header.lower()
+
+
+def test_the_callback_saves_the_key_and_returns_to_settings(make, tiny_corpus):
+    c = make()
+    _, state = connect(c)
+    r = c.get("/auth/openrouter/callback", params={"code": "GOODCODE", "state": state})
+    assert r.status_code == 302 and r.headers["location"] == "https://doculib.example/settings"
+    assert stored(tiny_corpus, "openrouter") == ORKEY
+    assert openrouter.STATE_COOKIE not in c.cookies
+    assert ORKEY not in r.text and "GOODCODE" not in r.headers["location"]
+
+
+def test_a_callback_with_a_wrong_state_or_a_used_code_saves_nothing_and_keeps_the_old_key(
+    make, tiny_corpus
+):
+    c = make()
+    keys.save(tiny_corpus[1], keys.cipher(SECRET), VIEWER, "openrouter", "old-key-0000")
+    failed = "https://doculib.example/settings?openrouter=failed"
+    _, state = connect(c)
+    r = c.get("/auth/openrouter/callback", params={"code": "GOODCODE", "state": "wrong"})
+    assert r.headers["location"] == failed
+    _, state = connect(c)
+    r = c.get("/auth/openrouter/callback", params={"code": "USED", "state": state})
+    assert r.headers["location"] == failed
+    c.cookies.clear()  # no state cookie at all
+    r = c.get("/auth/openrouter/callback", params={"code": "GOODCODE", "state": state})
+    assert r.headers["location"] == failed
+    assert stored(tiny_corpus, "openrouter") == "old-key-0000"
+
+
+def test_me_shows_a_key_that_wont_decrypt_as_not_saved(make, tiny_corpus):
+    keys.save(tiny_corpus[1], keys.cipher("another secret"), VIEWER, "openai", "sk-other-1234")
+    r = make().get("/v1/me")
+    assert r.status_code == 200 and r.json()["keys"]["openai"] is None
+
+
+def test_removing_a_key(make, tiny_corpus):
+    c = make()
+    c.put("/v1/keys/anthropic", json={"key": PASTED})
+    assert c.delete("/v1/keys/anthropic").json() == {"route": "anthropic", "removed": True}
+    assert c.delete("/v1/keys/anthropic").json() == {"route": "anthropic", "removed": False}
+    assert c.get("/v1/me").json()["keys"]["anthropic"] is None
+
+
+def test_an_unknown_route_is_422(make):
+    assert make().put("/v1/keys/nowhere", json={"key": PASTED}).status_code == 422
+
+
+def test_signed_out_none_of_the_key_routes_answer(make):
+    c = make(signed_in=False)
+    assert c.put("/v1/keys/anthropic", json={"key": PASTED}).status_code == 401
+    assert c.delete("/v1/keys/anthropic").status_code == 401
+    r = c.get("/auth/openrouter")
+    assert r.status_code == 302 and r.headers["location"].startswith(
+        "https://doculib.example/auth/orcid"
+    )
+    r = c.get("/auth/openrouter/callback", params={"code": "x", "state": "y"})
+    assert r.headers["location"] == "https://doculib.example/?signin=failed"
+    assert c.get("/v1/me").json()["keys"] is None

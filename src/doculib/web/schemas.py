@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from doculib.claims import Claim
+from doculib.config import Route
 from doculib.review import Label
 from doculib.web.answers import Edition
 
@@ -306,6 +307,21 @@ class Me(BaseModel):
     add_paper: bool
     footer_links: list[FooterLink]
     analytics: Analytics | None
+    keys: dict[Route, str | None] | None
+
+
+class KeyIn(BaseModel):
+    key: str = Field(min_length=8, max_length=500)
+
+
+class KeyShown(BaseModel):
+    route: Route
+    shown: str
+
+
+class KeyRemoved(BaseModel):
+    route: Route
+    removed: bool
 
 
 class Health(BaseModel):

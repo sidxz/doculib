@@ -22,7 +22,7 @@ from doculib.web import page
 from doculib.web.deps import DbDep
 from doculib.web.errors import failure
 from doculib.web.openapi import openapi_with_events
-from doculib.web.routes import account, claims, models, papers, pdfs, review
+from doculib.web.routes import account, claims, keys, models, papers, pdfs, review
 from doculib.web.schemas import Health
 from doculib.web.site import Site
 
@@ -96,6 +96,7 @@ def create_app(settings: Settings | None = None, site: Site | None = None) -> Fa
         (pdfs.router, site.add_paper),
         (pdfs.link, True),
         (models.router, True),
+        (keys.router, True),
         (account.router, True),
     )
     for router, on in api:

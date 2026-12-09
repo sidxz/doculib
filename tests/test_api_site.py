@@ -62,7 +62,15 @@ def test_add_paper_off_serves_no_pdf_routes(claims_app):
 
 def test_me_has_no_allowance_or_flags_but_uploads(claims_app):
     r = TestClient(claims_app(site=SIGNIN_SITE, signed_in=False)).get("/v1/me")
-    assert set(r.json()) == {"signin", "orcid", "name", "add_paper", "footer_links", "analytics"}
+    assert set(r.json()) == {
+        "signin",
+        "orcid",
+        "name",
+        "add_paper",
+        "footer_links",
+        "analytics",
+        "keys",
+    }
 
 
 def test_health_pings_the_database(claims_app):

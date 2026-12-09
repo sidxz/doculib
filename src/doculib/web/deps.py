@@ -7,9 +7,12 @@ from typing import Annotated, Any
 
 import httpx
 import structlog
+from cryptography.fernet import Fernet
 from fastapi import Depends, HTTPException, Request
 
 from doculib import inbox as pdf_inbox
+from doculib import keys as saved_keys
+from doculib.config import Route
 from doculib.db import Db, connect
 from doculib.llm import Call, StreamCall, make_call, make_stream_call
 from doculib.retrieve import Indexer, Search, real_indexer, real_search
@@ -107,6 +110,29 @@ async def current_viewer(request: Request) -> str:
     return viewer
 
 
+async def maybe_viewer(request: Request) -> str | None:
+    """The signed-in viewer, or None where current_viewer would answer 401."""
+    try:
+        return await resolved(request, current_viewer)
+    except HTTPException:
+        return None
+
+
+def get_cipher(request: Request) -> Fernet:
+    site, settings = get_site(request), app_settings(request)
+    secret = site.signin.secret if site.signin else settings.secret.get_secret_value()
+    return _once(request, "cipher", lambda: saved_keys.cipher(secret))
+
+
+def get_keys(
+    viewer: Annotated[str, Depends(current_viewer)],
+    db: Annotated[Db, Depends(get_db)],
+    f: Annotated[Fernet, Depends(get_cipher)],
+) -> dict[Route, str]:
+    """The viewer's own saved keys, by route; a route they have not saved is absent."""
+    return saved_keys.load(db, f, viewer)
+
+
 SettingsDep = Annotated[Settings, Depends(app_settings)]
 SiteDep = Annotated[Site, Depends(get_site)]
 DbDep = Annotated[Db, Depends(get_db)]
@@ -119,3 +145,6 @@ SearchDep = Annotated[Search, Depends(get_search)]
 IndexerDep = Annotated[Indexer, Depends(get_indexer)]
 ReadPdfDep = Annotated[ReadPdf, Depends(get_read_pdf)]
 Viewer = Annotated[str, Depends(current_viewer)]
+CipherDep = Annotated[Fernet, Depends(get_cipher)]
+KeysDep = Annotated[dict[Route, str], Depends(get_keys)]
+MaybeViewer = Annotated[str | None, Depends(maybe_viewer)]

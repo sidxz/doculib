@@ -266,7 +266,15 @@ def keeping_jev() -> httpx.Client:
     )
 
 
-ROOT_PATHS = {"/", "/health", "/auth/orcid", "/auth/orcid/callback", "/auth/signout"}
+ROOT_PATHS = {
+    "/",
+    "/health",
+    "/auth/orcid",
+    "/auth/orcid/callback",
+    "/auth/openrouter",
+    "/auth/openrouter/callback",
+    "/auth/signout",
+}
 
 
 def api_routes(app: FastAPI) -> list[tuple[str, APIRoute]]:
