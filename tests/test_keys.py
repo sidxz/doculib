@@ -29,6 +29,8 @@ def test_another_secret_reads_as_not_saved_and_never_logs_the_key(tmp_path, capl
     keys.save(db, keys.cipher("old"), "v", "openai", "sk-proj-zzzz5678")
     assert keys.load(db, keys.cipher("new"), "v") == {}
     assert keys.shown(db, keys.cipher("new"), "v")["openai"] is None
+    assert "saved key does not decrypt" in caplog.text
+    assert "'viewer': 'v'" in caplog.text and "'route': 'openai'" in caplog.text
     assert "zzzz5678" not in caplog.text
 
 
