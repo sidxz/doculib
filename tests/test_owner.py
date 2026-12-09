@@ -63,3 +63,16 @@ def test_it_refuses_when_both_inbox_folders_exist(tmp_path):
         owner.move(db, client, papers, inbox, OLD, NEW)
     assert db.uploads.find_one({"_id": "UP111-0123456789ab"})["owners"] == [OLD, "x"]
     assert (inbox / OLD).is_dir()
+
+
+def test_a_run_that_died_before_qdrant_is_finished_by_the_next(tmp_path):
+    db, client, papers, inbox = world(tmp_path)
+    pid = "UP111-0123456789ab"
+    # Mongo and meta.json done
+    db.uploads.update_one({"_id": pid}, {"$set": {"owners": [NEW, "x"]}})
+    meta = tmp_path / "uploads" / pid / "meta.json"
+    meta.write_text(json.dumps({"id": pid, "owners": [NEW, "x"]}))
+    assert client.scroll(COLLECTION)[0][0].payload["owners"] == [OLD, "x"]  # Qdrant not
+    assert owner.move(db, client, papers, inbox, OLD, NEW)[0] == f"upload {pid}: {OLD} -> {NEW}"
+    assert client.scroll(COLLECTION)[0][0].payload["owners"] == [NEW, "x"]
+    assert owner.move(db, client, papers, inbox, OLD, NEW) == []

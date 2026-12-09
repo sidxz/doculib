@@ -7,9 +7,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from qdrant_client import QdrantClient
+from qdrant_client import QdrantClient, models
 
-from doculib.config import check_viewer
+from doculib.config import COLLECTION, check_viewer
 from doculib.db import Db, connect
 from doculib.folders import _put_meta, read_meta
 from doculib.index import set_owners
@@ -33,17 +33,31 @@ def move(db: Db, client: QdrantClient, papers: Path, inbox: Path, old: str, new:
         for m in folders.glob("*/meta.json")
         if old in read_meta(m.parent.name, papers).get("owners", [])
     }
-    ids = sorted({d["_id"] for d in db.uploads.find({"owners": old}, {"_id": 1})} | in_folders)
+    held, _ = client.scroll(  # points a run died before fixing: found by their own tag
+        COLLECTION,
+        scroll_filter=models.Filter(
+            must=[models.FieldCondition(key="owners", match=models.MatchValue(value=old))]
+        ),
+        limit=10000,
+        with_payload=["paper_id"],
+        with_vectors=False,
+    )
+    ids = sorted(
+        {d["_id"] for d in db.uploads.find({"owners": old}, {"_id": 1})}
+        | in_folders
+        | {p.payload["paper_id"] for p in held if p.payload}
+    )
+    # Qdrant, then meta.json, then Mongo last: a run that dies is finished by the next
     for pid in ids:
-        if (m := folders / pid / "meta.json").exists():
-            meta = read_meta(pid, papers)
-            if old in meta.get("owners", []):
-                _put_meta(m.parent, meta | {"owners": _swapped(meta["owners"], old, new)})
         rec = db.uploads.find_one({"_id": pid}, {"owners": 1})
+        m = folders / pid / "meta.json"
+        meta = read_meta(pid, papers) if m.exists() else None
+        owners = _swapped((rec or meta or {}).get("owners", []), old, new)
+        set_owners(client, pid, owners)
+        if meta and old in meta.get("owners", []):
+            _put_meta(m.parent, meta | {"owners": owners})
         if rec:
-            owners = _swapped(rec["owners"], old, new)
             db.uploads.update_one({"_id": pid}, {"$set": {"owners": owners}})
-            set_owners(client, pid, owners)
         changed.append(f"upload {pid}: {old} -> {new}")
     if (inbox / old).exists():
         (inbox / old).rename(inbox / new)
