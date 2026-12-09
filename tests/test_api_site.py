@@ -69,6 +69,7 @@ def test_me_has_no_allowance_or_flags_but_uploads(claims_app):
         "add_paper",
         "footer_links",
         "analytics",
+        "agreed",
         "keys",
     }
 

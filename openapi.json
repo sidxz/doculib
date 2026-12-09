@@ -1031,10 +1031,95 @@
           }
         }
       }
+    },
+    "/v1/agreement": {
+      "post": {
+        "summary": "Agree",
+        "description": "The viewer agreed to the terms their page showed; a page showing older ones is a 409.",
+        "operationId": "agree_v1_agreement_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgreementIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agreed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Agreed": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "Agreed"
+      },
+      "AgreementIn": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "AgreementIn"
+      },
       "Analytics": {
         "properties": {
           "src": {
@@ -1892,6 +1977,10 @@
               }
             ],
             "title": "Keys"
+          },
+          "agreed": {
+            "type": "boolean",
+            "title": "Agreed"
           }
         },
         "type": "object",
@@ -1902,7 +1991,8 @@
           "add_paper",
           "footer_links",
           "analytics",
-          "keys"
+          "keys",
+          "agreed"
         ],
         "title": "Me"
       },

@@ -4,6 +4,7 @@
  },
  "me_signed_in": {
   "add_paper": "bool",
+  "agreed": "bool",
   "analytics": "null",
   "footer_links": [],
   "keys": {
@@ -17,6 +18,7 @@
  },
  "me_signed_out": {
   "add_paper": "bool",
+  "agreed": "bool",
   "analytics": "null",
   "footer_links": [],
   "keys": "null",

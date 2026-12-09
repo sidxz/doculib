@@ -1,18 +1,31 @@
-"""GET /me, what this site lets the page do and who is signed in; and, where sign-in is on,
+"""GET /me, what this site lets the page do and who is signed in; POST /agreement, the viewer's
+yes to the terms; and, where sign-in is on,
 GET /auth/orcid, its callback and POST /auth/signout. Every redirect goes to the site's public
 URL, never one built from the request: behind the proxy the request says http."""
 
 import secrets
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
 from doculib import keys
 from doculib.web import openrouter, orcid
-from doculib.web.deps import CipherDep, DbDep, HttpDep, MaybeViewer, SiteDep, get_db, resolved
-from doculib.web.schemas import Me
+from doculib.web.deps import (
+    AGREEMENT,
+    CipherDep,
+    DbDep,
+    HttpDep,
+    MaybeViewer,
+    SiteDep,
+    Viewer,
+    agreed,
+    get_db,
+    resolved,
+)
+from doculib.web.schemas import Agreed, AgreementIn, Me
 from doculib.web.site import SignIn, Site
 
 router = APIRouter()
@@ -35,7 +48,19 @@ def me(request: Request, site: SiteDep, f: CipherDep) -> dict[str, Any]:
         "footer_links": list(site.footer_links),
         "analytics": site.analytics,
         "keys": keys.shown(resolved(request, get_db), f, who) if who else None,
+        "agreed": agreed(resolved(request, get_db), who) if who else False,
     }
+
+
+@router.post("/agreement", response_model=Agreed)
+def agree(body: AgreementIn, viewer: Viewer, db: DbDep) -> dict[str, str]:
+    """The viewer agreed to the terms their page showed; a page showing older ones is a 409."""
+    if body.version != AGREEMENT:
+        raise HTTPException(409, "These terms have changed; reload the page to read them")
+    db.agreements.update_one(
+        {"_id": viewer}, {"$set": {"version": AGREEMENT, "at": datetime.now(UTC)}}, upsert=True
+    )
+    return {"version": AGREEMENT}
 
 
 def _signin(site: Site) -> SignIn:

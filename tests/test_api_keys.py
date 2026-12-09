@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from doculib import keys
 from doculib.web import openrouter, orcid
-from doculib.web.deps import get_calls
+from doculib.web.deps import AGREEMENT, get_calls
 
 SITE = replace(SIGNIN_SITE, collaborators=frozenset({VIEWER}))
 SECRET = SITE.signin.secret
@@ -48,6 +48,10 @@ def make(tiny_corpus, claims_app):
     return build
 
 
+def agree(db, viewer):
+    db.agreements.insert_one({"_id": viewer, "version": AGREEMENT})
+
+
 def stored(tiny_corpus, route):
     db = tiny_corpus[1]
     return keys.load(db, keys.cipher(SECRET), VIEWER).get(route)
@@ -72,7 +76,9 @@ def test_a_pasted_key_is_checked_saved_and_shown_by_its_last_four(make, tiny_cor
 def test_a_key_the_provider_rejects_is_not_saved_and_the_detail_has_no_key(make, tiny_corpus):
     c = make(http=provider(status=401))
     r = c.put("/v1/keys/openai", json={"key": PASTED})
-    assert r.status_code == 422 and r.json() == {"detail": "OpenAI did not accept this key"}
+    assert r.status_code == 422 and r.json() == {
+        "detail": "OpenAI did not accept this key, so check it and try again"
+    }
     assert PASTED not in r.text and stored(tiny_corpus, "openai") is None
 
 
@@ -197,6 +203,7 @@ ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
 
 def test_a_malformed_saved_key_reads_as_not_saved_and_an_ask_is_a_409(make, tiny_corpus):
     tiny_corpus[1].keys.insert_one({"_id": VIEWER, "openrouter": {"last4": "…1234"}})  # no enc
+    agree(tiny_corpus[1], VIEWER)
     c = make(keys=None)
     assert c.get("/v1/me").json()["keys"]["openrouter"] is None
     assert c.post("/v1/claims/support/stream", json=ASK).status_code == 409
@@ -206,6 +213,7 @@ def test_a_signed_in_ask_runs_on_the_key_that_viewer_saved(make, tiny_corpus):
     db, f = tiny_corpus[1], keys.cipher(SECRET)
     keys.save(db, f, VIEWER, "openrouter", "sk-or-mine-1111")
     keys.save(db, f, "0000-0001-5109-3700", "openrouter", "sk-or-theirs-2222")
+    agree(db, VIEWER)
     log, sent = [], set()
 
     def factory(route, key):
@@ -221,3 +229,36 @@ def test_a_signed_in_ask_runs_on_the_key_that_viewer_saved(make, tiny_corpus):
     assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
     assert set(log) == {("openrouter", "sk-or-mine-1111")}
     assert sent == {"Bearer sk-or-mine-1111"}
+
+
+def test_the_terms_are_agreed_once_per_version_and_me_says_so(make, tiny_corpus):
+    c = make(keys=None)
+    assert c.get("/v1/me").json()["agreed"] is False
+    r = c.post("/v1/agreement", json={"version": "2000-01-01"})  # a page showing older terms
+    assert r.status_code == 409 and c.get("/v1/me").json()["agreed"] is False
+    assert c.post("/v1/agreement", json={"version": AGREEMENT}).json() == {"version": AGREEMENT}
+    assert (
+        c.post("/v1/agreement", json={"version": AGREEMENT}).status_code == 200
+    )  # again: one record
+    assert c.get("/v1/me").json()["agreed"] is True
+    assert tiny_corpus[1].agreements.count_documents({"_id": VIEWER}) == 1
+
+
+def test_an_older_agreement_counts_for_nothing(make, tiny_corpus):
+    tiny_corpus[1].agreements.insert_one({"_id": VIEWER, "version": "2000-01-01"})
+    assert make(keys=None).get("/v1/me").json()["agreed"] is False
+
+
+def test_before_agreeing_an_ask_is_a_403_and_nothing_is_recorded(make, tiny_corpus):
+    db, f = tiny_corpus[1], keys.cipher(SECRET)
+    keys.save(db, f, VIEWER, "openrouter", "sk-or-mine-1111")
+    c = make(keys=None)
+    r = c.post("/v1/claims/support/stream", json=ASK)
+    assert r.status_code == 403 and r.json() == {"detail": "Agree to the terms on the page first"}
+    assert db.runs.count_documents({}) == 0
+
+
+def test_signed_out_there_is_nothing_to_agree_to(make):
+    c = make(signed_in=False, keys=None)
+    assert c.post("/v1/agreement", json={"version": AGREEMENT}).status_code == 401
+    assert c.get("/v1/me").json()["agreed"] is False

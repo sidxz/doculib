@@ -7,6 +7,7 @@ from conftest import ROOT_PATHS, SIGNIN_SITE, TEST, make_app, served
 from fastapi.testclient import TestClient
 
 from doculib.web.app import create_app
+from doculib.web.deps import AGREEMENT
 from doculib.web.site import Site
 
 PAGE = Path(__file__).parent.parent / "src" / "doculib" / "static" / "index.html"
@@ -44,8 +45,16 @@ def test_the_page_never_parses_api_text_as_html():
 
 def test_the_page_fetches_nothing_from_another_host():
     html = PAGE.read_text(encoding="utf-8")
-    hosts = set(re.findall(r"""(?:src|href)=["'](https?://[^/"']+)""", html))
-    assert hosts == set()  # links to PMC, PubMed and doi.org are built in script, not in markup
+    assert not re.findall(r"""src=["']https?://""", html)
+    hosts = set(re.findall(r"""href=["'](https?://[^/"']+)""", html))
+    # links to PMC, PubMed and doi.org are built in script; in markup, only the terms and where
+    # to get a key, each opened in a tab of its own
+    assert hosts == {
+        "https://docustore.io",
+        "https://console.anthropic.com",
+        "https://platform.openai.com",
+    }
+    assert html.count('target="_blank" rel="noopener"') >= 4
 
 
 def test_the_page_names_the_judge_not_claude():
@@ -296,7 +305,7 @@ def test_the_page_offers_orcid_sign_in_and_sign_out():
 
 def test_the_page_counts_no_credits():
     html = PAGE.read_text(encoding="utf-8")
-    assert "credit" not in html.lower() and 'id="left"' not in html
+    assert not re.search(r"\bcredits\b", html, re.I) and 'id="left"' not in html
     assert not re.search(r"\b(?:site|me)\.(?:settings|review|left|per_day)\b", html)
 
 
@@ -398,10 +407,11 @@ def test_the_page_sends_each_stages_route():
 
 def test_the_settings_page_connects_openrouter_and_takes_pasted_keys():
     html = PAGE.read_text(encoding="utf-8")
-    assert '<main id="providers" hidden>' in html and ">Model providers<" in html
-    assert '<a class="outline" href="/auth/openrouter">Connect OpenRouter</a>' in html
+    assert '<main id="providers" hidden>' in html and '<h1 id="providers-title">' in html
+    assert '<a class="go" href="/auth/openrouter">Connect with OpenRouter</a>' in html
     assert html.count('type="password"') == html.count('autocomplete="off" required') == 3
-    assert ">Save<" in html and ">Remove<" in html and ">OpenRouter did not connect<" in html
+    assert ">Save<" in html and ">Remove<" in html
+    assert ">The OpenRouter connection did not finish, so try again.<" in html
     assert "fetch(`/v1/keys/${route}`" in html
     save = html[html.index('keyForm.addEventListener("submit"') :]
     save = save[: save.index("\n  });\n")]
@@ -410,7 +420,9 @@ def test_the_settings_page_connects_openrouter_and_takes_pasted_keys():
 
 def test_without_a_key_the_page_points_at_settings():
     html = PAGE.read_text(encoding="utf-8")
-    assert '<p id="no-key" class="help" hidden>Add a model key in <a href="/settings">' in html
+    assert (
+        '<p id="no-key" class="help" hidden>Connect an AI account in <a href="/settings">' in html
+    )
     account = html[html.index('<details class="menu" id="account"') :]
     account = account[: account.index("</details>")]
     assert account.index('href="/settings">Settings</a>') < account.index('id="signout"')
@@ -426,3 +438,28 @@ def test_a_failed_sign_in_shows_on_the_settings_page_too():
 def test_umami_is_not_loaded_on_the_settings_page():  # where keys are typed
     html = PAGE.read_text(encoding="utf-8")
     assert 'if (me.analytics && !onSettings && !$("analytics"))' in html
+
+
+def test_signed_out_or_not_yet_agreed_a_card_takes_the_page():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '<main id="cards" hidden>' in html and '<main class="landing" hidden>' in html
+    assert "<h1>Evidence API for TB Literature</h1>" in html
+    assert "<p>Research Preview. Invited Participants Only.</p>" in html
+    assert 'const card = out ? "signin-card" : inside && !me.agreed ? "agree-card" : null;' in html
+
+
+def test_the_terms_link_to_docustore_and_carry_the_servers_version():
+    html = PAGE.read_text(encoding="utf-8")
+    assert (
+        'href="https://docustore.io/terms"' in html
+        and 'href="https://docustore.io/privacy"' in html
+    )
+    assert f'<form class="card" id="agree-card" data-version="{AGREEMENT}" hidden>' in html
+    assert 'body: JSON.stringify({ version: $("agree-card").dataset.version })' in html
+
+
+def test_the_first_visit_goes_on_to_connect_an_ai_account_unless_skipped():
+    html = PAGE.read_text(encoding="utf-8")
+    assert '!sessionStorage.getItem(SKIP_CONNECT)) location.replace("/settings");' in html
+    assert 'sessionStorage.setItem(SKIP_CONNECT, "1");' in html
+    assert '$("providers-title").textContent = none ? "Connect an AI account"' in html

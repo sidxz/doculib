@@ -25,7 +25,9 @@ def put_key(
         and not any(c.isspace() for c in key)
     )
     if not ok or not keys.accepted(http, route, key):
-        raise HTTPException(422, f"{ROUTE_NAMES[route]} did not accept this key")
+        raise HTTPException(
+            422, f"{ROUTE_NAMES[route]} did not accept this key, so check it and try again"
+        )
     return {"route": route, "shown": keys.save(db, f, viewer, route, key)}
 
 

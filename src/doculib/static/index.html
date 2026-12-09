@@ -106,10 +106,37 @@ button, select, textarea { font: inherit; color: inherit; }
 #who:hover, #account-settings:hover, #signout:hover { background: var(--chip); }
 .orcid-icon { width: 1.05rem; height: 1.05rem; flex: none; }
 @media (max-width: 40rem) { #who-name, .wordmark small { display: none; } }
-#providers h1 { font: 600 1.125rem var(--sans); margin: 0 0 .75rem; }
-.provider {  /* /settings: a provider's name, then its key or a way to add one */
-  display: grid; grid-template-columns: 8rem minmax(0, 1fr); align-items: center; gap: .4rem .75rem;
-  padding: .6rem 0; border-top: 1px solid var(--rule);
+#providers { max-width: 44rem; }
+#providers h1 { font: 600 1.25rem var(--sans); margin: 0 0 .25rem; }
+.intro { margin: 0 0 1rem; color: var(--soft); }
+.provider {  /* /settings: a provider's name, what to do, then its key or a way to add one */
+  padding: .9rem 0; border-top: 1px solid var(--rule);
+}
+.provider > label { display: block; font-weight: 600; margin-bottom: .2rem; }
+.provider .how { flex-basis: 100%; margin: 0; color: var(--soft); }
+.rec {
+  margin-left: .4rem; padding: 0 .45rem; border: 1px solid currentColor; border-radius: 99px;
+  color: var(--supports); font: 500 .75rem var(--sans); vertical-align: 1px;
+}
+.card {  /* signed out, or the terms not yet agreed: one panel in place of the page */
+  max-width: 34rem; margin: 9vh auto 0; padding: 2rem 2.25rem; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 10px;
+}
+.card h1 { font: 600 1.375rem/1.3 var(--sans); margin: 0 0 1rem; }
+.card p, .card ul { margin: .35rem 0; color: var(--soft); }
+.card ul { padding-left: 1.1rem; }
+.card li { margin: .4rem 0; }
+.agree {
+  display: flex; gap: .6rem; align-items: center; margin-top: 1.5rem; padding: .8rem 1rem;
+  border: 1px solid var(--rule); border-radius: 6px; color: var(--ink);
+}
+.actions { display: flex; align-items: center; gap: 1rem; margin-top: 1.5rem; }
+.big { font-size: 1rem; padding: .55rem 1.1rem; }
+a.go { display: inline-flex; align-items: center; gap: .5rem; text-decoration: none; }
+.steps { margin: 0 0 .5rem; color: var(--muted); font-size: .8125rem; }
+.skip {
+  padding: 0; background: none; border: 0; color: var(--muted); text-decoration: underline;
+  cursor: pointer;
 }
 .provider .key-entry, .provider form, .provider .saved {
   display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem;
@@ -121,7 +148,7 @@ button, select, textarea { font: inherit; color: inherit; }
 .provider .shown { font-variant-numeric: tabular-nums; }
 .key-error, #openrouter-failed { margin: 0; color: var(--refutes); font-weight: 600; }
 .key-error:empty { display: none; }
-#openrouter-failed { grid-column: 2; }
+#openrouter-failed { margin-top: .4rem; }
 #site-foot { max-width: 64rem; margin: -2rem auto 0; padding: 0 1rem 2rem; font-size: .8125rem;
   color: var(--muted); }
 #site-foot p { margin: .3rem 0 0; }
@@ -547,13 +574,39 @@ mark {
     </details>
   </span>
 </header>
-<main class="landing">
+<main id="cards" hidden>
+  <div class="card" id="signin-card" hidden>
+    <h1>Evidence API for TB Literature</h1>
+    <p>Read a short summary and see the passages that support or refute your claim.</p>
+    <p>Research Preview. Invited Participants Only.</p>
+    <div class="actions"><a class="go big" id="signin-big" href="/auth/orcid?next=/"><svg
+      class="orcid-icon" aria-hidden="true"><use href="#orcid-id"/></svg>Sign in with ORCID</a></div>
+  </div>
+  <form class="card" id="agree-card" data-version="2026-12-09" hidden>
+    <p class="steps">Step 1 of 2</p>
+    <h1>Before you start</h1>
+    <ul>
+      <li>This is a research preview.</li>
+      <li>Your AI service receives your questions and paper passages through your account under its
+        terms.</li>
+      <li>AI answers can be wrong, so check each cited passage.</li>
+      <li>Only upload PDFs you are allowed to share.</li>
+    </ul>
+    <label class="agree"><input type="checkbox" id="agree-box"> <span>I agree to the
+      <a href="https://docustore.io/terms" target="_blank" rel="noopener">Terms of Use</a> and the
+      <a href="https://docustore.io/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
+    <p class="key-error" id="agree-error" role="alert"></p>
+    <div class="actions"><button class="go big" id="agree-go" disabled>Continue</button></div>
+  </form>
+</main>
+<main class="landing" hidden>
 
   <form id="ask">
     <label for="claim">Claim</label>
     <textarea id="claim" name="claim" rows="3" minlength="3" maxlength="590" required
       placeholder="Type your claim or question here"></textarea>
-    <p id="no-key" class="help" hidden>Add a model key in <a href="/settings">Settings</a></p>
+    <p id="no-key" class="help" hidden>Connect an AI account in <a href="/settings">Settings</a> to
+      ask a question.</p>
     <div class="row">
       <button type="submit" class="go" id="go">Find evidence</button>
       <p id="status"></p>
@@ -624,39 +677,56 @@ mark {
   </section>
 </main>
 <main id="providers" hidden>
-  <h1>Model providers</h1>
+  <p class="steps" id="connect-step" hidden>Step 2 of 2</p>
+  <h1 id="providers-title">AI account settings</h1>
+  <p class="intro" id="providers-intro"></p>
   <div class="provider" data-route="openrouter">
-    <label for="key-openrouter">OpenRouter</label>
+    <label for="key-openrouter">OpenRouter<span class="rec">recommended</span></label>
     <div class="key-entry">
-      <span class="saved" hidden><span class="shown"></span>
+      <p class="how">Connect with OpenRouter to use AI models from several providers.</p>
+      <p class="how">Sign in or create an account on OpenRouter, add credit by card, and approve the
+        connection.</p>
+      <span class="saved" hidden>Connected · ends in <span class="shown"></span>
         <button type="button" class="plain remove">Remove</button></span>
-      <form><a class="outline" href="/auth/openrouter">Connect OpenRouter</a>
-        <input type="password" id="key-openrouter" autocomplete="off" required>
+      <form><a class="go" href="/auth/openrouter">Connect with OpenRouter</a>
+        <input type="password" id="key-openrouter" autocomplete="off" required
+          placeholder="or paste an OpenRouter key">
         <button class="plain">Save</button></form>
       <p class="key-error" role="alert"></p>
     </div>
-    <p id="openrouter-failed" hidden>OpenRouter did not connect</p>
+    <p id="openrouter-failed" hidden>The OpenRouter connection did not finish, so try again.</p>
   </div>
   <div class="provider" data-route="anthropic">
-    <label for="key-anthropic">Anthropic</label>
+    <label for="key-anthropic">Anthropic (Claude)</label>
     <div class="key-entry">
-      <span class="saved" hidden><span class="shown"></span>
+      <p class="how">For Claude, paste your Anthropic key (a private code that connects your
+        account).</p>
+      <span class="saved" hidden>Connected · ends in <span class="shown"></span>
         <button type="button" class="plain remove">Remove</button></span>
-      <form><input type="password" id="key-anthropic" autocomplete="off" required>
-        <button class="plain">Save</button></form>
+      <form><input type="password" id="key-anthropic" autocomplete="off" required
+          placeholder="Paste your key">
+        <button class="plain">Save</button>
+        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Get a code
+          from Anthropic</a></form>
       <p class="key-error" role="alert"></p>
     </div>
   </div>
   <div class="provider" data-route="openai">
-    <label for="key-openai">OpenAI</label>
+    <label for="key-openai">OpenAI (GPT)</label>
     <div class="key-entry">
-      <span class="saved" hidden><span class="shown"></span>
+      <p class="how">For GPT, paste your OpenAI key (a private code that connects your account).</p>
+      <span class="saved" hidden>Connected · ends in <span class="shown"></span>
         <button type="button" class="plain remove">Remove</button></span>
-      <form><input type="password" id="key-openai" autocomplete="off" required>
-        <button class="plain">Save</button></form>
+      <form><input type="password" id="key-openai" autocomplete="off" required
+          placeholder="Paste your key">
+        <button class="plain">Save</button>
+        <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">Get a code from
+          OpenAI</a></form>
       <p class="key-error" role="alert"></p>
     </div>
   </div>
+  <div class="actions"><button type="button" class="go big" id="continue">Continue</button>
+    <button type="button" class="skip" id="skip" hidden>Skip for now</button></div>
 </main>
 <footer id="site-foot" hidden></footer>
 
@@ -1921,10 +1991,20 @@ $("jev-threshold").addEventListener("input", showThreshold);
 async function loadSite() {
   try {
     const response = await fetch("/v1/me");
-    if (response.ok) applySite(await response.json());
+    if (response.ok) return applySite(await response.json());
   } catch (e) {
-    console.error(e);  // the page as it was
+    console.error(e);
   }
+  showPage(null);  // the page as it was
+}
+
+const SKIP_CONNECT = "doculib.skip-connect";  // "Skip for now": not sent to /settings again this session
+
+function showPage(card) {  // a card (signed out, or the terms not agreed) in place of the page
+  for (const id of ["signin-card", "agree-card"]) $(id).hidden = id !== card;
+  $("cards").hidden = !card;
+  form.closest("main").hidden = onSettings || Boolean(card);
+  $("providers").hidden = !onSettings || Boolean(card);
 }
 
 function applySite(me) {
@@ -1942,6 +2022,11 @@ function applySite(me) {
   const keyless = !savedRoutes().length;  // signed out, or no model key saved
   claimBox.disabled = keyless;
   $("no-key").hidden = !(inside && keyless);
+  const card = out ? "signin-card" : inside && !me.agreed ? "agree-card" : null;
+  showPage(card);
+  if (card === "signin-card") $("signin-card").querySelector(".actions").before(errorLine);
+  if (inside && me.agreed && keyless && !onSettings && !landing.has("run")
+      && !sessionStorage.getItem(SKIP_CONNECT)) location.replace("/settings");  // the first visit
   if (onSettings) renderProviders();
   if (me.analytics && !onSettings && !$("analytics"))  // Umami, not where keys are typed; ?run= ids stay out of it
     document.head.append(el("script", { id: "analytics", src: me.analytics.src,
@@ -1970,12 +2055,18 @@ $("signout").addEventListener("click", async () => {
 // ---- /settings: each provider's key, pasted or connected, or removed; only its last four shown
 
 const keyErrors = {};  // route -> why its last key was refused, beside its row
-form.closest("main").hidden = onSettings;
-$("providers").hidden = !onSettings;
 if (onSettings) $("providers").querySelector("h1").after(errorLine);  // a failed sign-in shows here
-if (onSettings) $("signin").search = "?next=/settings";
+if (onSettings) $("signin").search = $("signin-big").search = "?next=/settings";
 
 function renderProviders() {
+  const none = !savedRoutes().length;  // nothing connected yet: this page is the first visit's step 2
+  $("connect-step").hidden = !none;
+  $("providers-title").textContent = none ? "Connect an AI account" : "AI account settings";
+  $("providers-intro").textContent = none
+    ? "The AI service that assesses the passages costs money and is billed to the provider you connect below."
+    : "Manage the account you use to review paper passages.";
+  $("continue").disabled = none;
+  $("skip").hidden = !none;
   for (const row of document.querySelectorAll(".provider")) {
     const route = row.dataset.route, shown = site.keys?.[route];
     row.hidden = !site.orcid;  // signed out: the header's Sign in comes first
@@ -2015,6 +2106,29 @@ for (const row of document.querySelectorAll(".provider")) {
   const remove = () => keyCall(route, { method: "DELETE" });
   row.querySelector(".remove").addEventListener("click", remove);
 }
+
+$("continue").addEventListener("click", () => location.assign("/"));
+$("skip").addEventListener("click", () => {
+  sessionStorage.setItem(SKIP_CONNECT, "1");
+  location.assign("/");
+});
+
+// ---- the terms: agreed once per version, on the server, before any ask or upload
+$("agree-box").addEventListener("change", () => { $("agree-go").disabled = !$("agree-box").checked; });
+$("agree-card").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("agree-go").disabled = true;
+  try {
+    const r = await fetch("/v1/agreement", { method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ version: $("agree-card").dataset.version }) });
+    $("agree-error").textContent = r.ok ? "" : await replyDetail(r);
+    if (r.ok) await loadSite();
+  } catch (err) {
+    console.error(err);
+    $("agree-error").textContent = "The server could not be reached.";
+  }
+  $("agree-go").disabled = !$("agree-box").checked;
+});
 
 loadSite().then(loadModels);
 

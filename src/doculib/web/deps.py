@@ -155,8 +155,19 @@ def get_keys(
     db: Annotated[Db, Depends(get_db)],
     f: Annotated[Fernet, Depends(get_cipher)],
 ) -> dict[Route, str]:
-    """The viewer's own saved keys, by route; a route they have not saved is absent."""
+    """The viewer's own saved keys, by route; a route they have not saved is absent. Every ask,
+    summary, review and upload loads them, so here is where one waits for the agreement."""
+    if not agreed(db, viewer):
+        raise HTTPException(403, "Agree to the terms on the page first")
     return saved_keys.load(db, f, viewer)
+
+
+AGREEMENT = "2026-12-09"  # the page's "Before you start" (its data-version); a new one asks again
+
+
+def agreed(db: Db, viewer: str) -> bool:
+    """Whether the viewer agreed to the current version of the terms."""
+    return db.agreements.find_one({"_id": viewer, "version": AGREEMENT}) is not None
 
 
 SettingsDep = Annotated[Settings, Depends(app_settings)]

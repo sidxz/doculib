@@ -569,13 +569,14 @@ def test_no_route_named_uses_the_makers_key_else_openrouter(claims_app, tiny_cor
 
 def test_two_viewers_asking_at_once_each_use_their_own_key(claims_app, tiny_corpus):
     from doculib import keys as saved
-    from doculib.web.deps import current_viewer
+    from doculib.web.deps import AGREEMENT, current_viewer
 
     _, db = tiny_corpus
     cipher = saved.cipher(TEST.secret.get_secret_value())
     mine = {"alice": "a-key-1111", "bob": "b-key-2222"}
     for who, k in mine.items():
         saved.save(db, cipher, who, "openrouter", k)
+        db.agreements.insert_one({"_id": who, "version": AGREEMENT})
     seen = []
 
     def factory(route, key):

@@ -309,6 +309,15 @@ class Me(BaseModel):
     footer_links: list[FooterLink]
     analytics: Analytics | None
     keys: dict[Route, str | None] | None
+    agreed: bool
+
+
+class AgreementIn(BaseModel):
+    version: str
+
+
+class Agreed(BaseModel):
+    version: str
 
 
 class KeyIn(BaseModel):
