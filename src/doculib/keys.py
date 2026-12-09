@@ -41,14 +41,14 @@ def remove(db: Db, viewer: str, route: Route) -> bool:
 
 
 def load(db: Db, f: Fernet, viewer: str) -> dict[Route, str]:
-    """The viewer's plaintext keys; one that will not decrypt is left out."""
+    """The viewer's plaintext keys; one that will not decrypt, or a malformed entry, is left out."""
     doc = db.keys.find_one({"_id": viewer}) or {}
     out: dict[Route, str] = {}
     for route in ROUTES:
         if route in doc:
             try:
                 out[route] = f.decrypt(doc[route]["enc"]).decode()
-            except InvalidToken:
+            except (InvalidToken, KeyError, TypeError):
                 slog.warning("saved key does not decrypt", viewer=viewer, route=route)
     return out
 

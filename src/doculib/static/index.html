@@ -1943,7 +1943,7 @@ function applySite(me) {
   claimBox.disabled = keyless;
   $("no-key").hidden = !(inside && keyless);
   if (onSettings) renderProviders();
-  if (me.analytics && !$("analytics"))  // Umami; ?run= ids stay out of it
+  if (me.analytics && !onSettings && !$("analytics"))  // Umami, not where keys are typed; ?run= ids stay out of it
     document.head.append(el("script", { id: "analytics", src: me.analytics.src,
       "data-website-id": me.analytics.website_id, "data-exclude-search": "true" }));
   const siteFoot = $("site-foot");

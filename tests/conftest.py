@@ -56,10 +56,11 @@ def _real_mongo_password() -> str:
 
 
 # The suite's settings: the defaults, the test database, Mongo's password and a data folder of
-# its own. No DOCULIB_* variable of the shell reaches a test, and a stray get_settings() reads no
-# env file and names the test database.
+# its own. No DOCULIB_* variable of the shell reaches a test, nor a model provider's (which
+# create_app refuses), and a stray get_settings() reads no env file and names the test database.
 _password = _real_mongo_password()
-for _name in [k for k in os.environ if k.startswith("DOCULIB_")]:
+_SHELL = ("DOCULIB_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_")
+for _name in [k for k in os.environ if k.startswith(_SHELL)]:
     del os.environ[_name]
 os.environ["DOCULIB_ENV"] = str(Path(tempfile.gettempdir()) / f"doculib-no-env-{uuid.uuid4().hex}")
 os.environ["DOCULIB_MONGO_DB"] = "doculib_test_default"

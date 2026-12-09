@@ -1,4 +1,5 @@
-"""Keys over HTTP: paste, Connect OpenRouter, remove, and /v1/me showing each by its last four."""
+"""Keys over HTTP: paste, Connect OpenRouter, remove, /v1/me showing each by its last four, and an
+ask on the key its viewer saved."""
 
 import json
 from dataclasses import replace
@@ -6,11 +7,12 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from conftest import SIGNIN_SITE, VIEWER
+from conftest import SIGNIN_SITE, VIEWER, FakeClaude, answer, keeping_jev
 from fastapi.testclient import TestClient
 
 from doculib import keys
 from doculib.web import openrouter, orcid
+from doculib.web.deps import get_calls
 
 SITE = replace(SIGNIN_SITE, collaborators=frozenset({VIEWER}))
 SECRET = SITE.signin.secret
@@ -188,3 +190,34 @@ def test_signed_out_none_of_the_key_routes_answer(make):
         for h in r.headers.get_list("set-cookie")
     )
     assert c.get("/v1/me").json()["keys"] is None
+
+
+ASK = {"claim": "Is DnaN a target in non-replicating M. tuberculosis?"}
+
+
+def test_a_malformed_saved_key_reads_as_not_saved_and_an_ask_is_a_409(make, tiny_corpus):
+    tiny_corpus[1].keys.insert_one({"_id": VIEWER, "openrouter": {"last4": "…1234"}})  # no enc
+    c = make(keys=None)
+    assert c.get("/v1/me").json()["keys"]["openrouter"] is None
+    assert c.post("/v1/claims/support/stream", json=ASK).status_code == 409
+
+
+def test_a_signed_in_ask_runs_on_the_key_that_viewer_saved(make, tiny_corpus):
+    db, f = tiny_corpus[1], keys.cipher(SECRET)
+    keys.save(db, f, VIEWER, "openrouter", "sk-or-mine-1111")
+    keys.save(db, f, "0000-0001-5109-3700", "openrouter", "sk-or-theirs-2222")
+    log, sent = [], set()
+
+    def factory(route, key):
+        log.append((route, key))
+        return FakeClaude(answer)
+
+    jev = keeping_jev()
+    jev.event_hooks["request"].append(lambda r: sent.add(r.headers.get("authorization")))
+    c = make(signed_in=False, keys=None, http=jev)  # the real current_viewer and get_keys
+    c.app.dependency_overrides[get_calls] = lambda: factory
+    c.cookies.set(orcid.SESSION_COOKIE, orcid.make_session(SECRET, VIEWER))
+    r = c.post("/v1/claims/support/stream", json=ASK)
+    assert r.status_code == 200 and json.loads(r.text.splitlines()[-1])["event"] == "done"
+    assert set(log) == {("openrouter", "sk-or-mine-1111")}
+    assert sent == {"Bearer sk-or-mine-1111"}

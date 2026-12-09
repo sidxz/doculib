@@ -421,3 +421,8 @@ def test_a_failed_sign_in_shows_on_the_settings_page_too():
     html = PAGE.read_text(encoding="utf-8")  # its main, and the error line in it, are hidden there
     move = 'if (onSettings) $("providers").querySelector("h1").after(errorLine);'
     assert html.index(move) < html.index('if (landing.get("signin") === "failed")')
+
+
+def test_umami_is_not_loaded_on_the_settings_page():  # where keys are typed
+    html = PAGE.read_text(encoding="utf-8")
+    assert 'if (me.analytics && !onSettings && !$("analytics"))' in html

@@ -3,6 +3,7 @@ built once per app on first use, except model calls: those are built per request
 viewer's own key. A test replaces any of them through app.dependency_overrides."""
 
 from collections.abc import Callable, Mapping
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -75,8 +76,10 @@ def get_inbox(request: Request) -> Path:
 
 
 def get_http(request: Request) -> httpx.Client:
-    """The client for PubMed, iCite, Crossref, ORCID and Jev."""
-    return _once(request, "http", lambda: httpx.Client(timeout=30))
+    """The client for PubMed, iCite, Crossref, ORCID, Jev, key checks and OpenRouter's key exchange,
+    shared by every viewer, so it keeps no cookie a provider sets."""
+    no_cookies = CookieJar(DefaultCookiePolicy(allowed_domains=[]))
+    return _once(request, "http", lambda: httpx.Client(timeout=30, cookies=no_cookies))
 
 
 def get_calls(request: Request) -> Calls:

@@ -5,6 +5,7 @@ import os
 import threading
 from dataclasses import replace
 from functools import partial
+from types import SimpleNamespace as NS
 
 import httpx
 import pytest
@@ -15,7 +16,7 @@ from doculib import runs
 from doculib.web import orcid
 from doculib.web.answers import SupportRequest
 from doculib.web.app import create_app
-from doculib.web.deps import get_db, get_search
+from doculib.web.deps import get_db, get_http, get_search
 from doculib.web.streams import CLEANUP, support_lines
 
 
@@ -25,6 +26,15 @@ def test_the_page_and_signed_out_me_answer_with_mongo_down():
         assert c.get("/").status_code == 200
         assert c.get("/v1/me").json()["orcid"] is None
         assert c.get("/health").status_code == 503
+
+
+def test_the_shared_http_client_keeps_no_cookie():  # one viewer's provider cookie, another's call
+    http = get_http(NS(app=make_app()))
+    request = httpx.Request("GET", "https://openrouter.ai/api/v1/key")
+    http.cookies.extract_cookies(
+        httpx.Response(200, headers={"set-cookie": "sid=abc; Path=/"}, request=request)
+    )
+    assert len(http.cookies) == 0
 
 
 def test_the_lifespan_closes_the_client_it_built():
@@ -79,8 +89,17 @@ def test_a_route_a_flag_turns_off_is_neither_served_nor_described():
     } <= paths.keys()
 
 
-@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"])
-def test_the_server_will_not_start_with_a_model_key_in_its_environment(name, monkeypatch):
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "ANTHROPIC_BASE_URL",  # would send a person's key to another host
+        "OPENAI_ORG_ID",  # would add a header
+    ],
+)
+def test_the_server_will_not_start_with_a_model_variable_in_its_environment(name, monkeypatch):
     monkeypatch.setenv(name, "x")
     with pytest.raises(RuntimeError, match=name):
         create_app(TEST, SIGNIN_SITE)

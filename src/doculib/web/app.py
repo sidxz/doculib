@@ -40,13 +40,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app(settings: Settings | None = None, site: Site | None = None) -> FastAPI:
     """The app on `settings`, else the process's, for `site`, else the one they describe. It will
-    not start with a model key in the environment or the env file: each person's own is used."""
+    not start with any ANTHROPIC_*, OPENAI_* or OPENROUTER_* variable in the environment or the
+    env file: the SDKs read them (a key, a base URL a key is sent to, extra headers), and each
+    person's own saved key is used, as is."""
     load_env(env_file())
-    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
-        if os.environ.get(name):
+    for name, value in os.environ.items():
+        if value and name.startswith(("ANTHROPIC_", "OPENAI_", "OPENROUTER_")):
             raise RuntimeError(
                 f"{name} is set; remove it from the env file and the environment: "
-                "doculib uses each person's own saved keys"
+                "doculib uses each person's own saved keys and nothing else"
             )
     settings = settings if settings is not None else get_settings()
     site = site if site is not None else Site.from_settings(settings)
