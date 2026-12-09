@@ -58,7 +58,6 @@ button, select, textarea { font: inherit; color: inherit; }
   font-size: .625rem; font-weight: 500; letter-spacing: .18em; text-transform: uppercase;
   color: var(--muted);
 }
-.appbar .divider { width: 1px; height: 1rem; background: var(--rule); }
 .appbar .end { margin-left: auto; display: flex; align-items: center; gap: .25rem; }
 .i {
   width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
@@ -69,7 +68,6 @@ button, select, textarea { font: inherit; color: inherit; }
   font-size: .875rem; font-weight: 500; text-decoration: none;
 }
 .outline { padding: .25rem .65rem; background: var(--surface); border: 1px solid var(--rule); }
-.outline .i { width: .875rem; height: .875rem; color: var(--muted); }
 .ghost { padding: .4rem; background: none; border: 0; }
 .outline:hover, .ghost:hover, .menu[open] > summary { background: var(--chip); }
 .menu > summary { list-style: none; }
@@ -80,7 +78,7 @@ button, select, textarea { font: inherit; color: inherit; }
   padding: 1rem 1.1rem 1.1rem; background: var(--surface); border: 1px solid var(--rule);
   border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .14);
 }
-#add-paper .panel { left: 1rem; right: auto; width: min(40rem, calc(100vw - 2rem)); }
+#add-paper .panel { width: min(40rem, calc(100vw - 2rem)); }
 .settings .grid {
   display: grid; grid-template-columns: max-content minmax(0, 30rem); gap: .4rem .75rem;
   align-items: center; margin-top: .6rem;
@@ -444,41 +442,41 @@ mark {
     </svg>
     <span class="wordmark" aria-hidden="true"><b>DOCULIB</b><small><i>M. tuberculosis</i></small></span>
   </a>
-  <span class="divider" aria-hidden="true"></span>
-  <details class="settings menu" id="add-paper">
-    <summary class="outline"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add paper</summary>
-    <div class="add-card panel">
-      <p class="help">A TB paper you have as a PDF, found by its PMID. It joins your personal
-        edition only.</p>
-      <label class="field" for="add-pmid">PMID</label>
-      <div class="add-row">
-        <input id="add-pmid" inputmode="numeric" autocomplete="off">
-        <button type="button" class="plain" id="add-check">Check</button>
-        <button type="button" class="plain" id="add-open">Open PDF
-          <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
-      </div>
-      <label class="drop" id="add-drop" for="add-file">
-        <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
-        <span id="add-file-none">Drop the PDF here, or <u>choose a file</u></span>
-        <span id="add-file-name" hidden></span>
-        <span id="add-file-size" hidden></span>
-      </label>
-      <div class="add-row">
-        <button type="button" class="go" id="add-go">Add paper</button>
-        <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label>
-      </div>
-      <ol id="add-steps" hidden></ol>
-      <div id="add-result" role="status">
-        <span id="add-badge" hidden></span>
-        <p id="add-paper-title" hidden></p>
-        <p id="add-status"></p>
-      </div>
-      <ul id="add-lines" hidden></ul>
-      <button type="button" class="plain" id="add-remove" hidden>Remove</button>
-      <button type="button" class="plain" id="add-again" hidden>Ask again</button>
-    </div>
-  </details>
   <span class="end">
+    <details class="settings menu" id="add-paper">
+      <summary class="ghost" aria-label="Add paper" title="Add paper"><svg class="i"
+        aria-hidden="true"><use href="#i-plus"/></svg></summary>
+      <div class="add-card panel">
+        <p class="help">A TB paper you have as a PDF, found by its PMID. It joins your personal
+          edition only.</p>
+        <label class="field" for="add-pmid">PMID</label>
+        <div class="add-row">
+          <input id="add-pmid" inputmode="numeric" autocomplete="off">
+          <button type="button" class="plain" id="add-check">Check</button>
+          <button type="button" class="plain" id="add-open">Open PDF
+            <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
+        </div>
+        <label class="drop" id="add-drop" for="add-file">
+          <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
+          <span id="add-file-none">Drop the PDF here, or <u>choose a file</u></span>
+          <span id="add-file-name" hidden></span>
+          <span id="add-file-size" hidden></span>
+        </label>
+        <div class="add-row">
+          <button type="button" class="go" id="add-go">Add paper</button>
+          <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label>
+        </div>
+        <ol id="add-steps" hidden></ol>
+        <div id="add-result" role="status">
+          <span id="add-badge" hidden></span>
+          <p id="add-paper-title" hidden></p>
+          <p id="add-status"></p>
+        </div>
+        <ul id="add-lines" hidden></ul>
+        <button type="button" class="plain" id="add-remove" hidden>Remove</button>
+        <button type="button" class="plain" id="add-again" hidden>Ask again</button>
+      </div>
+    </details>
     <details class="settings menu" id="settings">
       <summary class="ghost" aria-label="Settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></summary>
       <div class="panel">
