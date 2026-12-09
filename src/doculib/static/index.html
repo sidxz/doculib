@@ -2009,7 +2009,7 @@ function showPage(card) {  // a card (signed out, or the terms not agreed) in pl
 
 function applySite(me) {
   site = me;
-  $("add-paper").hidden = !me.add_paper;
+  $("add-paper").hidden = !me.add_paper || (me.signin && !me.orcid);  // signed out: nothing to add yet
   const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
   $("signin").hidden = !out;
   $("account").hidden = !inside;
