@@ -123,7 +123,7 @@ def test_the_page_says_when_an_answer_and_its_summary_came_from_the_cache():
 
 def test_the_page_adds_and_removes_a_paper():
     html = PAGE.read_text(encoding="utf-8")
-    assert '<details class="settings" id="add-paper">' in html
+    assert '<details class="settings menu" id="add-paper">' in html
     for hook in (
         'id="add-pmid"',
         'id="add-file"',
@@ -156,7 +156,7 @@ def test_the_page_adds_and_removes_a_paper():
 
 def test_the_page_offers_the_whole_paper_reread_as_an_experimental_setting_ticked_by_default():
     html = PAGE.read_text(encoding="utf-8")
-    settings = html[html.index('<details class="settings" id="settings">') :]
+    settings = html[html.index('<details class="settings menu" id="settings">') :]
     settings = settings[: settings.index("</details>")]
     assert ">Experimental<" in settings
     assert '<input type="checkbox" id="reread" checked>' in settings

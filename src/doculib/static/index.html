@@ -7,23 +7,20 @@
 <!-- DocuStore's favicon (docu-store web/apps/portal/src/app/icon.svg), inline: only this page is served -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3E .k %7B fill: %230b0b0d; %7D .s %7B stroke: %230b0b0d; %7D %40media (prefers-color-scheme: dark) %7B .k %7B fill: %23fafafa; %7D .s %7B stroke: %23fafafa; %7D %7D %3C/style%3E%3Cdefs%3E%3ClinearGradient id='g' gradientUnits='userSpaceOnUse' x1='19.6' y1='16.4' x2='29.4' y2='5.2'%3E%3Cstop offset='0' stop-color='%2337d7fa'/%3E%3Cstop offset='0.4' stop-color='%234b72fe'/%3E%3Cstop offset='0.68' stop-color='%23ff8df2'/%3E%3Cstop offset='1' stop-color='%23ff8705'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath class='s' d='M17 14.8 V5 H4 V27 H17 V18.2' fill='none' stroke-width='2.2'/%3E%3Crect class='k' x='7.5' y='9.5' width='6.5' height='2.2'/%3E%3Crect class='k' x='7.5' y='13.5' width='4' height='2.2'/%3E%3Ccircle class='k' cx='10' cy='20.5' r='2.3'/%3E%3Cline class='s' x1='12.1' y1='19.2' x2='21' y2='14.3' stroke-width='2'/%3E%3Cpolygon points='24.5,5.2 29.35,8 29.35,13.6 24.5,16.4 19.65,13.6 19.65,8' fill='none' stroke='url(%23g)' stroke-width='2.4'/%3E%3C/svg%3E">
 <style>
-:root {
+:root {  /* the system's light or dark, until the header's toggle picks one */
   color-scheme: light dark;
-  --paper: #f5f7f6; --surface: #ffffff; --ink: #1c2530; --soft: #46515c; --muted: #56606b;
-  --rule: #d3d9d7; --chip: #e7ecea; --marker: #fbe68a; --mark-ink: #1c2530;
-  --supports: #1e6a4e; --refutes: #9b2c2c; --near: #7a5a10; --retracted: #a3141f;
-  --focus: #1f5fbf;
+  --paper: light-dark(#f5f7f6, #14181c); --surface: light-dark(#ffffff, #1c2227);
+  --ink: light-dark(#1c2530, #e3e7ea); --soft: light-dark(#46515c, #c2c9cf);
+  --muted: light-dark(#56606b, #a1aab3); --rule: light-dark(#d3d9d7, #38424a);
+  --chip: light-dark(#e7ecea, #262e35); --marker: light-dark(#fbe68a, #5c4e14);
+  --mark-ink: light-dark(#1c2530, #f6f0d2); --supports: light-dark(#1e6a4e, #6cc49c);
+  --refutes: light-dark(#9b2c2c, #f08f86); --near: light-dark(#7a5a10, #d9b562);
+  --retracted: light-dark(#a3141f, #ff8a8a); --focus: light-dark(#1f5fbf, #7fb0ff);
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", P052, Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #14181c; --surface: #1c2227; --ink: #e3e7ea; --soft: #c2c9cf; --muted: #a1aab3;
-    --rule: #38424a; --chip: #262e35; --marker: #5c4e14; --mark-ink: #f6f0d2;
-    --supports: #6cc49c; --refutes: #f08f86; --near: #d9b562; --retracted: #ff8a8a;
-    --focus: #7fb0ff;
-  }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 * { box-sizing: border-box; }
 body {
@@ -31,6 +28,13 @@ body {
   font: 15px/1.5 var(--sans); overflow-wrap: break-word;
 }
 main { max-width: 64rem; margin: 0 auto; padding: 1.25rem 1rem 4rem; }
+main.landing { padding-top: max(1.25rem, calc(50vh - 7rem)); }  /* the claim box mid-window */
+:root { scroll-padding-top: 3.5rem; }  /* what scrolls into view clears the sticky header */
+@media (prefers-reduced-motion: no-preference) {
+  main { transition: padding-top .35s ease; }
+  #reading:not([hidden]), #results:not([hidden]) { animation: rise .35s ease both; }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(.5rem); } }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 button, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -40,47 +44,72 @@ button, select, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 
-.masthead { position: relative; }
-.masthead h1 {
-  display: flex; align-items: center; gap: .5rem;
-  font: 650 1.05rem/2.15rem var(--sans); margin: 0; padding-right: 14rem;
+/* the header: Daikon's app bar (its app-header.tsx), with doculib's mark, corpus and menus */
+.appbar {
+  position: sticky; top: 0; z-index: 10;  /* also the box the menus' panels hang from */
+  display: flex; align-items: center; gap: .75rem; height: 2.75rem; padding: 0 1rem;
+  background: var(--surface); border-bottom: 1px solid var(--rule);
 }
-.masthead .mark { width: 1.75rem; height: 1.75rem; flex: none; }
-.masthead hr { border: 0; border-top: 1px solid var(--rule); margin: .6rem 0 1.25rem; }
-.settings[open] { margin-bottom: 1.25rem; }  /* closed, it takes no room */
-.settings summary {  /* top right, level with the title; the settings open below the rule */
-  position: absolute; top: 0; right: 0; list-style: none;
+.brand { display: flex; align-items: center; gap: .5rem; text-decoration: none; }
+.brand .mark { width: 2.25rem; height: 2.25rem; flex: none; }
+.wordmark { display: flex; flex-direction: column; line-height: 1.2; }
+.wordmark b { font-size: .875rem; font-weight: 600; letter-spacing: .12em; }
+.wordmark small {
+  font-size: .625rem; font-weight: 500; letter-spacing: .18em; text-transform: uppercase;
+  color: var(--muted);
 }
-.settings summary::-webkit-details-marker { display: none; }
+.appbar .divider { width: 1px; height: 1rem; background: var(--rule); }
+.appbar .end { margin-left: auto; display: flex; align-items: center; gap: .25rem; }
+.i {
+  width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.outline, .ghost {
+  display: inline-flex; align-items: center; gap: .4rem; border-radius: 6px; cursor: pointer;
+  font-size: .875rem; font-weight: 500; text-decoration: none;
+}
+.outline { padding: .25rem .65rem; background: var(--surface); border: 1px solid var(--rule); }
+.outline .i { width: .875rem; height: .875rem; color: var(--muted); }
+.ghost { padding: .4rem; background: none; border: 0; }
+.outline:hover, .ghost:hover, .menu[open] > summary { background: var(--chip); }
+.menu > summary { list-style: none; }
+.menu > summary::-webkit-details-marker { display: none; }
+.panel {  /* under the header, at its edge, never past the window's */
+  position: absolute; top: calc(100% + .35rem); right: 1rem; z-index: 20;
+  width: min(46rem, calc(100vw - 2rem)); max-height: calc(100vh - 4rem); overflow: auto;
+  padding: 1rem 1.1rem 1.1rem; background: var(--surface); border: 1px solid var(--rule);
+  border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .14);
+}
+#add-paper .panel { left: 1rem; right: auto; width: min(40rem, calc(100vw - 2rem)); }
 .settings .grid {
   display: grid; grid-template-columns: max-content minmax(0, 30rem); gap: .4rem .75rem;
   align-items: center; margin-top: .6rem;
 }
 .settings .help { margin: .5rem 0 0; }
+.settings .grid select { max-width: 100%; }  /* a long model name stays in its panel */
 .settings .slider { display: flex; align-items: center; gap: .6rem; }
 .settings .slider input { width: 14rem; accent-color: var(--ink); }
 .settings .slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
 .settings h3 { font: 600 .9375rem var(--sans); margin: 1.1rem 0 0; }
-#add-paper summary { right: 6.5rem; }  /* beside Settings */
-.account {  /* where Settings is, centred on the title's line */
-  position: absolute; top: 0; right: 0; height: 2.15rem;
-  display: flex; align-items: center; gap: .75rem;
+.avatar {
+  display: inline-grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%;
+  font-size: .75rem; font-weight: 600; color: var(--focus);
+  background: color-mix(in srgb, var(--focus) 14%, var(--surface));
 }
-.account .plain { line-height: 1.4; }
-#signin, #who { display: inline-flex; align-items: center; gap: .4rem; text-decoration: none; }
-#who { max-width: 18rem; color: var(--soft); }
-#who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#who:hover #who-name { text-decoration: underline; }
+#who-name { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#account .panel { width: 16rem; padding: .4rem; }
+#account hr { border: 0; border-top: 1px solid var(--rule); margin: .35rem 0; }
+#who, #signout {
+  display: flex; align-items: center; gap: .5rem; width: 100%; padding: .45rem .5rem;
+  border: 0; border-radius: 6px; background: none; text-decoration: none; cursor: pointer;
+}
+#who:hover, #signout:hover { background: var(--chip); }
 .orcid-icon { width: 1.05rem; height: 1.05rem; flex: none; }
-@media (max-width: 40rem) { #who-name { display: none; } }  /* the iD icon alone */
+@media (max-width: 40rem) { #who-name, .wordmark small { display: none; } }
 #left { font-size: .875rem; color: var(--soft); }
 #site-foot { max-width: 64rem; margin: -2rem auto 0; padding: 0 1rem 2rem; font-size: .8125rem;
   color: var(--muted); }
 #site-foot p { margin: .3rem 0 0; }
-.add-card {
-  max-width: 40rem; margin-top: .6rem; padding: 1rem 1.1rem 1.1rem; background: var(--surface);
-  border: 1px solid var(--rule); border-radius: 4px;
-}
 .add-card .help { margin: 0 0 .9rem; }
 .add-card .field { display: block; font-weight: 600; margin-bottom: .3rem; }
 .add-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; }
@@ -382,9 +411,24 @@ mark {
 </style>
 </head>
 <body>
-<main>
-  <header class="masthead">
-    <h1><svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+  <!-- ORCID's iD icon, as its brand guidelines ask beside an authenticated iD -->
+  <symbol id="orcid-id" viewBox="0 0 256 256">
+    <path fill="#A6CE39" d="M256,128c0,70.7-57.3,128-128,128C57.3,256,0,198.7,0,128C0,57.3,57.3,0,128,0C198.7,0,256,57.3,256,128z"/>
+    <path fill="#FFF" d="M86.3,186.2H70.9V79.1h15.4v48.4V186.2z"/>
+    <path fill="#FFF" d="M108.9,79.1h41.6c39.6,0,57,28.3,57,53.6c0,27.5-21.5,53.6-56.8,53.6h-41.8V79.1z M124.3,172.4h24.5c34.9,0,42.9-26.5,42.9-39.7c0-21.5-13.7-39.7-43.7-39.7h-23.7V172.4z"/>
+    <path fill="#FFF" d="M88.7,56.8c0,5.5-4.5,10.1-10.1,10.1c-5.6,0-10.1-4.6-10.1-10.1c0-5.6,4.5-10.1,10.1-10.1C84.2,46.7,88.7,51.3,88.7,56.8z"/>
+  </symbol>
+  <!-- Lucide's icons (ISC licence), as Daikon's header draws them -->
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<header class="appbar">
+  <a class="brand" href="/" aria-label="DocuLib, M. tuberculosis">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
       <!-- DocuStore's "cited compound" mark (docu-store LogoMark.tsx); ink is currentColor -->
       <defs><linearGradient id="mark-hue" gradientUnits="userSpaceOnUse" x1="20" y1="16" x2="28" y2="7">
         <stop offset="0" stop-color="#37d7fa"/><stop offset="0.4" stop-color="#4b72fe"/>
@@ -397,83 +441,88 @@ mark {
       <line x1="12.4" y1="18.2" x2="20.45" y2="13.55" stroke="currentColor" stroke-width="1.8"/>
       <polygon points="24,7.1 27.81,9.3 27.81,13.7 24,15.9 20.19,13.7 20.19,9.3" fill="none"
         stroke="url(#mark-hue)" stroke-width="2"/>
-    </svg><span>DocuLib Evidence API (<i>M. tuberculosis</i>)</span></h1>
-    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
-      <!-- ORCID's iD icon, as its brand guidelines ask beside an authenticated iD -->
-      <symbol id="orcid-id" viewBox="0 0 256 256">
-        <path fill="#A6CE39" d="M256,128c0,70.7-57.3,128-128,128C57.3,256,0,198.7,0,128C0,57.3,57.3,0,128,0C198.7,0,256,57.3,256,128z"/>
-        <path fill="#FFF" d="M86.3,186.2H70.9V79.1h15.4v48.4V186.2z"/>
-        <path fill="#FFF" d="M108.9,79.1h41.6c39.6,0,57,28.3,57,53.6c0,27.5-21.5,53.6-56.8,53.6h-41.8V79.1z M124.3,172.4h24.5c34.9,0,42.9-26.5,42.9-39.7c0-21.5-13.7-39.7-43.7-39.7h-23.7V172.4z"/>
-        <path fill="#FFF" d="M88.7,56.8c0,5.5-4.5,10.1-10.1,10.1c-5.6,0-10.1-4.6-10.1-10.1c0-5.6,4.5-10.1,10.1-10.1C84.2,46.7,88.7,51.3,88.7,56.8z"/>
-      </symbol>
     </svg>
-    <span class="account">
-      <a id="signin" class="plain" href="/auth/orcid?next=/" hidden><svg class="orcid-icon"
-        aria-hidden="true"><use href="#orcid-id"/></svg>Sign in with ORCID</a>
-      <a id="who" target="_blank" rel="noopener" hidden><svg class="orcid-icon"
-        aria-hidden="true"><use href="#orcid-id"/></svg><span id="who-name"></span></a>
-      <button type="button" class="plain" id="signout" hidden>Sign out</button>
-    </span>
-    <hr>
-    <details class="settings" id="settings">
-      <summary class="plain">Settings</summary>
-      <p class="help">Which model does each step. Saved in this browser; a claim asked again
-        with another model is read afresh, at that model's price.</p>
-      <div class="grid">
-      <label for="claim-model">Reads the claim</label> <select id="claim-model" data-step="claim"></select>
-      <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
-      <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
-      <label for="fresh">Skip the cache</label>
-      <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
-      <label for="jev-threshold">Jev threshold</label>
-      <span class="slider"><input type="range" id="jev-threshold" min="0" max="1" step="0.01">
-        <output id="jev-threshold-value" for="jev-threshold"></output></span>
+    <span class="wordmark" aria-hidden="true"><b>DOCULIB</b><small><i>M. tuberculosis</i></small></span>
+  </a>
+  <span class="divider" aria-hidden="true"></span>
+  <details class="settings menu" id="add-paper">
+    <summary class="outline"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add paper</summary>
+    <div class="add-card panel">
+      <p class="help">A TB paper you have as a PDF, found by its PMID. It joins your personal
+        edition only.</p>
+      <label class="field" for="add-pmid">PMID</label>
+      <div class="add-row">
+        <input id="add-pmid" inputmode="numeric" autocomplete="off">
+        <button type="button" class="plain" id="add-check">Check</button>
+        <button type="button" class="plain" id="add-open">Open PDF
+          <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
       </div>
-      <h3>Experimental</h3>
-      <div class="grid">
-      <label for="reread">Re-read flagged passages with the whole paper</label>
-      <span><input type="checkbox" id="reread" checked></span>
-      <label for="cross-validate">LLM cross validation</label>
-      <span><input type="checkbox" id="cross-validate"></span>
-      <label for="review-model">Cross-validates the answer</label> <select id="review-model" data-step="review"></select>
-      <label for="review-web">Cross validation searches the web</label>
-      <span><input type="checkbox" id="review-web" checked></span>
+      <label class="drop" id="add-drop" for="add-file">
+        <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
+        <span id="add-file-none">Drop the PDF here, or <u>choose a file</u></span>
+        <span id="add-file-name" hidden></span>
+        <span id="add-file-size" hidden></span>
+      </label>
+      <div class="add-row">
+        <button type="button" class="go" id="add-go">Add paper</button>
+        <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label>
       </div>
-    </details>
-    <details class="settings" id="add-paper">
-      <summary class="plain">Add a paper</summary>
-      <div class="add-card">
-        <p class="help">A TB paper you have as a PDF, found by its PMID. It joins your personal
-          edition only.</p>
-        <label class="field" for="add-pmid">PMID</label>
-        <div class="add-row">
-          <input id="add-pmid" inputmode="numeric" autocomplete="off">
-          <button type="button" class="plain" id="add-check">Check</button>
-          <button type="button" class="plain" id="add-open">Open PDF
-            <span class="exp" aria-hidden="true" title="Experimental">!</span><span class="sr-only">(experimental)</span></button>
+      <ol id="add-steps" hidden></ol>
+      <div id="add-result" role="status">
+        <span id="add-badge" hidden></span>
+        <p id="add-paper-title" hidden></p>
+        <p id="add-status"></p>
+      </div>
+      <ul id="add-lines" hidden></ul>
+      <button type="button" class="plain" id="add-remove" hidden>Remove</button>
+      <button type="button" class="plain" id="add-again" hidden>Ask again</button>
+    </div>
+  </details>
+  <span class="end">
+    <details class="settings menu" id="settings">
+      <summary class="ghost" aria-label="Settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></summary>
+      <div class="panel">
+        <p class="help">Which model does each step. Saved in this browser; a claim asked again
+          with another model is read afresh, at that model's price.</p>
+        <div class="grid">
+        <label for="claim-model">Reads the claim</label> <select id="claim-model" data-step="claim"></select>
+        <label for="judge-model">Judges each passage</label> <select id="judge-model" data-step="judge"></select>
+        <label for="summary-model">Writes the summary</label> <select id="summary-model" data-step="summary"></select>
+        <label for="fresh">Skip the cache</label>
+        <span><input type="checkbox" id="fresh"> <span class="help">Incurs the full pipeline cost again.</span></span>
+        <label for="jev-threshold">Jev threshold</label>
+        <span class="slider"><input type="range" id="jev-threshold" min="0" max="1" step="0.01">
+          <output id="jev-threshold-value" for="jev-threshold"></output></span>
         </div>
-        <label class="drop" id="add-drop" for="add-file">
-          <input type="file" id="add-file" class="sr-only" accept="application/pdf,.pdf">
-          <span id="add-file-none">Drop the PDF here, or <u>choose a file</u></span>
-          <span id="add-file-name" hidden></span>
-          <span id="add-file-size" hidden></span>
-        </label>
-        <div class="add-row">
-          <button type="button" class="go" id="add-go">Add paper</button>
-          <label id="add-force-label" hidden><input type="checkbox" id="add-force"> Add anyway</label>
+        <h3>Experimental</h3>
+        <div class="grid">
+        <label for="reread">Re-read flagged passages with the whole paper</label>
+        <span><input type="checkbox" id="reread" checked></span>
+        <label for="cross-validate">LLM cross validation</label>
+        <span><input type="checkbox" id="cross-validate"></span>
+        <label for="review-model">Cross-validates the answer</label> <select id="review-model" data-step="review"></select>
+        <label for="review-web">Cross validation searches the web</label>
+        <span><input type="checkbox" id="review-web" checked></span>
         </div>
-        <ol id="add-steps" hidden></ol>
-        <div id="add-result" role="status">
-          <span id="add-badge" hidden></span>
-          <p id="add-paper-title" hidden></p>
-          <p id="add-status"></p>
-        </div>
-        <ul id="add-lines" hidden></ul>
-        <button type="button" class="plain" id="add-remove" hidden>Remove</button>
-        <button type="button" class="plain" id="add-again" hidden>Ask again</button>
       </div>
     </details>
-  </header>
+    <button type="button" class="ghost" id="theme" aria-label="Dark theme" title="Dark theme"
+      aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    <a id="signin" class="outline" href="/auth/orcid?next=/" hidden><svg class="orcid-icon"
+      aria-hidden="true"><use href="#orcid-id"/></svg>Sign in with ORCID</a>
+    <details class="menu" id="account" hidden>
+      <summary class="ghost"><span class="avatar" id="initials" aria-hidden="true"></span><span
+        id="who-name"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+      <div class="panel">
+        <a id="who" target="_blank" rel="noopener"><svg class="orcid-icon"
+          aria-hidden="true"><use href="#orcid-id"/></svg><span id="who-id"></span></a>
+        <hr>
+        <button type="button" id="signout">Sign out</button>
+      </div>
+    </details>
+  </span>
+</header>
+<main class="landing">
 
   <form id="ask">
     <label for="claim">Claim</label>
@@ -629,6 +678,8 @@ let summaryRuns = [];             // {model, asked, usd, cached, ms}: each summa
 let review = null, reviewOpen = false;  // {running} | {error} | the reviewer's answer
 let reviewAbort = null, reviewRuns = [];  // reviewRuns as summaryRuns, one per review
 let runId = null;                 // the server's id for this ask, also in the URL
+if (localStorage.getItem("doculib.theme"))
+  document.documentElement.dataset.theme = localStorage.getItem("doculib.theme");
 const landing = new URLSearchParams(location.search);  // read before reset() clears the URL
 let site = { signin: false, orcid: null, name: null, per_day: null, left: null, settings: true,
   add_paper: true, review: true, footer_links: [], analytics: null };  // GET /me: what this site allows
@@ -758,6 +809,7 @@ const SHOW_FAILED = "Something went wrong showing the results.";  // the cause g
 // ---- asking
 
 async function ask(claim) {
+  document.querySelector("main").classList.remove("landing");  // the box moves up, for good
   reset();
   running = true;
   rereadAsked = $("reread").checked;
@@ -1803,12 +1855,12 @@ function applySite(me) {
   }
   const out = me.signin && !me.orcid, inside = me.signin && !!me.orcid;
   $("signin").hidden = !out;
-  $("signout").hidden = $("who").hidden = $("left").hidden = !inside;
+  $("account").hidden = $("left").hidden = !inside;
   if (inside) {
     $("who").href = "https://orcid.org/" + me.orcid;
+    $("who-id").textContent = me.orcid;
     $("who-name").textContent = me.name || me.orcid;
-    $("who").title = me.orcid;
-    $("who").setAttribute("aria-label", `${me.name || me.orcid}, ORCID record`);
+    $("initials").textContent = initials(me.name) || "iD";
     $("left").textContent = me.left === 0 ? "Credits exhausted"
       : me.left === 1 ? "1 credit left today" : `${me.left} credits left today`;
   }
@@ -1838,6 +1890,46 @@ $("signout").addEventListener("click", async () => {
 });
 
 loadSite().then(loadModels);
+
+function initials(name) {  // "Ada M. Lovelace" -> "AL", as Daikon's user menu shows a name
+  const words = (name || "").split(/\s+/).filter(Boolean);
+  return words.length ? (words[0][0] + (words.length > 1 ? words.at(-1)[0] : "")).toUpperCase() : "";
+}
+
+// ---- the header's menus: one open at a time; a press elsewhere, or Escape, closes them
+const menus = [...document.querySelectorAll("details.menu")];
+for (const menu of menus) {
+  menu.addEventListener("toggle", () => {
+    if (menu.open) for (const other of menus) if (other !== menu) other.open = false;
+  });
+}
+document.addEventListener("pointerdown", (e) => {  // not click: "Add a paper" opens one on click
+  for (const menu of menus) if (menu.open && !menu.contains(e.target)) menu.open = false;
+});
+document.addEventListener("keydown", (e) => {
+  const open = menus.find((m) => m.open);
+  if (e.key === "Escape" && open) {
+    open.open = false;
+    open.querySelector("summary").focus();
+  }
+});
+
+// ---- light or dark: the system's, until the reader picks one here (kept in this browser)
+const THEME = "doculib.theme", systemDark = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => (document.documentElement.dataset.theme
+  || (systemDark.matches ? "dark" : "light")) === "dark";
+function showTheme() {
+  $("theme").setAttribute("aria-pressed", String(isDark()));
+  $("theme").querySelector("use").setAttribute("href", isDark() ? "#i-moon" : "#i-sun");
+}
+$("theme").addEventListener("click", () => {
+  const theme = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(THEME, theme);
+  showTheme();
+});
+systemDark.addEventListener("change", showTheme);
+showTheme();
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();
