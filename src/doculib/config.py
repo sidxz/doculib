@@ -36,12 +36,16 @@ def check_viewer(v: str) -> str:
     return v
 
 
-def provider(model: str) -> Literal["anthropic", "openai"]:
+def provider(model: str) -> Route:
+    """The maker's route: Anthropic's or OpenAI's by the name, else OpenRouter's for a model only
+    OpenRouter serves."""
     if model.startswith("claude-"):
         return "anthropic"
     if model.startswith("gpt-"):
         return "openai"
-    raise ValueError(f"no provider runs {model}: a model name starts with claude- or gpt-")
+    if model in OPENROUTER_IDS:
+        return "openrouter"
+    raise ValueError(f"no provider runs {model}: it is not a claude-, gpt- or OpenRouter model")
 
 
 # each step's model when the settings name none
@@ -61,6 +65,12 @@ EFFORT = {
     "gpt-6.1-terra": "medium",
     "gpt-6.2-sol": "medium",
     "gpt-6.2-astra": "medium",
+    "gemini-4-argon": "medium",
+    "gemini-4-neon": "medium",
+    "ergo-1.0": "medium",
+    "gemini-4-hydrogen": "medium",
+    "mistral-large-4-0": "medium",
+    "command-a-plus": "medium",
 }
 PRICE = {
     "claude-opus-5-5": (4.0, 20.0),
@@ -71,16 +81,30 @@ PRICE = {
     "gpt-6.1-terra": (1.0, 5.0),
     "gpt-6.2-sol": (2.0, 10.0),
     "gpt-6.2-astra": (8.0, 40.0),
+    "gemini-4-argon": (4.0, 20.0),
+    "gemini-4-neon": (3.0, 15.0),
+    "ergo-1.0": (1.0, 3.0),
+    "gemini-4-hydrogen": (1.5, 7.5),
+    "mistral-large-4-0": (0.7, 2.1),
+    "command-a-plus": (0.3, 1.5),
 }  # $/1M in, out, under 272K input
 # ponytail: OpenAI's 2025 list price for a web search call, and Anthropic's ($10 per 1,000); the
 # pages it reads are billed as input tokens. Check it against the invoice if the cost matters.
 WEB_SEARCH_USD = 0.01
 # the models each step may use, in the order the page lists them
 _EVERY_STEP = ("claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna")
+_OPENROUTER_ONLY = (
+    "gemini-4-argon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "ergo-1.0",
+    "mistral-large-4-0",
+    "command-a-plus",
+)
 STEP_MODELS = {
-    "claim": _EVERY_STEP,
-    "judge": (*_EVERY_STEP, "gpt-6.2-sol", "gpt-6.1-terra"),
-    "summary": (*_EVERY_STEP, "gpt-6.2-astra", "gpt-6.2-sol"),
+    "claim": (*_EVERY_STEP, *_OPENROUTER_ONLY),
+    "judge": (*_EVERY_STEP, "gpt-6.2-sol", "gpt-6.1-terra", "command-a-plus"),
+    "summary": (*_EVERY_STEP, "gpt-6.2-astra", "gpt-6.2-sol", *_OPENROUTER_ONLY),
     # each probed with its provider's web search and a json_schema, 2026-12-06
     "review": (
         "gpt-6.2-sol",
@@ -99,7 +123,16 @@ OPENROUTER_IDS = {
     "gpt-6.1-terra": "openai/gpt-6.1-terra",
     "gpt-6.2-sol": "openai/gpt-6.2-sol",
     "gpt-6.2-astra": "openai/gpt-6.2-astra",
+    "gemini-4-argon": "google/gemini-4-argon",
+    "gemini-4-neon": "google/gemini-4-neon",
+    "ergo-1.0": "amazon/ergo-1.0",
+    "gemini-4-hydrogen": "google/gemini-4-hydrogen",
+    "mistral-large-4-0": "mistralai/mistral-large-4-0",
+    "command-a-plus": "cohere/command-a-plus",
 }
+# the hosts OpenRouter may send a model to, where its maker is not the only one: Ergo is open
+# weights, and its other hosts run a 4-bit copy, some on pooled GPUs of unknown owners
+OPENROUTER_HOSTS = {"ergo-1.0": ["amazon-bedrock"]}
 OPENROUTER_GAPS: set[tuple[str, str]] = set()  # (model, step) pairs OpenRouter does not serve
 
 

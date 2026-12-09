@@ -83,3 +83,7 @@ def test_models_lists_what_each_route_serves_for_each_step(claims_app):
     assert r["anthropic"]["judge"] == ["claude-opus-5-5", "claude-haiku-5-5"]
     assert "gpt-6-luna" in r["openrouter"]["judge"] and "gpt-6-luna" in r["openai"]["judge"]
     assert not any(m.startswith("gpt-") for m in r["anthropic"]["review"])
+    assert "ergo-1.0" in r["openrouter"]["claim"] and "ergo-1.0" in r["openrouter"]["summary"]
+    assert "gemini-4-argon" not in r["openai"]["summary"] + r["anthropic"]["summary"]
+    assert "command-a-plus" in r["openrouter"]["judge"]
+    assert "command-a-plus" not in r["openai"]["judge"]

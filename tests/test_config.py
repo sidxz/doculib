@@ -71,6 +71,7 @@ def test_mongo_is_the_compose_projects_with_the_password_quoted():
 def test_provider_is_chosen_by_name():
     assert provider("claude-opus-5-5") == "anthropic"
     assert provider("gpt-6-luna") == "openai"
+    assert provider("gemini-4-argon") == provider("ergo-1.0") == "openrouter"
     with pytest.raises(ValueError, match="gemini-3"):
         provider("gemini-3")
 

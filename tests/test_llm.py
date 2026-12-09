@@ -332,6 +332,30 @@ def test_a_gpt_model_on_openrouter_uses_the_responses_api_at_openrouters_v1():
     assert fake.seen[0]["model"] == "openai/gpt-6-luna" and info["served_by"] == LUNA
 
 
+@pytest.mark.parametrize(
+    ("model", "theirs", "extra"),
+    [
+        ("gemini-4-argon", "google/gemini-4-argon", None),  # Google is its only host
+        ("ergo-1.0", "amazon/ergo-1.0", {"provider": {"only": ["amazon-bedrock"]}}),
+    ],
+)
+def test_a_model_only_openrouter_serves_goes_by_its_responses_api_to_its_makers_hosts(
+    model, theirs, extra
+):
+    made = []
+    reply = response(text("{}"))
+    reply.model = theirs + "-20261201"
+    fake = openai_answering(reply)
+    call = make_call(
+        "openrouter", "ok", anthropic=never, openai=lambda b, k: made.append((b, k)) or fake
+    )
+    _, info = call(params(model, "SYS", "USER", schema_of(Claim)))
+    assert made == [("https://openrouter.ai/api/v1", "ok")]
+    assert fake.seen[0]["model"] == theirs and info["served_by"] == model
+    assert fake.seen[0].get("extra_body") == extra
+    assert fake.seen[0]["text"]["format"]["strict"] is True
+
+
 def test_the_maker_route_keeps_todays_request_and_the_opus_fallback():
     seen, made = [], []
     client = claude_client(claude_reply(), seen)
@@ -421,6 +445,7 @@ def test_a_claude_stream_through_openrouter_is_plain_mapped_back_and_not_kept_on
         ({"anthropic": "a", "openrouter": "o"}, None, "claude-opus-5-5", "claim", "anthropic"),
         ({"openrouter": "o"}, None, "gpt-6-luna", "judge", "openrouter"),
         ({"openai": "x", "openrouter": "o"}, "openrouter", "gpt-6-luna", "judge", "openrouter"),
+        ({"anthropic": "a", "openrouter": "o"}, None, "gemini-4-argon", "summary", "openrouter"),
     ],
 )
 def test_route_for_picks_the_asked_route_else_the_maker_else_openrouter(
@@ -436,3 +461,9 @@ def test_route_for_refuses_a_route_without_its_key_and_a_route_that_does_not_ser
         route_for("gpt-6-luna", "judge", {"anthropic": "a"}, "anthropic")
     with pytest.raises(NoKey):
         route_for("gpt-6-luna", "judge", {"anthropic": "a"}, None)
+    with pytest.raises(NoKey, match="OpenRouter"):
+        route_for("ergo-1.0", "claim", {"anthropic": "a", "openai": "x"}, None)
+    with pytest.raises(ValueError):
+        route_for("gemini-4-neon", "claim", {"openai": "x"}, "openai")
+    with pytest.raises(ValueError):  # the claim and the summary only
+        route_for("gemini-4-argon", "judge", {"openrouter": "o"}, "openrouter")

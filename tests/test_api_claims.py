@@ -168,10 +168,27 @@ def test_the_models_a_page_may_choose_are_listed(claims_app):
         "gpt-6.1-terra",
         "gpt-6.2-sol",
         "gpt-6.2-astra",
+        "gemini-4-argon",
+        "gemini-4-neon",
+        "ergo-1.0",
+        "gemini-4-hydrogen",
+        "mistral-large-4-0",
+        "command-a-plus",
     }
-    assert r["steps"]["judge"][-2:] == ["gpt-6.2-sol", "gpt-6.1-terra"]
-    assert r["steps"]["summary"][-2:] == ["gpt-6.2-astra", "gpt-6.2-sol"]
+    assert r["steps"]["judge"][-3:] == ["gpt-6.2-sol", "gpt-6.1-terra", "command-a-plus"]
+    only_openrouter = [
+        "gemini-4-argon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "ergo-1.0",
+        "mistral-large-4-0",
+        "command-a-plus",
+    ]
+    assert r["steps"]["summary"][-8:] == ["gpt-6.2-astra", "gpt-6.2-sol", *only_openrouter]
+    assert r["steps"]["claim"][-6:] == only_openrouter
     assert "gpt-6.2-astra" not in r["steps"]["judge"] + r["steps"]["claim"]
+    assert set(only_openrouter) & set(r["steps"]["judge"]) == {"command-a-plus"}
+    assert not set(only_openrouter) & set(r["steps"]["review"])
     assert {"id": "gpt-6-luna", "usd_per_million": {"input": 0.10, "output": 0.50}} in r["models"]
     assert r["defaults"] == {
         "claim": "claude-opus-5-5",

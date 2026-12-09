@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from doculib.config import (
     EFFORT,
+    OPENROUTER_HOSTS,
     OPENROUTER_IDS,
     PRICE,
     ROUTE_NAMES,
@@ -226,6 +227,8 @@ def openai_request(p: dict[str, Any]) -> dict[str, Any]:
     }  # never read back: the claims stay off OpenAI's stored responses
     if tools := p.get("tools"):  # OpenAI's own tools (web_search); no Claude step sends any
         r["tools"] = tools
+    if hosts := p.get("provider"):  # OpenRouter's: the hosts it may send the request to
+        r["extra_body"] = {"provider": hosts}
     if fmt := p["output_config"].get("format"):
         r["text"] = {
             "format": {
@@ -379,10 +382,14 @@ def _bound(
             return built[name]
 
     def send(p: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        name = provider(p["model"])
+        maker = provider(p["model"])
+        name = "anthropic" if maker == "anthropic" else "openai"  # the API it is asked through
         if route == "openrouter":
-            return name, p | {"model": OPENROUTER_IDS[p["model"]]}
-        if route != name:
+            q = p | {"model": OPENROUTER_IDS[p["model"]]}
+            if hosts := OPENROUTER_HOSTS.get(p["model"]):
+                q["provider"] = {"only": hosts}
+            return name, q
+        if route != maker:
             raise ValueError(f"{ROUTE_NAMES[route]} does not serve {p['model']}")
         return name, p
 
