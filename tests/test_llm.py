@@ -16,6 +16,7 @@ from doculib.llm import (
     call_openai,
     cost,
     make_call,
+    make_stream_call,
     openai_request,
     params,
     read_response,
@@ -267,12 +268,16 @@ def claude_reply(model="claude-opus-5-5", stop="end_turn"):
     )
 
 
-def claude_client(reply, seen):
+def claude_client(reply, seen, plain_only=False):
     def create(**kw):
         seen.append(kw)
         return reply
 
-    return NS(beta=NS(messages=NS(create=create)), messages=NS(create=create))
+    def beta_used(**kw):
+        raise AssertionError("the beta endpoint was used")
+
+    beta = NS(messages=NS(create=beta_used, stream=beta_used) if plain_only else NS(create=create))
+    return NS(beta=beta, messages=NS(create=create))
 
 
 def test_the_router_never_builds_the_other_client():
@@ -299,7 +304,9 @@ def test_the_openrouter_route_sends_only_the_persons_key_even_with_a_model_key_i
 
 def test_a_claude_model_on_openrouter_is_asked_by_its_openrouter_id_without_the_fallback():
     seen, made = [], []
-    client = claude_client(claude_reply("anthropic/claude-opus-5.5-20261101"), seen)
+    client = claude_client(
+        claude_reply("anthropic/claude-opus-5.5-20261101"), seen, plain_only=True
+    )
     call = make_call(
         "openrouter", "ok", anthropic=lambda b, k: made.append((b, k)) or client, openai=never
     )
@@ -355,8 +362,39 @@ def test_a_failing_call_never_puts_the_key_in_the_log_or_the_error(caplog):
     call = make_call("openai", key, openai=lambda b, k: fake)
     with pytest.raises(ModelError) as e:
         call(params(LUNA, "SYS", "USER", schema_of(Verdict)))
+    assert "AuthenticationError" in caplog.text  # it was logged, and without the key
     assert key not in str(e.value) and key not in caplog.text
     assert "AuthenticationError" in str(e.value) and "401" in str(e.value)
+
+
+def test_a_claude_stream_through_openrouter_is_plain_mapped_back_and_not_kept_on_refusal():
+    seen = []
+
+    class Stream:
+        text_stream = iter(["He", "llo"])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get_final_message(self):
+            return claude_reply("anthropic/claude-opus-5.5-20261101", stop="refusal")
+
+    def stream(**kw):
+        seen.append(kw)
+        return Stream()
+
+    def beta_used(**kw):
+        raise AssertionError("the beta endpoint was used")
+
+    client = NS(beta=NS(messages=NS(stream=beta_used)), messages=NS(stream=stream))
+    call = make_stream_call("openrouter", "k", anthropic=lambda b, k: client, openai=never)
+    out = list(call(params("claude-opus-5-5", "SYS", "USER", schema_of(Verdict))))
+    assert out[:2] == ["He", "llo"]
+    assert seen[0]["model"] == "anthropic/claude-opus-5.5" and "betas" not in seen[0]
+    assert out[-1]["served_by"] == "claude-opus-5-5" and out[-1]["keep_refusal"] is False
 
 
 @pytest.mark.parametrize(
