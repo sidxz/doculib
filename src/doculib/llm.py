@@ -51,11 +51,15 @@ class ModelError(Exception):
         self.status_code = status_code
 
 
-KEY_FAILS = (401, 402, 403)  # the provider refused the person's key, or found no credit on it
+def key_failed(route: Route, status: int) -> bool:
+    """Whether `status` from `route` says the person's key failed: 401 or 402 (no credit) from
+    any, 403 from Anthropic or OpenAI. OpenRouter's 403 is its moderation flagging the input,
+    which fails that call alone."""
+    return status in (401, 402) or (status == 403 and route != "openrouter")
 
 
 class KeyRefused(ModelError):
-    """The person's own key failed (KEY_FAILS): the ask stops instead of failing open. The message
+    """The person's own key failed (key_failed): the ask stops instead of failing open. The message
     names the provider and the status, never the key."""
 
     def __init__(self, route: Route, status: int):
@@ -70,7 +74,8 @@ class KeyRefused(ModelError):
 
 def _own_key(route: Route, e: Exception) -> None:
     """Raise KeyRefused when `e` is the provider refusing the person's key or its credit."""
-    if (status := getattr(e, "status_code", None)) in KEY_FAILS:
+    status = getattr(e, "status_code", None)
+    if isinstance(status, int) and key_failed(route, status):
         raise KeyRefused(route, status) from e
 
 

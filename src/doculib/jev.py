@@ -12,7 +12,7 @@ from doculib.claims import Claim, Entity, claim_sha
 from doculib.config import JEV_MODEL, JEV_URL, JEV_WORKERS, NEIGHBOUR
 from doculib.db import Db
 from doculib.decisions import Key, get, put_many, record, sha
-from doculib.llm import KEY_FAILS, KeyRefused
+from doculib.llm import KeyRefused, key_failed
 from doculib.retrieve import Candidate
 
 YNS = {
@@ -221,8 +221,10 @@ def jev_all(
                 body = {"model": JEV_MODEL, "state": state_text(claim, c), "questions": QUESTIONS}
                 raw = post_json(http, JEV_URL, body, headers, tries)
             except Exception as e:  # noqa: BLE001 - fail open: keep the passage, whatever broke;
-                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in KEY_FAILS:
-                    refused.append(e.response.status_code)  # but a failed key stops the ask
+                # but a failed key stops the ask; Jev is OpenRouter, whose 403 is moderation
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+                if key_failed("openrouter", status):
+                    refused.append(status)
                 return c, None, None, None  # no reply, so no usage to record
             latency = time.perf_counter() - t0
             try:
