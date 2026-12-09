@@ -1863,7 +1863,7 @@ async function loadModels() {
       const step = box.dataset.step, was = saved[step], routeBox = $(`${step}-route`);
       // {route, model}; a model saved alone, before routes, goes by the first route serving it
       const pair = typeof was === "string"
-        ? { route: keys.find((r) => routes[r][step].includes(was.split("@")[0])), model: was }
+        ? { route: keys.find((r) => routes[r]?.[step]?.includes(was.split("@")[0])), model: was }
         : was || {};
       routeBox.replaceChildren(...keys.map((r) => el("option", { value: r }, ROUTE_NAMES[r])));
       routeBox.value = keys.includes(pair.route) ? pair.route : keys[0] || "";  // else the first
@@ -1972,6 +1972,7 @@ $("signout").addEventListener("click", async () => {
 const keyErrors = {};  // route -> why its last key was refused, beside its row
 form.closest("main").hidden = onSettings;
 $("providers").hidden = !onSettings;
+if (onSettings) $("providers").querySelector("h1").after(errorLine);  // a failed sign-in shows here
 if (onSettings) $("signin").search = "?next=/settings";
 
 function renderProviders() {

@@ -415,3 +415,9 @@ def test_without_a_key_the_page_points_at_settings():
     account = account[: account.index("</details>")]
     assert account.index('href="/settings">Settings</a>') < account.index('id="signout"')
     assert "goButton.disabled = running || !savedRoutes().length;" in html
+
+
+def test_a_failed_sign_in_shows_on_the_settings_page_too():
+    html = PAGE.read_text(encoding="utf-8")  # its main, and the error line in it, are hidden there
+    move = 'if (onSettings) $("providers").querySelector("h1").after(errorLine);'
+    assert html.index(move) < html.index('if (landing.get("signin") === "failed")')
