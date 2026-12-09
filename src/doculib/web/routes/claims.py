@@ -1,22 +1,24 @@
 """POST /claims/support/stream and /claims/summarize, served by every site; POST /claims/support,
 the same answer in one body, which only openapi.contract() serves. Each run is recorded in runs,
-with its summaries."""
+with its summaries, and GET /runs and /runs/{run_id} give the viewer's own back."""
 
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 
 from doculib import runs
 from doculib.config import SUMMARY_EFFORT, Route
 from doculib.db import Db
+from doculib.folders import read_lines
 from doculib.judge import judge, judge_events
 from doculib.llm import paid_by, paid_by_stream
 from doculib.settings import Settings
 from doculib.summary import SummaryRequest, from_run, summarize
-from doculib.web.answers import SupportRequest, kept, support_body
+from doculib.web.answers import LISTS, SupportRequest, kept, support_body
 from doculib.web.deps import (
     Calls,
     CallsDep,
@@ -32,7 +34,7 @@ from doculib.web.deps import (
     route_of,
 )
 from doculib.web.errors import FAILURES, error_of, failure
-from doculib.web.schemas import SupportAnswer, ndjson
+from doculib.web.schemas import PastRun, PastRuns, SupportAnswer, ndjson
 from doculib.web.streams import summary_lines, support_lines
 
 router = APIRouter()
@@ -216,3 +218,45 @@ def own_run(db: Db, req: SummaryRequest, viewer: str, root: Path) -> SummaryRequ
         return from_run(req, run, root)
     except ValueError as e:  # nothing was asked of the model
         raise HTTPException(422, str(e)) from e
+
+
+@router.get("/runs", response_model=PastRuns)
+def past_runs(viewer: Viewer, db: DbDep) -> dict[str, Any]:
+    """The viewer's last 50 answered claims, newest first."""
+    found = (
+        db.runs.find({"viewer": viewer, "status": "done"}, {"request.claim": 1, "started_at": 1})
+        .sort("started_at", -1)
+        .limit(50)
+    )
+    return {
+        "runs": [
+            {"id": r["_id"], "claim": r["request"]["claim"], "at": r["started_at"]} for r in found
+        ]
+    }
+
+
+@router.get("/runs/{run_id}", response_model=PastRun, response_model_exclude_unset=True)
+def past_run(
+    run_id: Annotated[str, PathParam(pattern=runs.RUN_ID)], viewer: Viewer, db: DbDep, root: RootDep
+) -> dict[str, Any]:
+    """The viewer's own answered run as the page shows it again; nothing is asked anew."""
+    run = db.runs.find_one({"_id": run_id, "viewer": viewer, "status": "done"})
+    if run is None:
+        raise HTTPException(404, "no such answer")
+    response = run["response"]
+    for item in (i for k in LISTS for i in response[k]):
+        pid, span = item["passage_id"].rsplit(":", 1)
+        first, last = map(int, span.split("-"))
+        try:
+            item["context"] = read_lines(pid, first, last, root)
+        except OSError:  # an upload removed since: the evidence sentences still show
+            item["context"] = None
+
+    def last_answer(xs: list[dict[str, Any]]) -> dict[str, Any] | None:
+        return next((x for x in reversed(xs) if x.get("outcome") == "answer"), None)
+
+    return {
+        "response": response,
+        "summary": last_answer(run["summaries"]),
+        "review": last_answer(run["reviews"]),
+    }

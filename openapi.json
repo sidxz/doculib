@@ -403,6 +403,106 @@
         }
       }
     },
+    "/v1/runs": {
+      "get": {
+        "summary": "Past Runs",
+        "description": "The viewer's last 50 answered claims, newest first.",
+        "operationId": "past_runs_v1_runs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastRuns"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runs/{run_id}": {
+      "get": {
+        "summary": "Past Run",
+        "description": "The viewer's own answered run as the page shows it again; nothing is asked anew.",
+        "operationId": "past_run_v1_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastRun"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Failed; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/claims/review": {
       "post": {
         "summary": "Review Endpoint",
@@ -2668,6 +2768,226 @@
         ],
         "title": "Passage"
       },
+      "PastReview": {
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "Agree",
+              "Caution",
+              "Disagree"
+            ],
+            "title": "Verdict"
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "Yes",
+              "Probably Yes",
+              "No",
+              "Probably No",
+              "Insufficient Data"
+            ],
+            "title": "Answer"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "searches": {
+            "type": "integer",
+            "title": "Searches"
+          },
+          "cost_usd": {
+            "type": "number",
+            "title": "Cost Usd"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verdict",
+          "answer",
+          "reason",
+          "model",
+          "searches",
+          "cost_usd",
+          "cached"
+        ],
+        "title": "PastReview"
+      },
+      "PastRun": {
+        "properties": {
+          "response": {
+            "$ref": "#/components/schemas/SupportAnswer"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PastSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PastReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "response",
+          "summary",
+          "review"
+        ],
+        "title": "PastRun"
+      },
+      "PastRunEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "claim": {
+            "type": "string",
+            "title": "Claim"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "claim",
+          "at"
+        ],
+        "title": "PastRunEntry"
+      },
+      "PastRuns": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/PastRunEntry"
+            },
+            "type": "array",
+            "title": "Runs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "title": "PastRuns"
+      },
+      "PastSummary": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SummarySource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "cost_usd": {
+            "type": "number",
+            "title": "Cost Usd"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "text",
+          "sources",
+          "model",
+          "cost_usd",
+          "cached"
+        ],
+        "title": "PastSummary"
+      },
       "PdfAdded": {
         "properties": {
           "outcome": {
@@ -3654,6 +3974,29 @@
           "sources"
         ],
         "title": "SummaryRequest"
+      },
+      "SummarySource": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "side": {
+            "type": "string",
+            "title": "Side"
+          },
+          "passage_id": {
+            "type": "string",
+            "title": "Passage Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n",
+          "side",
+          "passage_id"
+        ],
+        "title": "SummarySource"
       },
       "SupportAnswer": {
         "properties": {

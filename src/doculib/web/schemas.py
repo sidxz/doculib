@@ -215,6 +215,46 @@ class ReviewAnswer(BaseModel):
     created_at: str | None = None  # only when it came from the cache
 
 
+# --- past runs ---
+
+
+class PastRunEntry(BaseModel):
+    id: str
+    claim: str
+    at: str  # when it was asked, UTC
+
+
+class PastRuns(BaseModel):
+    runs: list[PastRunEntry]  # newest first
+
+
+class SummarySource(BaseModel):
+    n: int
+    side: str
+    passage_id: str
+
+
+class PastSummary(BaseModel):
+    label: str | None
+    text: str
+    sources: list[SummarySource]
+    model: str
+    cost_usd: float
+    cached: bool
+    created_at: str | None = None  # only when it came from the cache
+    latency_ms: int | None = None
+
+
+class PastReview(ReviewAnswer):
+    latency_ms: int | None = None
+
+
+class PastRun(BaseModel):
+    response: SupportAnswer  # each passage's lines read back as context, where its paper remains
+    summary: PastSummary | None  # the last that came back
+    review: PastReview | None
+
+
 # --- PDFs ---
 
 

@@ -1,7 +1,7 @@
 """One record per run of the evidence API, for analysing how it performs: what was asked, the
 typed claim, every passage retrieved, the answer, and each summary and cross validation asked for
-it. Written as the run goes, so a run that fails or whose reader leaves is kept too. Nobody can
-open a past run from the page (until there are logins)."""
+it. Written as the run goes, so a run that fails or whose reader leaves is kept too. Its viewer
+opens an answered one again from the page's History (GET /v1/runs)."""
 
 import uuid
 from datetime import UTC, datetime

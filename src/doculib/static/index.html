@@ -98,13 +98,19 @@ button, select, textarea { font: inherit; color: inherit; }
   background: color-mix(in srgb, var(--focus) 14%, var(--surface));
 }
 #who-name { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#account .panel { width: 16rem; padding: .4rem; }
+#account .panel { width: min(22rem, calc(100vw - 2rem)); padding: .4rem; }
 #account hr { border: 0; border-top: 1px solid var(--rule); margin: .35rem 0; }
 #who, #account-settings, #signout {
   display: flex; align-items: center; gap: .5rem; width: 100%; padding: .45rem .5rem;
   border: 0; border-radius: 6px; background: none; text-decoration: none; cursor: pointer;
 }
 #who:hover, #account-settings:hover, #signout:hover { background: var(--chip); }
+#past-runs { max-height: 18rem; overflow: auto; }
+#past-runs h2 { margin: .2rem .5rem .3rem; font: 600 .75rem var(--sans); color: var(--soft); }
+#past-runs a { display: block; padding: .35rem .5rem; border-radius: 6px; text-decoration: none; }
+#past-runs span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#past-runs a:hover { background: var(--chip); }
+#past-runs small { display: block; color: var(--soft); }
 .orcid-icon { width: 1.05rem; height: 1.05rem; flex: none; }
 /* a phone: the mark alone, and the usage's dollars without their period, so the bar fits */
 @media (max-width: 40rem) { #who-name, .wordmark, .usage .period { display: none; } }
@@ -585,6 +591,9 @@ mark {
         <a id="who" target="_blank" rel="noopener"><svg class="orcid-icon"
           aria-hidden="true"><use href="#orcid-id"/></svg><span id="who-id"></span></a>
         <hr>
+        <nav id="past-runs" aria-labelledby="past-runs-head" hidden><h2 id="past-runs-head">History</h2>
+          <div id="past-runs-list"></div></nav>
+        <hr id="past-runs-rule" hidden>
         <a id="account-settings" href="/settings">Settings</a>
         <button type="button" id="signout">Sign out</button>
       </div>
@@ -1750,6 +1759,55 @@ async function summarize() {
   if (finished && summaryText && $("cross-validate").checked) reviewAnswer();
 }
 
+// ---- a past answer of the viewer's (?run=), with the summary and review it got; nothing is paid
+
+async function openRun(id) {
+  form.closest("main").classList.remove("landing");
+  try {
+    const response = await fetch(`/v1/runs/${encodeURIComponent(id)}`);
+    if (!response.ok) return showError(await replyDetail(response));
+    const run = await response.json(), s = run.summary, r = run.review;
+    claimBox.value = run.response.claim;
+    ON_EVENT.run({ id });
+    ON_EVENT.done({ response: run.response });
+    if (s) {
+      numbered = [];  // the numbers the summary cites, as it was asked
+      for (const { n, side, passage_id } of s.sources) {
+        const item = lists[side]?.find((i) => i.passage_id === passage_id);
+        if (item) numbered[n - 1] = { side, item: Object.assign(item, { n }) };
+      }
+      summaryText = s.text;
+      summaryLabel = s.label;
+      summaryNote = { text: summaryCost(s), bad: false };
+      summaryRuns = [{ model: s.model, asked: s.model, usd: s.cost_usd, cached: s.cached,
+        ms: s.latency_ms || 0 }];
+    }
+    if (r) {
+      review = r;
+      reviewRuns = [{ model: r.model, asked: r.model, usd: r.cost_usd, cached: r.cached,
+        ms: r.latency_ms || 0 }];
+    }
+  } catch (e) {
+    console.error(e);
+    showError(SHOW_FAILED);
+  }
+  render();
+}
+
+async function loadPastRuns() {  // each time the name's menu opens
+  try {
+    const response = await fetch("/v1/runs");
+    if (!response.ok) return;
+    const { runs } = await response.json();
+    $("past-runs-list").replaceChildren(...runs.map((x) =>
+      el("a", { href: `/?run=${encodeURIComponent(x.id)}`, title: x.claim }, el("span", {}, x.claim),
+        el("small", {}, new Date(x.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })))));
+    $("past-runs").hidden = $("past-runs-rule").hidden = !runs.length;
+  } catch (e) {
+    console.error(e);
+  }
+}
+
 // ---- LLM cross validation: a second opinion on the whole run, shown under the summary
 
 function dropReview() {
@@ -2203,7 +2261,11 @@ $("agree-card").addEventListener("submit", async (e) => {
   $("agree-go").disabled = !$("agree-box").checked;
 });
 
-loadSite().then(loadModels);
+loadSite().then(() => {
+  if (site.orcid && site.agreed && !onSettings && landing.get("run")) openRun(landing.get("run"));
+  return loadModels();
+});
+$("account").addEventListener("toggle", (e) => { if (e.target.open) loadPastRuns(); });
 
 function initials(name) {  // "Ada M. Lovelace" -> "AL", as Daikon's user menu shows a name
   const words = (name || "").split(/\s+/).filter(Boolean);
@@ -2538,10 +2600,8 @@ for (const type of ["dragover", "drop"]) {  // a PDF dropped beside the box must
   });
 }
 
-// a past run is not shown (until there are logins): a URL naming one opens a new search
 if (landing.get("signin") === "failed") showError("Sign-in with ORCID failed. Try again.");
 if (landing.get("signin") === "denied") showError("This ORCID iD is not approved for this site.");
-if (new URLSearchParams(location.search).has("run")) history.replaceState(null, "", location.pathname);
 render();
 </script>
 </body>
