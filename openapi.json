@@ -1922,6 +1922,19 @@
             "type": "object",
             "title": "Steps"
           },
+          "routes": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Routes"
+          },
           "defaults": {
             "$ref": "#/components/schemas/Defaults"
           }
@@ -1930,6 +1943,7 @@
         "required": [
           "models",
           "steps",
+          "routes",
           "defaults"
         ],
         "title": "ModelsAnswer"
@@ -2900,6 +2914,22 @@
               }
             ],
             "title": "Run Id"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "openrouter",
+                  "anthropic",
+                  "openai"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
           }
         },
         "type": "object",
@@ -3305,6 +3335,22 @@
               }
             ],
             "title": "Run Id"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "openrouter",
+                  "anthropic",
+                  "openai"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
           }
         },
         "type": "object",
@@ -3496,6 +3542,38 @@
               }
             ],
             "title": "Judge Model"
+          },
+          "claim_route": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "openrouter",
+                  "anthropic",
+                  "openai"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Route"
+          },
+          "judge_route": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "openrouter",
+                  "anthropic",
+                  "openai"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Route"
           },
           "fresh": {
             "type": "boolean",

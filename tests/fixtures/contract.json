@@ -41,6 +41,50 @@
     }
    }
   ],
+  "routes": {
+   "anthropic": {
+    "claim": [
+     "str"
+    ],
+    "judge": [
+     "str"
+    ],
+    "review": [
+     "str"
+    ],
+    "summary": [
+     "str"
+    ]
+   },
+   "openai": {
+    "claim": [
+     "str"
+    ],
+    "judge": [
+     "str"
+    ],
+    "review": [
+     "str"
+    ],
+    "summary": [
+     "str"
+    ]
+   },
+   "openrouter": {
+    "claim": [
+     "str"
+    ],
+    "judge": [
+     "str"
+    ],
+    "review": [
+     "str"
+    ],
+    "summary": [
+     "str"
+    ]
+   }
+  },
   "steps": {
    "claim": [
     "str"

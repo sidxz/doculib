@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from doculib.claims import Claim, search_query
-from doculib.config import DEFAULT_MODELS, provider
+from doculib.config import DEFAULT_MODELS, Route, provider
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.llm import Call, cost, params, schema_of
@@ -104,6 +104,7 @@ class ReviewRequest(BaseModel):
     web: bool = Field(True, exclude=True)
     fresh: bool = Field(False, exclude=True)  # skip the cache; the answer replaces the stored one
     run_id: str | None = Field(None, pattern=RUN_ID, exclude=True)  # the run this review is of
+    route: Route | None = Field(None, exclude=True)  # whose key asks it; outside the sha
 
 
 class Review(BaseModel):

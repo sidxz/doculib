@@ -23,6 +23,7 @@ from doculib.web.deps import (
     HttpDep,
     InboxDep,
     IndexerDep,
+    KeysDep,
     ReadPdfDep,
     RootDep,
     Viewer,
@@ -88,7 +89,7 @@ async def adding(
     step: Callable[[str], None] = lambda name: None,
 ) -> Callable[[], dict[str, Any]]:
     """The add, ready to run: the body read here (at most MAX_PDF_BYTES), the work for
-    one_at_a_time. `kw` is add_pdf's http, read, indexer, root and inbox."""
+    one_at_a_time. `kw` is add_pdf's http, read, indexer, root, inbox and openrouter_key."""
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -119,6 +120,7 @@ async def add_pdf_endpoint(
     pmid: PMID,
     request: Request,
     viewer: Viewer,
+    keys: KeysDep,
     db: DbDep,
     http: HttpDep,
     read: ReadPdfDep,
@@ -129,7 +131,14 @@ async def add_pdf_endpoint(
 ) -> dict[str, Any]:
     """The user's PDF of paper `pmid`, as the request body; `anyway` names the refusals the
     user ticked "Add anyway" for."""
-    kw = {"http": http, "read": read, "indexer": indexer, "root": root, "inbox": inbox}
+    kw = {
+        "http": http,
+        "read": read,
+        "indexer": indexer,
+        "root": root,
+        "inbox": inbox,
+        "openrouter_key": keys.get("openrouter"),
+    }
     return await run_in_threadpool(await adding(pmid, request, anyway, viewer, db, kw))
 
 
@@ -138,6 +147,7 @@ async def add_pdf_stream(
     pmid: PMID,
     request: Request,
     viewer: Viewer,
+    keys: KeysDep,
     db: DbDep,
     http: HttpDep,
     read: ReadPdfDep,
@@ -150,7 +160,14 @@ async def add_pdf_stream(
     then `done` with the answer, or `error` with a status and a detail. The add runs to the
     end even if the reader leaves."""
     events: queue.Queue[str | None] = queue.Queue()
-    kw = {"http": http, "read": read, "indexer": indexer, "root": root, "inbox": inbox}
+    kw = {
+        "http": http,
+        "read": read,
+        "indexer": indexer,
+        "root": root,
+        "inbox": inbox,
+        "openrouter_key": keys.get("openrouter"),
+    }
     work = await adding(
         pmid,
         request,

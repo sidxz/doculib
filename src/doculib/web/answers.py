@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from doculib.claims import search_query
-from doculib.config import DROP
+from doculib.config import DROP, Route
 from doculib.folders import read_meta
 from doculib.judge import Item, Judgement
 from doculib.settings import Settings
@@ -24,6 +24,8 @@ class SupportRequest(BaseModel):
     include_context: bool = False
     claim_model: ClaimModel | None = None  # the server's setting when absent
     judge_model: JudgeModel | None = None
+    claim_route: Route | None = None  # else the maker's key, else OpenRouter's
+    judge_route: Route | None = None
     fresh: bool = False  # skip the cache: ask every step again, store the answers in its place
     reread_flagged: bool = False  # experimental: judge each flagged passage again, whole paper
     # Jev drops a passage it finds less relevant than this; None is the server's, 0 drops nothing
@@ -42,10 +44,15 @@ class SupportRequest(BaseModel):
             "drop": drop,
         }
 
-    def as_run(self, s: Settings) -> dict[str, Any]:
-        """The request as its run's record keeps it, the server's models filled in."""
+    def as_run(self, s: Settings, routes: dict[str, Route] | None = None) -> dict[str, Any]:
+        """The request as its run's record keeps it, the server's models and the routes used
+        filled in."""
         m = self.models(s)
-        return self.model_dump() | {"claim_model": m["claim_model"], "judge_model": m["model"]}
+        return (
+            self.model_dump()
+            | {"claim_model": m["claim_model"], "judge_model": m["model"]}
+            | {f"{stage}_route": r for stage, r in (routes or {}).items()}
+        )
 
 
 def evidence(item: Item, include_context: bool, root: Path) -> dict[str, Any]:

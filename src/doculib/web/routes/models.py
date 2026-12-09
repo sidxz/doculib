@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from doculib.config import DROP, EFFORT, PRICE, STEP_MODELS
+from doculib.config import DROP, EFFORT, PRICE, ROUTES, STEP_MODELS, served_on
 from doculib.web.deps import SettingsDep
 from doculib.web.schemas import ModelsAnswer
 
@@ -20,6 +20,7 @@ def models_endpoint(settings: SettingsDep) -> dict[str, Any]:
             for m in EFFORT
         ],
         "steps": STEP_MODELS,
+        "routes": {r: {step: list(served_on(r, step)) for step in STEP_MODELS} for r in ROUTES},
         "defaults": {
             "claim": settings.claim_model,
             "judge": settings.judge_model,

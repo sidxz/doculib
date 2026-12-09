@@ -10,21 +10,25 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from doculib import runs
-from doculib.config import SUMMARY_EFFORT
+from doculib.config import SUMMARY_EFFORT, Route
 from doculib.db import Db
 from doculib.judge import judge, judge_events
+from doculib.settings import Settings
 from doculib.summary import SummaryRequest, from_run, summarize
 from doculib.web.answers import SupportRequest, kept, support_body
 from doculib.web.deps import (
-    CallDep,
+    Calls,
+    CallsDep,
     DbDep,
     HttpDep,
+    KeysDep,
     RootDep,
     SearchDep,
     SettingsDep,
     SiteDep,
-    StreamCallDep,
+    StreamCallsDep,
     Viewer,
+    route_of,
 )
 from doculib.web.errors import FAILURES, error_of, failure
 from doculib.web.schemas import SupportAnswer, ndjson
@@ -32,6 +36,23 @@ from doculib.web.streams import summary_lines, support_lines
 
 router = APIRouter()
 direct = APIRouter()
+
+
+def support_routes(
+    req: SupportRequest, settings: Settings, keys: dict[Route, str], calls: Calls
+) -> tuple[dict[str, Route], dict[str, Any]]:
+    """(the route of each stage, judge's keyword arguments for its calls) on the viewer's own
+    keys; 409 or 422 before anything is recorded."""
+    m = req.models(settings)
+    routes = {
+        "claim": route_of(m["claim_model"], "claim", keys, req.claim_route),
+        "judge": route_of(m["model"], "judge", keys, req.judge_route),
+    }
+    return routes, {
+        "claim_call": calls(routes["claim"], keys[routes["claim"]]),
+        "call": calls(routes["judge"], keys[routes["judge"]]),
+        "openrouter_key": keys.get("openrouter"),
+    }
 
 
 @direct.post("/claims/support", response_model=SupportAnswer, response_model_exclude_unset=True)
@@ -42,10 +63,12 @@ def support_endpoint(
     db: DbDep,
     root: RootDep,
     search_fn: SearchDep,
-    call: CallDep,
+    calls: CallsDep,
+    keys: KeysDep,
     http: HttpDep,
 ) -> dict[str, Any]:
-    run_id = runs.start(db, viewer, req.as_run(settings), streamed=False)
+    routes, kw = support_routes(req, settings, keys, calls)
+    run_id = runs.start(db, viewer, req.as_run(settings, routes), streamed=False)
     try:
         j = judge(
             req.claim,
@@ -55,10 +78,10 @@ def support_endpoint(
             search_fn=search_fn,
             db=db,
             root=root,
-            call=call,
             http=http,
             reference_run=settings.experiment / "run.json",
             **req.models(settings),
+            **kw,
         )
     except Exception as e:
         status, detail = failure(e) if isinstance(e, FAILURES) else (500, "internal error")
@@ -79,10 +102,12 @@ def support_stream(
     db: DbDep,
     root: RootDep,
     search_fn: SearchDep,
-    call: CallDep,
+    calls: CallsDep,
+    keys: KeysDep,
     http: HttpDep,
 ) -> StreamingResponse:
-    run_id = runs.start(db, viewer, req.as_run(settings), streamed=True)
+    routes, kw = support_routes(req, settings, keys, calls)
+    run_id = runs.start(db, viewer, req.as_run(settings, routes), streamed=True)
     events = judge_events(
         req.claim,
         req.edition,
@@ -91,10 +116,10 @@ def support_stream(
         search_fn=search_fn,
         db=db,
         root=root,
-        call=call,
         http=http,
         reference_run=settings.experiment / "run.json",
         **req.models(settings),
+        **kw,
     )
     return StreamingResponse(
         support_lines(events, req, root, settings, run_id, partial(runs.finish, db, run_id)),
@@ -126,15 +151,19 @@ def summarize_endpoint(
     site: SiteDep,
     db: DbDep,
     root: RootDep,
-    stream_call: StreamCallDep,
+    stream_calls: StreamCallsDep,
+    keys: KeysDep,
 ) -> StreamingResponse:
     if site.signin:
         req = own_run(db, req, viewer, root)
-    req = req.model_copy(update={"model": req.model or settings.summary_model})
+    model = req.model or settings.summary_model
+    route = route_of(model, "summary", keys, req.route)
+    req = req.model_copy(update={"model": model, "route": route})
     asked = {
         "at": runs.now(),
         "request": {
             "model": req.model,
+            "route": route,
             "effort": req.effort or SUMMARY_EFFORT,
             "fresh": req.fresh,
             "found": req.found,
@@ -142,7 +171,9 @@ def summarize_endpoint(
         "sources": [{"n": s.n, "side": s.side, "passage_id": s.passage_id} for s in req.sources],
     }
     return StreamingResponse(
-        summary_lines(summarize(db, stream_call, req), partial(noted, db, req, asked)),
+        summary_lines(
+            summarize(db, stream_calls(route, keys[route]), req), partial(noted, db, req, asked)
+        ),
         media_type="application/x-ndjson",
     )
 

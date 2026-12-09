@@ -231,7 +231,7 @@ def test_a_new_pmid_is_an_upload_only(world):
     local, bob = world.app("local"), world.app("bob")
     out = put(local, 555, anyway=("not_tb",)).json()
     assert out["outcome"] == "added" and out["id"].startswith("UP555-")
-    assert out["was_abstract"] is False and out["ranking"] == {"citations": True, "design": False}
+    assert out["was_abstract"] is False and out["ranking"] == {"citations": True, "design": True}
     assert not (world.papers / "PMID555").exists() and world.db.papers.count_documents({}) == 1
     assert read_meta(out["id"], world.papers)["anyway"] == ["not_tb"]
     assert local.get("/v1/papers/555/pdf").json()["removable"] is True

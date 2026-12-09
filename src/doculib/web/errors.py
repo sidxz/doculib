@@ -4,6 +4,7 @@ from typing import Any
 
 import anthropic
 import httpx
+import openai
 import structlog
 from pymongo.errors import PyMongoError
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
@@ -17,9 +18,9 @@ INDEX_DOWN = (ResponseHandlingException, UnexpectedResponse)  # no reply, or one
 FAILURES = (
     ClaimError,
     ReferenceClaim,
-    RuntimeError,
     httpx.HTTPError,
     anthropic.APIError,
+    openai.APIError,
     ModelError,
     *INDEX_DOWN,
     PyMongoError,
@@ -51,6 +52,8 @@ def _failure(e: Exception) -> tuple[int, str]:
         return 503, "the search index is not reachable; start the doculib-qdrant container"
     if isinstance(e, PyMongoError):
         return 503, "the database is not reachable; start the doculib-mongo container"
-    if isinstance(e, RuntimeError):
-        return 503, str(e)  # llm.require: names the missing key and the file it goes in
-    return 502, f"a model service failed ({type(e).__name__}: {e}); try again"
+    if isinstance(e, ModelError):
+        return 502, f"a model service failed ({e}); try again"  # its words are ours
+    # the type and status only: an upstream body may quote what was sent, key and all
+    status = getattr(e, "status_code", None)
+    return 502, f"a model service failed ({type(e).__name__}, status {status}); try again"

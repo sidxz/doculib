@@ -30,15 +30,16 @@ from doculib.verdict import claude_iter
 from doculib.web.app import create_app
 from doculib.web.deps import (
     current_viewer,
-    get_call,
+    get_calls,
     get_db,
     get_http,
     get_inbox,
     get_indexer,
+    get_keys,
     get_read_pdf,
     get_root,
     get_search,
-    get_stream_call,
+    get_stream_calls,
 )
 from doculib.web.site import SignIn, Site
 
@@ -296,9 +297,9 @@ PROVIDERS = {
     "search_fn": get_search,
     "db": get_db,
     "root": get_root,
-    "call": get_call,
+    "call": get_calls,
     "http": get_http,
-    "stream_call": get_stream_call,
+    "stream_call": get_stream_calls,
     "indexer": get_indexer,
     "read_pdf": get_read_pdf,
     "inbox": get_inbox,
@@ -307,6 +308,11 @@ PROVIDERS = {
 
 def _given(value):
     return lambda: value
+
+
+def _made_by(value):
+    """A factory of calls (route, key -> call) that always gives `value`."""
+    return lambda: lambda route, key: value
 
 
 VIEWER = "0000-0002-1825-0097"  # a valid ORCID iD
@@ -318,15 +324,25 @@ async def _viewer() -> str:  # async, bound to the log context as the real depen
 
 
 def make_app(
-    *, settings: Settings = TEST, site: Site | None = None, signed_in: bool = True, **overrides
+    *,
+    settings: Settings = TEST,
+    site: Site | None = None,
+    signed_in: bool = True,
+    keys: dict | None = {"openrouter": "test-key"},  # noqa: B006 - never changed
+    **overrides,
 ) -> FastAPI:
-    """create_app(settings, site) with VIEWER signed in (signed_in=False: nobody is), each of
-    `overrides` (named as PROVIDERS) given in place of the real one."""
+    """create_app(settings, site) with VIEWER signed in (signed_in=False: nobody is) and `keys`
+    saved for whoever is (keys=None: the keys saved in the database), each of `overrides` (named
+    as PROVIDERS) given in place of the real one; a `call` or `stream_call` is given to every
+    route and key."""
     app = create_app(settings, site if site is not None else Site())
     if signed_in:
         app.dependency_overrides[current_viewer] = _viewer
+    if keys is not None:
+        app.dependency_overrides[get_keys] = _given(keys)
     for name, value in overrides.items():
-        app.dependency_overrides[PROVIDERS[name]] = _given(value)
+        made = name in ("call", "stream_call")
+        app.dependency_overrides[PROVIDERS[name]] = (_made_by if made else _given)(value)
     return app
 
 

@@ -427,3 +427,21 @@ def test_the_stream_reports_each_step_then_the_answer(world):
     assert stream(444, b"PK not a pdf") == [
         {"event": "error", "status": 415, "detail": "the file is not a PDF"}
     ]
+
+
+def test_an_add_passes_the_uploaders_openrouter_key_to_the_design_label(world):
+    from doculib.web.deps import get_keys
+
+    seen = []
+    http = web()
+    http.event_hooks["request"].append(
+        lambda r: seen.append(r.headers.get("authorization")) if "decisions" in str(r.url) else None
+    )
+    c = world["make"](http=http)
+    c.app.dependency_overrides[get_keys] = lambda: {"openrouter": "uploader-key", "openai": "no"}
+    assert put(c, 111).json()["ranking"]["design"] is True
+    assert seen and set(seen) == {"Bearer uploader-key"}
+    c.app.dependency_overrides[get_keys] = lambda: {"anthropic": "not-it"}
+    assert c.delete("/v1/papers/111/pdf").status_code == 200
+    seen.clear()
+    assert put(c, 111).status_code == 200 and seen == []  # no key: Jev's cache only

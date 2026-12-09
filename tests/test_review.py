@@ -129,3 +129,45 @@ def test_the_endpoint_answers_and_a_refusal_is_a_422(claims_app):
     refusing = make_call("openai", "k", openai=lambda b, k: NS(responses=NS(create=refuse)))
     r = TestClient(claims_app(call=refusing)).post("/v1/claims/review", json=REQ | {"label": None})
     assert r.status_code == 422 and "Cross validation declined" in r.json()["detail"]
+
+
+def test_a_summary_and_a_review_use_their_route_and_keep_their_cache_keys(claims_app, tiny_corpus):
+    from test_summary import INFO, FakeStream
+    from test_summary import REQ as SUMMARY_REQ
+
+    from doculib.decisions import sha
+    from doculib.summary import SummaryRequest
+    from doculib.web.deps import get_calls, get_stream_calls
+
+    _, db = tiny_corpus
+    log = []
+
+    def made(route, key):
+        log.append((route, key))
+        return openai([json.dumps(REVIEWED)])[0]
+
+    app = claims_app(keys={"openai": "x-key", "openrouter": "o-key"})
+    app.dependency_overrides[get_calls] = lambda: made
+    app.dependency_overrides[get_stream_calls] = lambda: (
+        lambda route, key: log.append((route, key)) or FakeStream("Yes\n\nSupported [1].", INFO)
+    )
+    c = TestClient(app)
+    s = c.post("/v1/claims/summarize", json=SUMMARY_REQ | {"model": "gpt-6.2-astra"})
+    assert s.status_code == 200
+    r = c.post("/v1/claims/review", json=REQ | {"model": "gpt-6.2-sol", "route": "openrouter"})
+    assert r.status_code == 200
+    assert log == [("openai", "x-key"), ("openrouter", "o-key")]
+    assert sha(SummaryRequest(**SUMMARY_REQ, route="openai").model_dump_json()) == sha(
+        SummaryRequest(**SUMMARY_REQ).model_dump_json()
+    )
+    assert sha(ReviewRequest(**REQ, route="openai").model_dump_json()) == sha(
+        ReviewRequest(**REQ).model_dump_json()
+    )
+    assert db.decisions.count_documents({}) == 2  # each stored once, keyed as before
+
+
+def test_a_review_on_a_route_with_no_key_is_a_409(claims_app):
+    r = TestClient(claims_app(keys={"openrouter": "o"})).post(
+        "/v1/claims/review", json=REQ | {"route": "openai"}
+    )
+    assert r.status_code == 409 and r.json()["detail"] == "No OpenAI key saved; add one in Settings"

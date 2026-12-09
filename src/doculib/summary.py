@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
-from doculib.config import DEFAULT_MODELS, SUMMARY_EFFORT, runnable
+from doculib.config import DEFAULT_MODELS, SUMMARY_EFFORT, Route, runnable
 from doculib.db import Db
 from doculib.decisions import Key, get, put, record, sha
 from doculib.folders import read_lines
@@ -109,6 +109,7 @@ class SummaryRequest(BaseModel):
     fresh: bool = Field(False, exclude=True)  # skip the cache; the answer replaces the stored one
     found: dict[Side, int] | None = None  # passages found on each side, of which `sources` are some
     run_id: str | None = Field(None, pattern=RUN_ID, exclude=True)  # the run this summary is of
+    route: Route | None = Field(None, exclude=True)  # whose key writes it; outside the sha
 
     @field_validator("claim", mode="before")
     @classmethod

@@ -1,7 +1,7 @@
 """What the routes are given: the app's settings and site, who is asking, and the clients, each
 built once per app on first use. A test replaces any of them through app.dependency_overrides."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -14,13 +14,22 @@ from doculib import inbox as pdf_inbox
 from doculib import keys as saved_keys
 from doculib.config import Route
 from doculib.db import Db, connect
-from doculib.llm import Call, StreamCall, make_call, make_stream_call
+from doculib.llm import (
+    Call,
+    NoKey,
+    StreamCall,
+    make_call,
+    make_stream_call,
+    route_for,
+)
 from doculib.retrieve import Indexer, Search, real_indexer, real_search
 from doculib.settings import Settings
 from doculib.web import orcid
 from doculib.web.site import Site
 
 ReadPdf = Callable[[Path], list[dict[str, Any]]]
+Calls = Callable[[Route, str], Call]
+StreamCalls = Callable[[Route, str], StreamCall]
 
 
 def _once[T](request: Request, name: str, build: Callable[[], T]) -> T:
@@ -69,12 +78,25 @@ def get_http(request: Request) -> httpx.Client:
     return _once(request, "http", lambda: httpx.Client(timeout=30))
 
 
-def get_call(request: Request) -> Call:
-    return _once(request, "call", make_call)
+def get_calls(request: Request) -> Calls:
+    """The factory of a model call for a route and key. Never cached: a client made with one
+    viewer's key must not serve another's."""
+    return make_call
 
 
-def get_stream_call(request: Request) -> StreamCall:
-    return _once(request, "stream_call", make_stream_call)
+def get_stream_calls(request: Request) -> StreamCalls:
+    return make_stream_call
+
+
+def route_of(model: str, step: str, keys: Mapping[Route, str], asked: Route | None) -> Route:
+    """The route `step` runs `model` by, on a key the viewer has saved: 409 when that key is
+    missing, 422 when the route does not serve the model. Called before a run is recorded."""
+    try:
+        return route_for(model, step, keys, asked)
+    except NoKey as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
 
 
 def get_search(request: Request, db: Annotated[Db, Depends(get_db)]) -> Search:
@@ -139,8 +161,8 @@ DbDep = Annotated[Db, Depends(get_db)]
 RootDep = Annotated[Path, Depends(get_root)]
 InboxDep = Annotated[Path, Depends(get_inbox)]
 HttpDep = Annotated[httpx.Client, Depends(get_http)]
-CallDep = Annotated[Call, Depends(get_call)]
-StreamCallDep = Annotated[StreamCall, Depends(get_stream_call)]
+CallsDep = Annotated[Calls, Depends(get_calls)]
+StreamCallsDep = Annotated[StreamCalls, Depends(get_stream_calls)]
 SearchDep = Annotated[Search, Depends(get_search)]
 IndexerDep = Annotated[Indexer, Depends(get_indexer)]
 ReadPdfDep = Annotated[ReadPdf, Depends(get_read_pdf)]

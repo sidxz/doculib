@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from doculib import runs
 from doculib.review import ReviewError, ReviewRequest, review
-from doculib.web.deps import CallDep, DbDep, SettingsDep, Viewer
+from doculib.web.deps import CallsDep, DbDep, KeysDep, SettingsDep, Viewer, route_of
 from doculib.web.errors import FAILURES, error_of, failure
 from doculib.web.schemas import ReviewAnswer
 
@@ -17,10 +17,17 @@ router = APIRouter()
 
 @router.post("/claims/review", response_model=ReviewAnswer, response_model_exclude_unset=True)
 def review_endpoint(
-    req: ReviewRequest, viewer: Viewer, settings: SettingsDep, db: DbDep, call: CallDep
+    req: ReviewRequest,
+    viewer: Viewer,
+    settings: SettingsDep,
+    db: DbDep,
+    calls: CallsDep,
+    keys: KeysDep,
 ) -> dict[str, Any]:
     t0, at = time.perf_counter(), runs.now()
-    req = req.model_copy(update={"model": req.model or settings.review_model})
+    model = req.model or settings.review_model
+    route = route_of(model, "review", keys, req.route)
+    req = req.model_copy(update={"model": model, "route": route})
 
     def note(**got: Any) -> None:
         runs.attach(
@@ -31,6 +38,7 @@ def review_endpoint(
                 "at": at,
                 "request": {
                     "model": req.model,
+                    "route": route,
                     "web": req.web,
                     "fresh": req.fresh,
                     "label": req.label,
@@ -41,7 +49,7 @@ def review_endpoint(
         )
 
     try:
-        out = review(db, call, req)
+        out = review(db, calls(route, keys[route]), req)
     except ReviewError as e:
         note(outcome="error", **error_of(e, e.status, str(e)))
         raise HTTPException(e.status, str(e)) from e

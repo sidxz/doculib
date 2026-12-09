@@ -287,6 +287,7 @@ class Defaults(BaseModel):
 class ModelsAnswer(BaseModel):
     models: list[ModelChoice]
     steps: dict[str, list[str]]  # the models each step may use
+    routes: dict[str, dict[str, list[str]]]  # route -> step -> the models that route serves
     defaults: Defaults
 
 

@@ -75,3 +75,10 @@ def test_me_has_no_allowance_or_flags_but_uploads(claims_app):
 
 def test_health_pings_the_database(claims_app):
     assert TestClient(claims_app(site=OFF)).get("/health").json() == {"status": "ok"}
+
+
+def test_models_lists_what_each_route_serves_for_each_step(claims_app):
+    r = TestClient(claims_app()).get("/v1/models").json()["routes"]
+    assert r["anthropic"]["judge"] == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert "gpt-6-luna" in r["openrouter"]["judge"] and "gpt-6-luna" in r["openai"]["judge"]
+    assert not any(m.startswith("gpt-") for m in r["anthropic"]["review"])

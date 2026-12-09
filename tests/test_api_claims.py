@@ -18,6 +18,7 @@ from conftest import (
     jev_reply,
     verdict_calls,
 )
+from fastapi import Request
 from fastapi.testclient import TestClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
@@ -485,3 +486,120 @@ def test_a_line_separator_in_the_claim_does_not_split_a_stream_line(claims_app):
     r = c.post("/v1/claims/support/stream", json=ASK | {"claim": ASK["claim"] + "\u2028\u00e9"})
     lines = [json.loads(x) for x in r.iter_lines()]
     assert lines[-1]["event"] == "done" and lines[-1]["response"]["claim"].endswith("\u2028\u00e9")
+
+
+def recording(log, fakes=None):
+    """A calls factory that logs (route, key) and gives a FakeClaude, one per route."""
+    fakes = fakes if fakes is not None else {}
+
+    def factory(route, key):
+        log.append((route, key))
+        return fakes.setdefault(route, FakeClaude(answer))
+
+    return factory
+
+
+def with_factory(app, factory, stream=False):
+    from doculib.web.deps import get_calls
+
+    app.dependency_overrides[get_calls] = lambda: factory
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("path", ["support", "support/stream"])
+def test_each_stage_runs_on_its_own_route_and_key(claims_app, tiny_corpus, path):
+    log, fakes = [], {}
+    keys = {"openrouter": "o-key", "anthropic": "a-key"}
+    c = with_factory(claims_app(keys=keys), recording(log, fakes))
+    ask = ASK | {
+        "claim_route": "openrouter",
+        "judge_route": "anthropic",
+        "judge_model": "claude-haiku-5-5",
+    }
+    assert c.post(f"/v1/claims/{path}", json=ask).status_code == 200
+    assert set(log) == {("openrouter", "o-key"), ("anthropic", "a-key")}
+    assert [p for p in fakes["openrouter"].calls if p not in verdict_calls(fakes["openrouter"])]
+    assert verdict_calls(fakes["anthropic"]) and not verdict_calls(fakes["openrouter"])
+    [run] = tiny_corpus[1].runs.find()
+    assert (run["request"]["claim_route"], run["request"]["judge_route"]) == (
+        "openrouter",
+        "anthropic",
+    )
+
+
+@pytest.mark.parametrize("path", ["support", "support/stream"])
+def test_a_route_without_a_saved_key_is_a_409_and_no_run_is_recorded(claims_app, tiny_corpus, path):
+    log = []
+    c = with_factory(claims_app(keys={"openrouter": "o"}), recording(log))
+    r = c.post(f"/v1/claims/{path}", json=ASK | {"judge_route": "openai"})
+    assert r.status_code == 409 and r.json()["detail"] == "No OpenAI key saved; add one in Settings"
+    assert tiny_corpus[1].runs.count_documents({}) == 0 and log == []
+
+
+def test_a_viewer_with_no_key_at_all_is_a_409(claims_app, tiny_corpus):
+    r = TestClient(claims_app(keys={})).post("/v1/claims/support", json=ASK)
+    assert r.status_code == 409 and "key saved; add one in Settings" in r.json()["detail"]
+    assert tiny_corpus[1].runs.count_documents({}) == 0
+
+
+def test_a_route_that_does_not_serve_the_model_is_a_422(claims_app, tiny_corpus):
+    c = TestClient(claims_app(keys={"openai": "x", "openrouter": "o"}))
+    r = c.post("/v1/claims/support", json=ASK | {"claim_route": "openai"})
+    assert r.status_code == 422 and "OpenAI does not serve claude-opus-5-5" in r.json()["detail"]
+    assert tiny_corpus[1].runs.count_documents({}) == 0
+
+
+def test_no_route_named_uses_the_makers_key_else_openrouter(claims_app, tiny_corpus):
+    log = []
+    keys = {"openai": "x-key", "openrouter": "o-key"}
+    c = with_factory(claims_app(keys=keys), recording(log))
+    r = c.post("/v1/claims/support", json=ASK | {"judge_model": "gpt-6-luna"})
+    assert r.status_code == 200
+    assert log == [("openrouter", "o-key"), ("openai", "x-key")]  # claim, then judge
+    [run] = tiny_corpus[1].runs.find()
+    assert (run["request"]["claim_route"], run["request"]["judge_route"]) == (
+        "openrouter",
+        "openai",
+    )
+
+
+def test_two_viewers_asking_at_once_each_use_their_own_key(claims_app, tiny_corpus):
+    from doculib import keys as saved
+    from doculib.web.deps import current_viewer
+
+    _, db = tiny_corpus
+    cipher = saved.cipher(TEST.secret.get_secret_value())
+    mine = {"alice": "a-key-1111", "bob": "b-key-2222"}
+    for who, k in mine.items():
+        saved.save(db, cipher, who, "openrouter", k)
+    seen = []
+
+    def factory(route, key):
+        def call(p):
+            if p["output_config"]["format"]["schema"]["title"] == "Claim":
+                seen.append((key, json.dumps(p)))
+            return FakeClaude(answer)(p)
+
+        return call
+
+    app = claims_app(keys=None)
+
+    async def who_asks(request: Request) -> str:
+        return request.headers["x-viewer"]
+
+    app.dependency_overrides[current_viewer] = who_asks
+    c = with_factory(app, factory)
+
+    def ask(who):
+        for i in range(4):
+            claim = f"Is DnaN a target for {who} number {i}?"
+            r = c.post("/v1/claims/support", json={"claim": claim}, headers={"x-viewer": who})
+            assert r.status_code == 200
+
+    threads = [threading.Thread(target=ask, args=(w,)) for w in mine]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(seen) == 8
+    for key, sent in seen:
+        who = "alice" if "for alice" in sent else "bob"
+        assert key == mine[who]
