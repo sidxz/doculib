@@ -2,11 +2,12 @@
 the same answer in one body, which only openapi.contract() serves. Each run is recorded in runs,
 with its summaries, and GET /runs and /runs/{run_id} give the viewer's own back."""
 
+import re
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 
@@ -221,12 +222,15 @@ def own_run(db: Db, req: SummaryRequest, viewer: str, root: Path) -> SummaryRequ
 
 
 @router.get("/runs", response_model=PastRuns)
-def past_runs(viewer: Viewer, db: DbDep) -> dict[str, Any]:
-    """The viewer's last 50 answered claims, newest first."""
+def past_runs(
+    viewer: Viewer, db: DbDep, q: Annotated[str, Query(max_length=200)] = ""
+) -> dict[str, Any]:
+    """The viewer's last 50 answered claims, newest first; with q, those containing it."""
+    mine: dict[str, Any] = {"viewer": viewer, "status": "done"}
+    if q.strip():
+        mine["request.claim"] = {"$regex": re.escape(q.strip()), "$options": "i"}
     found = (
-        db.runs.find({"viewer": viewer, "status": "done"}, {"request.claim": 1, "started_at": 1})
-        .sort("started_at", -1)
-        .limit(50)
+        db.runs.find(mine, {"request.claim": 1, "started_at": 1}).sort("started_at", -1).limit(50)
     )
     return {
         "runs": [

@@ -406,8 +406,21 @@
     "/v1/runs": {
       "get": {
         "summary": "Past Runs",
-        "description": "The viewer's last 50 answered claims, newest first.",
+        "description": "The viewer's last 50 answered claims, newest first; with q, those containing it.",
         "operationId": "past_runs_v1_runs_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Q"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -415,6 +428,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PastRuns"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

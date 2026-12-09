@@ -105,7 +105,11 @@ button, select, textarea { font: inherit; color: inherit; }
   border: 0; border-radius: 6px; background: none; text-decoration: none; cursor: pointer;
 }
 #who:hover, #account-settings:hover, #signout:hover { background: var(--chip); }
-#past-runs { max-height: 18rem; overflow: auto; }
+#past-runs-list { max-height: 16rem; overflow: auto; }
+#past-runs input {
+  display: block; width: calc(100% - 1rem); margin: 0 .5rem .3rem; padding: .3rem .5rem;
+  font: inherit; color: inherit; background: none; border: 1px solid var(--rule); border-radius: 6px;
+}
 #past-runs h2 { margin: .2rem .5rem .3rem; font: 600 .75rem var(--sans); color: var(--soft); }
 #past-runs a { display: block; padding: .35rem .5rem; border-radius: 6px; text-decoration: none; }
 #past-runs span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -592,6 +596,8 @@ mark {
           aria-hidden="true"><use href="#orcid-id"/></svg><span id="who-id"></span></a>
         <hr>
         <nav id="past-runs" aria-labelledby="past-runs-head" hidden><h2 id="past-runs-head">History</h2>
+          <input type="search" id="past-runs-q" aria-label="Search history" placeholder="Search"
+            maxlength="200" autocomplete="off">
           <div id="past-runs-list"></div></nav>
         <hr id="past-runs-rule" hidden>
         <a id="account-settings" href="/settings">Settings</a>
@@ -1794,15 +1800,19 @@ async function openRun(id) {
   render();
 }
 
-async function loadPastRuns() {  // each time the name's menu opens
+let pastRunsAsked = 0;  // the latest list asked for; an older answer arriving late is dropped
+
+async function loadPastRuns() {  // each time the name's menu opens, and as the search is typed
+  const q = $("past-runs-q").value.trim(), mine = ++pastRunsAsked;
   try {
-    const response = await fetch("/v1/runs");
-    if (!response.ok) return;
+    const response = await fetch(`/v1/runs?q=${encodeURIComponent(q)}`);
+    if (!response.ok || mine !== pastRunsAsked) return;
     const { runs } = await response.json();
+    if (mine !== pastRunsAsked) return;
     $("past-runs-list").replaceChildren(...runs.map((x) =>
       el("a", { href: `/?run=${encodeURIComponent(x.id)}`, title: x.claim }, el("span", {}, x.claim),
         el("small", {}, new Date(x.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })))));
-    $("past-runs").hidden = $("past-runs-rule").hidden = !runs.length;
+    $("past-runs").hidden = $("past-runs-rule").hidden = !runs.length && !q;
   } catch (e) {
     console.error(e);
   }
@@ -2266,6 +2276,11 @@ loadSite().then(() => {
   return loadModels();
 });
 $("account").addEventListener("toggle", (e) => { if (e.target.open) loadPastRuns(); });
+let pastRunsTimer = 0;
+$("past-runs-q").addEventListener("input", () => {
+  clearTimeout(pastRunsTimer);
+  pastRunsTimer = setTimeout(loadPastRuns, 200);
+});
 
 function initials(name) {  // "Ada M. Lovelace" -> "AL", as Daikon's user menu shows a name
   const words = (name || "").split(/\s+/).filter(Boolean);

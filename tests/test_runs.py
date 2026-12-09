@@ -118,6 +118,8 @@ def test_the_viewers_answered_runs_come_back_with_their_summary_and_review(claim
     c.post("/v1/claims/review", json=REVIEW_REQ | {"run_id": run_id})
     [entry] = c.get("/v1/runs").json()["runs"]
     assert (entry["id"], entry["claim"]) == (run_id, ASK["claim"])
+    assert c.get("/v1/runs", params={"q": " dnan "}).json()["runs"] == [entry]
+    assert c.get("/v1/runs", params={"q": "DnaN.*("}).json() == {"runs": []}  # text, not a pattern
     past = c.get(f"/v1/runs/{run_id}").json()
     assert past["response"]["id"] == run_id and past["response"]["supports"][0]["context"]
     assert (past["summary"]["label"], past["summary"]["text"]) == ("Yes", "Supported by [1].")
