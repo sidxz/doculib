@@ -10,6 +10,7 @@ from qdrant_client import QdrantClient
 from doculib.db import put_paper, rebuild
 from doculib.folders import build_paper, build_upload
 from doculib.index import (
+    RESCORED,
     SEARCH_MARGIN,
     embed_text,
     ensure_collection,
@@ -180,6 +181,7 @@ def test_ties_at_the_cut_are_broken_by_passage_id():
     ]
     assert client.kwargs["limit"] == 2 + SEARCH_MARGIN
     assert [p.limit for p in client.kwargs["prefetch"]] == [100, 100]  # the depth answers rest on
+    assert client.kwargs["prefetch"][0].params == RESCORED  # the dense side, from the int8 copy
     search(client, dense, sparse, "q", limit=120)
     assert [p.limit for p in client.kwargs["prefetch"]] == [120, 120]
 
@@ -258,15 +260,23 @@ class Collection:
         return True
 
     def get_collection(self, name):
-        return SimpleNamespace(payload_schema=self.schema)
+        return SimpleNamespace(
+            payload_schema=self.schema, config=SimpleNamespace(quantization_config=self.quantized)
+        )
 
     def create_payload_index(self, name, field, schema):
         self.made.append(field)
         self.schema[field] = schema
 
+    def update_collection(self, name, quantization_config):
+        self.made.append("quantized")
+        self.quantized = quantization_config
 
-def test_an_existing_collection_gains_the_owners_index_once():
+    quantized = None
+
+
+def test_an_existing_collection_gains_the_owners_index_and_the_quantized_vectors_once():
     live = Collection("editions", "paper_id")
     ensure_collection(live)
     ensure_collection(live)
-    assert live.made == ["owners"]
+    assert live.made == ["owners", "quantized"]

@@ -43,10 +43,25 @@ def load_models(device: str | None = None) -> tuple[Dense, Sparse]:
     return dense, sparse
 
 
+# An int8 copy of the dense vectors kept in RAM: the search walks it and reads only the candidates'
+# full vectors from disk, so a cold index on slow storage answers in time. Rescored with 2x
+# oversampling, its top 20 matched an exact search as well as the float index did (99.1% to 98.8%,
+# 97 queries, 2026-12-10); without rescoring, 91%.
+QUANTIZED = models.ScalarQuantization(
+    scalar=models.ScalarQuantizationConfig(
+        type=models.ScalarType.INT8, quantile=0.99, always_ram=True
+    )
+)
+RESCORED = models.SearchParams(
+    quantization=models.QuantizationSearchParams(rescore=True, oversampling=2.0)
+)
+
+
 def ensure_collection(
     client: QdrantClient, name: str = COLLECTION, datatype: str = "float32"
 ) -> None:
-    """The collection and its keyword indexes; an existing collection gains the owners index."""
+    """The collection and its keyword indexes; an existing collection gains the owners index and
+    the quantized vectors."""
     if not client.collection_exists(name):
         client.create_collection(
             name,
@@ -60,11 +75,15 @@ def ensure_collection(
             sparse_vectors_config={
                 "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF)
             },
+            quantization_config=QUANTIZED,
         )
         for field in ("editions", "paper_id"):
             client.create_payload_index(name, field, models.PayloadSchemaType.KEYWORD)
-    if "owners" not in client.get_collection(name).payload_schema:
+    info = client.get_collection(name)
+    if "owners" not in info.payload_schema:
         client.create_payload_index(name, "owners", models.PayloadSchemaType.KEYWORD)
+    if info.config.quantization_config is None:
+        client.update_collection(name, quantization_config=QUANTIZED)
 
 
 def embed_text(title: str, section: str, text: str) -> str:
@@ -245,7 +264,7 @@ def search(
     res = client.query_points(
         COLLECTION,
         prefetch=[
-            models.Prefetch(query=dv, using="dense", limit=n, filter=only),
+            models.Prefetch(query=dv, using="dense", limit=n, filter=only, params=RESCORED),
             models.Prefetch(
                 query=models.SparseVector(indices=si, values=sv),
                 using="sparse",

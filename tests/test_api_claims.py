@@ -410,10 +410,19 @@ def test_jevs_organism_answer_shows_only_when_the_claim_names_one(
     ],
 )
 def test_a_search_index_that_does_not_answer_is_a_503_that_says_what_to_start(claims_app, down):
+    detail = "the search index is not reachable; start the doculib-qdrant container"
+    _index_fails_with(claims_app, down, detail)
+
+
+def test_a_search_index_that_times_out_is_a_503_that_says_to_try_again(claims_app):
+    down = ResponseHandlingException(httpx.ReadTimeout("timed out"))
+    _index_fails_with(claims_app, down, "the search index is slow to answer; try again")
+
+
+def _index_fails_with(claims_app, down, detail):
     def search(q, edition, limit, viewer):
         raise down
 
-    detail = "the search index is not reachable; start the doculib-qdrant container"
     c = TestClient(claims_app(search_fn=search))
     r = c.post("/v1/claims/support", json=ASK)
     assert (r.status_code, r.json()["detail"]) == (503, detail)

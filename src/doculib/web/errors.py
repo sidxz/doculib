@@ -48,6 +48,8 @@ def _failure(e: Exception) -> tuple[int, str]:
         if str(e).startswith("refused"):
             return 422, f"The model declined to read the claim: {e}; rephrase it"
         return 502, f"The model could not type the claim: {e}; try again"
+    if isinstance(e, ResponseHandlingException) and isinstance(e.source, httpx.TimeoutException):
+        return 503, "the search index is slow to answer; try again"
     if isinstance(e, INDEX_DOWN):
         return 503, "the search index is not reachable; start the doculib-qdrant container"
     if isinstance(e, PyMongoError):

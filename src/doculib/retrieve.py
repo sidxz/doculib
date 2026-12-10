@@ -128,7 +128,8 @@ def _load(qdrant_url: str, qdrant_key: str | None) -> dict[str, Any]:
             from doculib.index import load_models
 
             _real["dense"], _real["sparse"] = load_models()
-            _real["client"] = QdrantClient(qdrant_url, api_key=qdrant_key)
+            # a cold index on network storage can take 45 s to answer; the default is 5 s
+            _real["client"] = QdrantClient(qdrant_url, api_key=qdrant_key, timeout=60)
     return _real
 
 
