@@ -1,6 +1,6 @@
 [project]
 name = "doculib"
-version = "0.5.0"
+version = "0.5.1"
 description = "Passages in the tuberculosis literature that support or refute a claim"
 requires-python = ">=3.12"
 dependencies = [
