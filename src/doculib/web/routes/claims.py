@@ -1,15 +1,15 @@
 """POST /claims/support/stream and /claims/summarize, served by every site; POST /claims/support,
 the same answer in one body, which only openapi.contract() serves. Each run is recorded in runs,
-with its summaries, and GET /runs and /runs/{run_id} give the viewer's own back."""
+with its summaries, and GET /runs, /runs/{run_id} and its PDF give the viewer's own back."""
 
 import re
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParam
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from doculib import runs
 from doculib.config import SUMMARY_EFFORT, Route
@@ -19,6 +19,7 @@ from doculib.judge import judge, judge_events
 from doculib.llm import paid_by, paid_by_stream
 from doculib.settings import Settings
 from doculib.summary import SummaryRequest, from_run, summarize
+from doculib.web import orcid, report
 from doculib.web.answers import LISTS, SupportRequest, kept, support_body
 from doculib.web.deps import (
     Calls,
@@ -239,11 +240,47 @@ def past_runs(
     }
 
 
+RunId = Annotated[str, PathParam(pattern=runs.RUN_ID)]
+
+
 @router.get("/runs/{run_id}", response_model=PastRun, response_model_exclude_unset=True)
-def past_run(
-    run_id: Annotated[str, PathParam(pattern=runs.RUN_ID)], viewer: Viewer, db: DbDep, root: RootDep
-) -> dict[str, Any]:
+def past_run(run_id: RunId, viewer: Viewer, db: DbDep, root: RootDep) -> dict[str, Any]:
     """The viewer's own answered run as the page shows it again; nothing is asked anew."""
+    run = answered(db, viewer, run_id, root)
+    return {k: run[k] for k in ("response", "summary", "review")}
+
+
+@router.get(
+    "/runs/{run_id}/pdf",
+    response_class=Response,
+    responses={200: {"description": "The answer as a PDF", "content": {"application/pdf": {}}}},
+)
+def past_run_pdf(
+    run_id: RunId,
+    request: Request,
+    viewer: Viewer,
+    site: SiteDep,
+    db: DbDep,
+    root: RootDep,
+    tz: Annotated[str, Query(max_length=64)] = "UTC",
+) -> Response:
+    """The viewer's own answered run as a PDF: its claim, how it was read, the summary, the
+    evidence by year and each side's passages, then the run's id and models; exported by the
+    viewer's name, at a time in their time zone `tz`."""
+    run = answered(db, viewer, run_id, root)
+    cookie = request.cookies.get(orcid.SESSION_COOKIE)
+    name = site.signin and orcid.session_name(site.signin.secret, cookie)
+    disposition = f'attachment; filename="{report.filename(run)}"'
+    return Response(
+        report.pdf(run, name or viewer, tz),
+        media_type="application/pdf",
+        headers={"Content-Disposition": disposition},
+    )
+
+
+def answered(db: Db, viewer: str, run_id: str, root: Path) -> dict[str, Any]:
+    """The viewer's answered run, its passages' lines read back, with `summary` and `review`,
+    the last of each that came back; a 404 when there is none."""
     run = db.runs.find_one({"_id": run_id, "viewer": viewer, "status": "done"})
     if run is None:
         raise HTTPException(404, "no such answer")
@@ -259,8 +296,4 @@ def past_run(
     def last_answer(xs: list[dict[str, Any]]) -> dict[str, Any] | None:
         return next((x for x in reversed(xs) if x.get("outcome") == "answer"), None)
 
-    return {
-        "response": response,
-        "summary": last_answer(run["summaries"]),
-        "review": last_answer(run["reviews"]),
-    }
+    return run | {"summary": last_answer(run["summaries"]), "review": last_answer(run["reviews"])}

@@ -19,6 +19,7 @@ dependencies = [
     "structlog>=26.1.0",
     "torch>=2.14.1",
     "torchvision>=0.29.1",
+    "typst>=0.15.2",
     "uvicorn>=0.55.0",
 ]
 

@@ -496,6 +496,7 @@ mark {
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5"/></symbol>
 </svg>
 <header class="appbar">
   <a class="brand" href="/" aria-label="DocuLib, M. tuberculosis">
@@ -518,6 +519,8 @@ mark {
   <span class="end">
     <a id="usage" class="usage" href="/settings" hidden><span id="usage-text"></span><span
       class="meter" id="usage-meter"><span id="usage-fill"></span></span></a>
+    <a class="ghost" id="export" download hidden aria-label="Download PDF" title="Download PDF"><svg
+      class="i" aria-hidden="true"><use href="#i-download"/></svg></a>
     <details class="settings menu" id="add-paper">
       <summary class="ghost" aria-label="Add paper" title="Add paper"><svg class="i"
         aria-hidden="true"><use href="#i-plus"/></svg></summary>
@@ -1166,6 +1169,9 @@ function render() {
   if (current === "unjudged" && !lists.unjudged.length) current = "supports";
   goButton.disabled = running || !savedRoutes().length;  // signed out, or no model key saved
   summarizeButton.disabled = !answer || summarizing || !BUCKETS.some((k) => lists[k].length);
+  $("export").hidden = !answer || !runId || summarizing;  // with the summary, once it is written
+  if (runId) $("export").href = `/v1/runs/${encodeURIComponent(runId)}/pdf?tz=`
+    + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   renderReading();
   results.hidden = !showResults;
   renderTabs();

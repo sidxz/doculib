@@ -124,6 +124,12 @@ def test_the_viewers_answered_runs_come_back_with_their_summary_and_review(claim
     assert past["response"]["id"] == run_id and past["response"]["supports"][0]["context"]
     assert (past["summary"]["label"], past["summary"]["text"]) == ("Yes", "Supported by [1].")
     assert past["review"]["verdict"] == "Caution"
+    pdf = c.get(f"/v1/runs/{run_id}/pdf")
+    assert pdf.headers["content-type"] == "application/pdf" and pdf.content.startswith(b"%PDF")
+    assert pdf.headers["content-disposition"] == (
+        'attachment; filename="doculib-is-dnan-a-target-in-non-replicating-m-tuberculosis.pdf"'
+    )
     db.runs.update_one({"_id": run_id}, {"$set": {"viewer": "0000-0001-5109-3700"}})
     assert c.get(f"/v1/runs/{run_id}").status_code == 404  # another viewer's
+    assert c.get(f"/v1/runs/{run_id}/pdf").status_code == 404
     assert c.get("/v1/runs").json() == {"runs": []}
