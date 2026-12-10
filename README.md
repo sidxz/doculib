@@ -1,15 +1,13 @@
-# doculib
+# Doculib
 
-doculib takes a claim or a question and returns the passages in the scientific literature that
+Doculib takes a claim or a question and returns the passages in the scientific literature that
 support or refute it. It starts with a tuberculosis corpus built from open sources: PubMed
-records and the PMC open-access bucket. Each paper is a folder of numbered sentences, stored
-in MongoDB and indexed in Qdrant for hybrid (dense and BM25) passage search.
+records and the PMC open-access bucket.
 
 ## Run
 
 Qdrant, MongoDB and the API run as the `doculib` compose project, every port on 127.0.0.1
-only. Start them with `scripts/compose.sh` (never plain `docker compose`, never `docker stack
-deploy`); it needs `~/.config/doculib/env`:
+only. Start them with `scripts/compose.sh`
 
 ```bash
 scripts/compose.sh up -d --build doculib-api     # build and (re)start; brings up Qdrant and MongoDB
@@ -17,7 +15,6 @@ scripts/compose.sh run --rm doculib-api python -m doculib.tools.meta status   # 
 docker logs doculib-api
 ```
 
-The pilot, in order (each step can be rerun and continues where it stopped):
 
 ```bash
 uv run python -m doculib.tools.pilot harvest    # --everything for the full slice
@@ -46,12 +43,6 @@ is required, and the server will not start without all of these:
 The one flag is `DOCULIB_ADD_PAPER` (`on` or `off`, default `on`): whether people may add
 their own papers.
 
-Model keys are not settings. Each person adds their own under Settings in the app, and the
-server refuses to start if any `ANTHROPIC_*`, `OPENAI_*` or `OPENROUTER_*` variable is set in the
-env file or the environment.
-
-To move one person's uploads to another iD, run `python -m doculib.tools.owner --from OLD
---to NEW` (a second run changes nothing).
 
 `data/` holds everything fetched and built. Every decision is cached in MongoDB's `decisions`
 collection, so asking again costs nothing.
