@@ -1773,12 +1773,17 @@ async function summarize() {
 
 // ---- a past answer of the viewer's (?run=), with the summary and review it got; nothing is paid
 
+let opening = 0;  // the latest answer asked for; one arriving after another, or an ask, is dropped
+
 async function openRun(id) {
   form.closest("main").classList.remove("landing");
+  const mine = ++opening;
   try {
     const response = await fetch(`/v1/runs/${encodeURIComponent(id)}`);
+    if (mine !== opening || running) return;
     if (!response.ok) return showError(await replyDetail(response));
     const run = await response.json(), s = run.summary, r = run.review;
+    if (mine !== opening || running) return;
     claimBox.value = run.response.claim;
     ON_EVENT.run({ id });
     ON_EVENT.done({ response: run.response });
@@ -2282,6 +2287,28 @@ loadSite().then(() => {
   return loadModels();
 });
 $("account").addEventListener("toggle", (e) => { if (e.target.open) loadPastRuns(); });
+
+// A History answer, or the logo's empty page, opens in place; Back and Forward walk them.
+function showFromUrl() {
+  const id = new URLSearchParams(location.search).get("run");
+  reset();
+  if (id) return openRun(id);
+  opening += 1;  // an answer still on its way is not wanted now
+  claimBox.value = "";
+  render();
+}
+function inPlace(e) {  // a plain click; a new tab, the settings page or a running ask load the link
+  const a = e.target.closest("a[href]");
+  if (!a || onSettings || running || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  for (const menu of menus) menu.open = false;
+  history.pushState(null, "", a.getAttribute("href"));
+  showFromUrl();
+  scrollTo(0, 0);
+}
+$("past-runs-list").addEventListener("click", inPlace);
+document.querySelector(".brand").addEventListener("click", inPlace);
+addEventListener("popstate", () => (onSettings || running ? location.reload() : showFromUrl()));
 let pastRunsTimer = 0;
 $("past-runs-q").addEventListener("input", () => {
   clearTimeout(pastRunsTimer);
